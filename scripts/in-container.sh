@@ -18,5 +18,6 @@ case "$ENGINE" in *podman) USERNS="--userns=keep-id" ;; esac
 exec "$ENGINE" run --rm -i $USERNS \
     -v "$PWD:/src:Z" \
     -e SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}" \
+    -e KERNEL_EXTRA="${KERNEL_EXTRA:-}" \
     -e JOBS="${JOBS:-$(nproc)}" \
     "$IMAGE" "$@"

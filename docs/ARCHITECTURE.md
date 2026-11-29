@@ -82,34 +82,24 @@ The shared code talks to hardware only through standard Linux interfaces:
 - Device tree: phase 1 reads the DTB from the user's own device at install
   time and doesn't redistribute it. Phase 2 writes our own DTS under GPL-2.0.
 
-### Encoder blobs
+### Hardware encoder
 
-| Component | License | Use |
-| --- | --- | --- |
-| `librockchip_mpp` (userspace) | Apache-2.0 | yes, built from source |
-| `librga` | Apache-2.0 | only if needed for scaling |
-| `kmpp.ko`, `rockit_base.ko` | Dual MIT/GPL | avoid if userspace MPP suffices; else build from source |
-| `rockit.ko`, `rockit_osal.ko` | GPL | same |
-| `kmpp_smart.ko` | **proprietary** | not shipped |
-| `librockit`, `librkaiq` | binary | not shipped (ISP/camera stack, not needed for HDMI) |
+Verified on an RM1PE (2026-11-29): Rockchip's **in-tree, GPL** `mpp_service` +
+`mpp_rkvenc2` driver (present in `gl-inet/kernel-6.1` but disabled in GL's
+defconfig) drives the RV1126B encoder (VEPU511) on its own. Upstream
+`rockchip-linux/mpp` (Apache-2.0 / MIT, pinned commit) encodes 1080p H.264 at
+~58 fps through it, the same rate as with the vendor modules.
 
-The vendor modules are binaries with vermagic `6.1.141`, so phase 1 pins
-the kernel to exactly 6.1.141 (gl-inet base 6.1.118 + upstream stable
-incrementals + macpit 0001–0002). They are never shipped. The installer
-copies them from the user's own device (`scripts/fetch-device-files.sh`).
-`scripts/check-vendor-symbols.sh` proves that our kernel exports every symbol
-they import.
+So the RM1PE image uses **no binary vendor modules**: `kmpp`, `kmpp_smart`
+and `rockit*` are neither shipped nor copied from the device. Consequences:
+- The kernel is no longer pinned to vermagic `6.1.141`; it can follow 6.1
+  stable updates.
+- Hardening that changes struct layouts is unblocked: `CONFIG_SECURITY`, Yama,
+  lockdown, module signing or `CONFIG_MODULES=n` (phase 1b).
+- Init sets `kernel.modules_disabled=1` at boot; nothing loads modules.
 
-Open item: confirm whether userspace MPP drives the RV1126B encoder through
-`mpp_service` alone. If it does, the vendor modules aren't needed at all.
-
-Module policy, phase 1: lockdown can't be forced, because it would refuse the
-unsigned vendor modules. Instead, init loads the needed modules first and then
-sets `kernel.modules_disabled=1`, so nothing else can be loaded until reboot.
-Phase 2 signs everything and turns on `MODULE_SIG_FORCE` and lockdown.
-LSMs (Yama, lockdown, SELinux/AppArmor) also wait for phase 2: they need
-`CONFIG_SECURITY`, which changes the layout of core kernel structures that the
-binary vendor modules were built against.
+Without the open driver, the vendor `kmpp.ko` provides `mpp_service` itself;
+the in-tree driver and `kmpp` must not be used together.
 
 ## Userland
 

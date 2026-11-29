@@ -32,10 +32,11 @@ pinned public source, and releases are signed.
 Needs Linux with podman or docker and about 30 GB free.
 
 ```sh
-scripts/fetch-device-files.sh root@<your-kvm>     # vendor modules + DTB from YOUR device, kept in ./device
+scripts/backup-device.sh root@<your-kvm>         # stock boot partition (DTB + resource blob), kept in ./device
 scripts/in-container.sh scripts/kernel-prepare.sh
 scripts/in-container.sh scripts/kernel-build.sh
-scripts/in-container.sh scripts/check-vendor-symbols.sh
+scripts/in-container.sh scripts/build-image.sh rm1pe
+scripts/in-container.sh scripts/build-fit.sh rm1pe
 ```
 
 Nothing from GL.iNet is redistributed. Files that can't be redistributed

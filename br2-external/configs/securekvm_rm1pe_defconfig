@@ -38,3 +38,8 @@ BR2_TARGET_ROOTFS_SQUASHFS4_ZSTD=y
 # NTS-authenticated time (chrony builds NTS support when gnutls is enabled)
 BR2_PACKAGE_GNUTLS=y
 BR2_PACKAGE_CA_CERTIFICATES=y
+
+# Hardware video encoder (userspace). Test tools are for bring-up only.
+BR2_INSTALL_LIBSTDCPP=y
+BR2_PACKAGE_ROCKCHIP_MPP=y
+BR2_PACKAGE_ROCKCHIP_MPP_TESTS=y

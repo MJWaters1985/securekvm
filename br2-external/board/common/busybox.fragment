@@ -23,3 +23,4 @@
 # CONFIG_CRONTAB is not set
 # Hardware watchdog feeder
 CONFIG_WATCHDOG=y
+CONFIG_TIMEOUT=y

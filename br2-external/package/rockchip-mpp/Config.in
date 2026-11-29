@@ -1,0 +1,19 @@
+config BR2_PACKAGE_ROCKCHIP_MPP
+	bool "rockchip-mpp"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	help
+	  Rockchip Media Process Platform: userspace library for the
+	  hardware video encoders/decoders (via /dev/mpp_service).
+	  Apache-2.0 / MIT.
+
+	  https://github.com/rockchip-linux/mpp
+
+if BR2_PACKAGE_ROCKCHIP_MPP
+
+config BR2_PACKAGE_ROCKCHIP_MPP_TESTS
+	bool "install test tools (mpi_enc_test, ...)"
+	help
+	  Development and bring-up only; not for release images.
+
+endif

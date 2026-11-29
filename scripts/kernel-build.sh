@@ -13,14 +13,14 @@ MAKE="make -C $K O=$PWD/$B ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BU
 [ -e "$K/.securekvm-prepared" ] || { echo "run scripts/kernel-prepare.sh first" >&2; exit 1; }
 
 $MAKE $DEFCONFIG
-"$K/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" kernel/hardening.config kernel/rm1pe.config
+"$K/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" kernel/hardening.config kernel/rm1pe.config ${KERNEL_EXTRA:-}
 $MAKE olddefconfig
 
 # Fail if a hardening option did not stick (e.g. a dependency is missing).
 # "=value" lines must appear exactly; "is not set" lines are satisfied when the
 # option is absent too (its dependencies are off, so it cannot be enabled).
 : > "$B/hardening-missing"
-cat kernel/hardening.config kernel/rm1pe.config | grep -E "^(CONFIG_[A-Z0-9_]+=.*|# CONFIG_[A-Z0-9_]+ is not set)$" | while read -r line; do
+cat kernel/hardening.config kernel/rm1pe.config ${KERNEL_EXTRA:-} | grep -E "^(CONFIG_[A-Z0-9_]+=.*|# CONFIG_[A-Z0-9_]+ is not set)$" | while read -r line; do
     case "$line" in
         "# CONFIG_"*) opt=${line#\# }; opt=${opt%% *}
                       grep -q "^$opt=" "$B/.config" && echo "$line" >> "$B/hardening-missing" ;;

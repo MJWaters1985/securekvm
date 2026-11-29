@@ -1,1 +1,1 @@
-# securekvm packages are added here
+source "$BR2_EXTERNAL_SECUREKVM_PATH/package/rockchip-mpp/Config.in"
