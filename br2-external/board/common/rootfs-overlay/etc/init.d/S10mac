@@ -1,0 +1,13 @@
+#!/bin/sh
+# Give eth0 the factory MAC address: 6 bytes at offset 0x0a of the 'factory'
+# partition (location from the board device tree, /gl_hw/factory_data/device_mac).
+[ "$1" = start ] || exit 0
+for u in /sys/class/block/*/uevent; do
+    grep -qx "PARTNAME=factory" "$u" && dev=/dev/$(sed -n 's/^DEVNAME=//p' "$u")
+done
+[ -n "${dev:-}" ] || { echo "S10mac: no factory partition, keeping random MAC"; exit 0; }
+mac=$(dd if="$dev" bs=1 skip=10 count=6 2>/dev/null | od -An -tx1 | tr -s ' \n' ':' | sed 's/^://; s/:$//')
+case "$mac" in
+    ??:??:??:??:??:??) [ "$mac" != "00:00:00:00:00:00" ] && [ "$mac" != "ff:ff:ff:ff:ff:ff" ] && ip link set eth0 address "$mac" ;;
+    *) echo "S10mac: unreadable MAC, keeping random" ;;
+esac

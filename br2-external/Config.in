@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_SECUREKVM_PATH/package/Config.in"

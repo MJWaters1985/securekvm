@@ -1,0 +1,7 @@
+# Pinned upstream sources. Update deliberately, one at a time, and record why.
+# Format: NAME URL REF
+gl_kernel        https://github.com/gl-inet/kernel-6.1             72f030f46063a2b69395f73d0ac9d28081dd0dfc
+macpit_patches   https://github.com/macpit/glkvm-rm1pe-kernel      ea98c0031a5f5201ec02d3c3e825fadb774aaa50
+buildroot        https://gitlab.com/buildroot.org/buildroot.git    2025.02.9
+# Upstream stable incremental patches 6.1.118 -> 6.1.141 come from cdn.kernel.org.
+# Their sha256 sums are recorded in kernel/stable-incr.sha256 on first fetch and verified afterwards.

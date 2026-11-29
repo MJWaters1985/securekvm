@@ -1,0 +1,2 @@
+name: SECUREKVM
+desc: Hardened firmware for RV1126B KVM-over-IP devices

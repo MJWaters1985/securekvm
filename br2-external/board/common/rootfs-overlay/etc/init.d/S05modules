@@ -1,0 +1,9 @@
+#!/bin/sh
+# Load the vendor encoder modules (copied from the owner's own device), then
+# forbid any further module loading until the next boot.
+[ "$1" = start ] || exit 0
+D=/lib/modules/$(uname -r)/extra
+for m in kmpp rockit_osal rockit_base rockit; do
+    [ -f "$D/$m.ko" ] && { insmod "$D/$m.ko" || echo "S05modules: $m failed"; }
+done
+echo 1 > /proc/sys/kernel/modules_disabled

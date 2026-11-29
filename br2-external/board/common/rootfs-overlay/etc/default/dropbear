@@ -1,0 +1,2 @@
+# Key-only logins, no port forwarding of any kind
+DROPBEAR_ARGS="-s -j -k"

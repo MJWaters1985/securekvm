@@ -1,0 +1,12 @@
+# securekvm inittab (busybox init)
+::sysinit:/bin/mount -t proc -o nosuid,nodev,noexec proc /proc
+::sysinit:/bin/mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
+::sysinit:/bin/mount -a
+::sysinit:/sbin/watchdog -T 30 -t 5 /dev/watchdog
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+# Serial console: login required (no unauthenticated shell)
+ttyFIQ0::respawn:/sbin/getty -L ttyFIQ0 0 vt100
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r

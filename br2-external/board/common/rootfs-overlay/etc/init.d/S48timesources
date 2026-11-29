@@ -1,0 +1,19 @@
+#!/bin/sh
+# Select time sources for chrony. Custom servers come from settings:
+# /data/ntp-servers, one per line: "<host> [nts]". Anything else is ignored.
+[ "$1" = start ] || [ "$1" = restart ] || exit 0
+mkdir -p /run/chrony-sources /data/chrony-nts
+out=/run/chrony-sources/active.sources
+if [ -s /data/ntp-servers ]; then
+    : > "$out.new"
+    while read -r host opt _; do
+        case "$host" in ''|\#*) continue ;; esac
+        # hostnames / IPv4 / IPv6 only
+        echo "$host" | grep -qE '^[A-Za-z0-9.:-]+$' || continue
+        if [ "$opt" = nts ]; then echo "server $host iburst nts"; else echo "server $host iburst"; fi
+    done < /data/ntp-servers >> "$out.new"
+    [ -s "$out.new" ] || cp /etc/securekvm/ntp-default.sources "$out.new"
+else
+    cp /etc/securekvm/ntp-default.sources "$out.new"
+fi
+mv "$out.new" "$out"

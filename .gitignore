@@ -1,0 +1,7 @@
+/out/
+/dl/
+/work/
+*.img
+*.ko
+# Material read from a user's device never goes in the repo
+/device/

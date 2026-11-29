@@ -1,0 +1,16 @@
+# Build environment for securekvm. Works with podman or docker.
+# Pin the base image by digest before the first release (scripts/pin-base.sh).
+FROM docker.io/library/debian:12
+
+ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 TZ=UTC
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        bc bison build-essential ca-certificates cpio curl device-tree-compiler \
+        file flex gcc-aarch64-linux-gnu git kmod libelf-dev libncurses-dev \
+        libssl-dev patch perl python3 rsync u-boot-tools unzip wget xz-utils \
+        binutils-aarch64-linux-gnu \
+    && rm -rf /var/lib/apt/lists/*
+
+# Builds run as an unprivileged user; the source tree is bind-mounted at /src.
+RUN useradd -m -u 1000 builder
+USER builder
+WORKDIR /src

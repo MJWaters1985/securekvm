@@ -1,0 +1,24 @@
+#!/bin/sh
+# Mount the persistent data area. Phase 1 test layout: a securekvm/ directory on
+# the stock 'userdata' partition, so the stock system's files stay untouched.
+part_by_name() {
+    for u in /sys/class/block/*/uevent; do
+        grep -qx "PARTNAME=$1" "$u" && { echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"; return 0; }
+    done
+    return 1
+}
+case "$1" in
+start)
+    dev=$(part_by_name userdata) || { echo "S01data: no userdata partition"; exit 1; }
+    mkdir -p /run/userdata
+    mount -t ext4 -o nosuid,nodev,noexec "$dev" /run/userdata || exit 1
+    mkdir -p /run/userdata/securekvm
+    chmod 700 /run/userdata/securekvm
+    mount --bind /run/userdata/securekvm /data
+    mount -o remount,bind,nosuid,nodev,noexec /data
+    mkdir -p /data/dropbear
+    ;;
+stop)
+    umount /data /run/userdata 2>/dev/null
+    ;;
+esac
