@@ -61,7 +61,7 @@ func TestLoginSessionLifecycle(t *testing.T) {
 	if !a.Valid(tok) {
 		t.Fatal("fresh session invalid")
 	}
-	if a.Valid(tok[:63] + "0") && tok[63] != '0' {
+	if a.Valid(tok[:63]+"0") && tok[63] != '0' {
 		t.Fatal("altered token accepted")
 	}
 	*now = now.Add(29 * time.Minute)

@@ -14,6 +14,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,13 +44,26 @@ const MaxViewers = 4
 
 // Hub owns the shared video track and the source pipeline.
 type Hub struct {
-	open  Opener
-	api   *webrtc.API
-	track *webrtc.TrackLocalStaticSample
-	log   *log.Logger
+	open    Opener
+	udpPort int
+	media   *webrtc.MediaEngine
+	ir      *interceptor.Registry
+	track   *webrtc.TrackLocalStaticSample
+	log     *log.Logger
+
+	// The ICE UDP mux snapshots the host's addresses when it is created, so it
+	// is rebuilt (while no viewer is connected) whenever they change, e.g. when
+	// DHCP finishes after skvmd has started.
+	api      *webrtc.API
+	conn     *net.UDPConn
+	apiAddrs string
 
 	wantIDR atomic.Bool
 	status  atomic.Value // string
+
+	// Optional keyboard/mouse input from the "hid" data channel.
+	input   func(msg []byte) error
+	release func()
 
 	mu    sync.Mutex
 	peers map[*webrtc.PeerConnection]struct{}
@@ -73,16 +88,6 @@ func NewHub(open Opener, udpPort int, logger *log.Logger) (*Hub, error) {
 		return nil, err
 	}
 
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: udpPort})
-	if err != nil {
-		return nil, fmt.Errorf("webrtc udp port %d: %w", udpPort, err)
-	}
-	se := webrtc.SettingEngine{}
-	se.SetICEUDPMux(webrtc.NewICEUDPMux(nil, conn))
-	se.SetLite(true)
-	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
-
 	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
 		MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: h264Fmtp,
 	}, "video", "skvm")
@@ -91,14 +96,70 @@ func NewHub(open Opener, udpPort int, logger *log.Logger) (*Hub, error) {
 	}
 
 	h := &Hub{
-		open:  open,
-		api:   webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(ir), webrtc.WithSettingEngine(se)),
-		track: track,
-		log:   logger,
-		peers: map[*webrtc.PeerConnection]struct{}{},
+		open:    open,
+		udpPort: udpPort,
+		media:   m,
+		ir:      ir,
+		track:   track,
+		log:     logger,
+		peers:   map[*webrtc.PeerConnection]struct{}{},
 	}
 	h.status.Store("idle")
 	return h, nil
+}
+
+// hostAddrs lists the usable unicast addresses, sorted, as one string.
+func hostAddrs() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	var out []string
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok && !ipn.IP.IsLoopback() && !ipn.IP.IsLinkLocalUnicast() {
+			out = append(out, ipn.IP.String())
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// apiLocked returns an API whose UDP mux knows the current addresses,
+// rebuilding it if they changed and no viewer is using the old one.
+// Caller holds h.mu.
+func (h *Hub) apiLocked() (*webrtc.API, error) {
+	addrs := hostAddrs()
+	if addrs == "" {
+		return nil, errors.New("no network address yet")
+	}
+	if h.api != nil && (addrs == h.apiAddrs || len(h.peers) > 0) {
+		return h.api, nil
+	}
+	if h.conn != nil {
+		_ = h.conn.Close()
+		h.conn, h.api = nil, nil
+	}
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: h.udpPort})
+	if err != nil {
+		return nil, fmt.Errorf("webrtc udp port %d: %w", h.udpPort, err)
+	}
+	se := webrtc.SettingEngine{}
+	se.SetICEUDPMux(webrtc.NewICEUDPMux(nil, conn))
+	se.SetLite(true)
+	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+	h.conn = conn
+	h.apiAddrs = addrs
+	h.api = webrtc.NewAPI(webrtc.WithMediaEngine(h.media), webrtc.WithInterceptorRegistry(h.ir), webrtc.WithSettingEngine(se))
+	h.log.Printf("webrtc: host addresses %s", addrs)
+	return h.api, nil
+}
+
+// SetInput enables keyboard/mouse input over the "hid" data channel. handle
+// gets each binary message; release is called when a channel closes so no key
+// or button stays pressed. Call before serving.
+func (h *Hub) SetInput(handle func(msg []byte) error, release func()) {
+	h.input, h.release = handle, release
 }
 
 // Status is a short human-readable pipeline state.
@@ -124,9 +185,13 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription) (*web
 		h.mu.Unlock()
 		return nil, ErrBusy
 	}
+	api, err := h.apiLocked()
 	h.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 
-	pc, err := h.api.NewPeerConnection(webrtc.Configuration{})
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +204,28 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription) (*web
 		return fail(err)
 	}
 	go h.readRTCP(sender)
+
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		if dc.Label() != "hid" || h.input == nil {
+			_ = dc.Close()
+			return
+		}
+		var bad atomic.Int32
+		dc.OnMessage(func(m webrtc.DataChannelMessage) {
+			if m.IsString || len(m.Data) > 16 {
+				bad.Add(1)
+				return
+			}
+			if err := h.input(m.Data); err != nil && bad.Add(1) <= 3 {
+				h.log.Printf("input: %v", err)
+			}
+		})
+		dc.OnClose(func() {
+			if h.release != nil {
+				h.release()
+			}
+		})
+	})
 
 	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
 		switch s {
@@ -164,6 +251,10 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription) (*web
 	case <-gathered:
 	case <-ctx.Done():
 		return fail(ctx.Err())
+	}
+
+	if !strings.Contains(pc.LocalDescription().SDP, "a=candidate:") {
+		return fail(errors.New("no ICE candidates (no usable network address?)"))
 	}
 
 	h.mu.Lock()

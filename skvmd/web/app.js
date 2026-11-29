@@ -3,6 +3,8 @@
 const $ = (id) => document.getElementById(id);
 let pc = null;
 let statusTimer = null;
+let lastVideo = '';
+const input = new RemoteInput($('screen'), renderStatus);
 
 function show(id) {
   for (const s of ['setup', 'login', 'viewer']) $(s).hidden = s !== id;
@@ -16,6 +18,14 @@ function api(path, opts = {}) {
 }
 
 function setStatus(text) { $('status').textContent = text; }
+
+function renderStatus() {
+  const conn = pc ? pc.connectionState : 'closed';
+  let kb = 'input: off';
+  if (input.ready()) kb = input.active ? 'keyboard and mouse: active' : 'keyboard and mouse: click the screen';
+  setStatus(`video: ${lastVideo || '…'} · connection: ${conn} · ${kb}`);
+  $('hint').hidden = !input.ready() || input.active;
+}
 
 async function init() {
   const s = await (await api('/api/session')).json();
@@ -56,6 +66,7 @@ function waitForIce(conn) {
 }
 
 function stopViewer() {
+  input.releaseAll();
   if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
   if (pc) { pc.close(); pc = null; }
   $('screen').srcObject = null;
@@ -68,6 +79,7 @@ async function startViewer() {
   const conn = new RTCPeerConnection();
   pc = conn;
   conn.addTransceiver('video', { direction: 'recvonly' });
+  input.attach(conn.createDataChannel('hid', { ordered: true }));
   conn.ontrack = (e) => { $('screen').srcObject = e.streams[0] || new MediaStream([e.track]); };
   conn.onconnectionstatechange = () => {
     if (pc !== conn) return;
@@ -96,8 +108,8 @@ async function pollStatus() {
   if (r.status === 401) { stopViewer(); return show('login'); }
   if (!r.ok) return;
   const s = await r.json();
-  const conn = pc ? pc.connectionState : 'closed';
-  setStatus(`video: ${s.video} · connection: ${conn}`);
+  lastVideo = s.video;
+  renderStatus();
 }
 
 init().catch((e) => setStatus('error: ' + e));

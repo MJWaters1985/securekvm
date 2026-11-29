@@ -30,10 +30,10 @@ const (
 	absoluteTimeout = 12 * time.Hour
 	maxSessions     = 16
 
-	freeFailures   = 5                // per address before back-off starts
-	maxBackoff     = 15 * time.Minute // per address
-	globalPerMin   = 20               // failed attempts per minute, all addresses
-	failureMemory  = time.Hour
+	freeFailures  = 5                // per address before back-off starts
+	maxBackoff    = 15 * time.Minute // per address
+	globalPerMin  = 20               // failed attempts per minute, all addresses
+	failureMemory = time.Hour
 )
 
 var (

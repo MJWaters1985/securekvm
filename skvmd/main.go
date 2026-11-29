@@ -24,6 +24,7 @@ import (
 	"golang.org/x/term"
 
 	"skvmd/auth"
+	"skvmd/hid"
 	"skvmd/media"
 	"skvmd/stream"
 )
@@ -58,6 +59,7 @@ func serve(args []string) {
 	fps := fs.Int("fps", 60, "frame rate")
 	bitrate := fs.Int("bitrate", 6_000_000, "H.264 bitrate (bits/s)")
 	useSyslog := fs.Bool("syslog", false, "log to syslog instead of stderr")
+	enableHID := fs.Bool("hid", true, "present a USB keyboard and mouse to the managed computer")
 	_ = fs.Parse(args)
 
 	logger := log.New(os.Stderr, "skvmd: ", log.LstdFlags)
@@ -90,6 +92,18 @@ func serve(args []string) {
 	hub, err := stream.NewHub(open, *udpPort, logger)
 	if err != nil {
 		logger.Fatal(err)
+	}
+	if *enableHID {
+		// Video keeps working if the USB side cannot be set up.
+		if err := hid.Setup(); err != nil {
+			logger.Printf("usb hid: %v (keyboard/mouse disabled)", err)
+		} else if dev, err := hid.Open(); err != nil {
+			logger.Printf("usb hid: %v (keyboard/mouse disabled)", err)
+		} else {
+			defer dev.Close()
+			hub.SetInput(func(m []byte) error { return hid.Dispatch(dev, m) }, dev.ReleaseAll)
+			logger.Print("usb hid: keyboard and mouse ready")
+		}
 	}
 
 	srv := newServer(*listen, tlsCfg, a, hub, logger)
