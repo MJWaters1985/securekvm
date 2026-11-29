@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>securekvm</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <span class="brand">securekvm</span>
+  <span id="status" class="status" aria-live="polite"></span>
+  <button id="logout" type="button" hidden>Log out</button>
+</header>
+
+<main>
+  <section id="setup" hidden>
+    <h1>Set a password first</h1>
+    <p>Web login is disabled until a password is set. Connect over SSH and run:</p>
+    <pre>skvmd passwd</pre>
+    <p>Then reload this page.</p>
+  </section>
+
+  <section id="login" hidden>
+    <form id="login-form" autocomplete="on">
+      <h1>Log in</h1>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required minlength="12" maxlength="72">
+      <button type="submit">Log in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </section>
+
+  <section id="viewer" hidden>
+    <video id="screen" autoplay muted playsinline></video>
+  </section>
+</main>
+</body>
+</html>

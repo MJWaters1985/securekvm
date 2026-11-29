@@ -5,3 +5,6 @@
 *.ko
 # Material read from a user's device never goes in the repo
 /device/
+# Go build cache / module cache used by the container builds
+/work/gocache/
+/work/gomod/

@@ -10,6 +10,10 @@ O=$PWD/work/br-$BOARD
 
 [ -d "$BR/.git" ] || git_fetch_pinned buildroot "$BR"
 make -C "$BR" O="$O" BR2_EXTERNAL="$PWD/br2-external" "securekvm_${BOARD}_defconfig"
+# Toolchain and MPP first, so skvmd can be cross-compiled before the rootfs
+# is assembled (post-build installs it).
+make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}" toolchain rockchip-mpp
+scripts/build-skvmd.sh "$BOARD"
 make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
 
 mkdir -p out/$BOARD

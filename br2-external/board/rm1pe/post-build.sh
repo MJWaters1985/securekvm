@@ -17,6 +17,10 @@ if find "$TARGET" -name "*.ko" -o -name "*.ko.*" | grep -q .; then
     exit 1
 fi
 
+# The KVM service (cross-compiled by scripts/build-skvmd.sh)
+[ -x "$SRC/out/rm1pe/skvmd" ] || { echo "post-build: out/rm1pe/skvmd missing" >&2; exit 1; }
+install -m 0755 "$SRC/out/rm1pe/skvmd" "$TARGET/usr/bin/skvmd"
+
 # Persistent SSH host keys live on /data
 rm -rf "$TARGET/etc/dropbear"
 ln -sfn /data/dropbear "$TARGET/etc/dropbear"

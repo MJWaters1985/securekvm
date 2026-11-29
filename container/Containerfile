@@ -10,6 +10,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         binutils-aarch64-linux-gnu \
     && rm -rf /var/lib/apt/lists/*
 
+# Go toolchain for skvmd (built outside Buildroot's older host-go, with
+# Buildroot's cross-compiler for cgo). Pinned by the checksum on go.dev/dl.
+ARG GO_VERSION=1.27.4
+ARG GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+RUN curl -fsSL -o /tmp/go.tgz https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz \
+    && echo "${GO_SHA256}  /tmp/go.tgz" | sha256sum -c - \
+    && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
+ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOFLAGS=-mod=vendor
+
 # Builds run as an unprivileged user; the source tree is bind-mounted at /src.
 RUN useradd -m -u 1000 builder
 USER builder

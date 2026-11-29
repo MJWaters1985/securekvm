@@ -6,6 +6,8 @@
 ::sysinit:/sbin/watchdog -T 30 -t 5 /dev/watchdog
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/rcS
+# KVM service, restarted by init if it exits
+::respawn:/usr/bin/skvmd serve -syslog
 # Serial console: login required (no unauthenticated shell)
 ttyFIQ0::respawn:/sbin/getty -L ttyFIQ0 0 vt100
 ::shutdown:/etc/init.d/rcK

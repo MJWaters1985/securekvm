@@ -1,0 +1,103 @@
+'use strict';
+// securekvm web client: login, then live video over WebRTC (receive only).
+const $ = (id) => document.getElementById(id);
+let pc = null;
+let statusTimer = null;
+
+function show(id) {
+  for (const s of ['setup', 'login', 'viewer']) $(s).hidden = s !== id;
+  $('logout').hidden = id !== 'viewer';
+}
+
+function api(path, opts = {}) {
+  opts.credentials = 'same-origin';
+  opts.headers = Object.assign({ 'X-Requested-With': 'skvm' }, opts.headers || {});
+  return fetch(path, opts);
+}
+
+function setStatus(text) { $('status').textContent = text; }
+
+async function init() {
+  const s = await (await api('/api/session')).json();
+  if (!s.passwordSet) return show('setup');
+  if (s.authenticated) return startViewer();
+  show('login');
+  $('password').focus();
+}
+
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('login-error').textContent = '';
+  const r = await api('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: $('password').value }),
+  });
+  $('password').value = '';
+  if (r.ok) return startViewer();
+  const body = await r.json().catch(() => ({}));
+  $('login-error').textContent = body.error || 'Login failed';
+});
+
+$('logout').addEventListener('click', async () => {
+  stopViewer();
+  await api('/api/logout', { method: 'POST' });
+  show('login');
+});
+
+function waitForIce(conn) {
+  if (conn.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, 3000);
+    conn.addEventListener('icegatheringstatechange', () => {
+      if (conn.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
+    });
+  });
+}
+
+function stopViewer() {
+  if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+  if (pc) { pc.close(); pc = null; }
+  $('screen').srcObject = null;
+}
+
+async function startViewer() {
+  stopViewer();
+  show('viewer');
+  setStatus('connecting…');
+  const conn = new RTCPeerConnection();
+  pc = conn;
+  conn.addTransceiver('video', { direction: 'recvonly' });
+  conn.ontrack = (e) => { $('screen').srcObject = e.streams[0] || new MediaStream([e.track]); };
+  conn.onconnectionstatechange = () => {
+    if (pc !== conn) return;
+    if (conn.connectionState === 'failed') { setStatus('connection lost, retrying…'); setTimeout(startViewer, 2000); }
+  };
+  await conn.setLocalDescription(await conn.createOffer());
+  await waitForIce(conn);
+  const r = await api('/api/webrtc', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: conn.localDescription.type, sdp: conn.localDescription.sdp }),
+  });
+  if (r.status === 401) { stopViewer(); return show('login'); }
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    setStatus('video unavailable: ' + (body.error || r.status));
+    return;
+  }
+  await conn.setRemoteDescription(await r.json());
+  statusTimer = setInterval(pollStatus, 2000);
+  pollStatus();
+}
+
+async function pollStatus() {
+  const r = await api('/api/status');
+  if (r.status === 401) { stopViewer(); return show('login'); }
+  if (!r.ok) return;
+  const s = await r.json();
+  const conn = pc ? pc.connectionState : 'closed';
+  setStatus(`video: ${s.video} · connection: ${conn}`);
+}
+
+init().catch((e) => setStatus('error: ' + e));
