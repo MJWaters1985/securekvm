@@ -17,6 +17,12 @@ start)
     mount --bind /run/userdata/securekvm /data
     mount -o remount,bind,nosuid,nodev,noexec /data
     mkdir -p /data/dropbear
+    # /data is traversable but not listable; each service gets its own
+    # private directory (chrony runs unprivileged as user chrony).
+    chmod 711 /data
+    mkdir -p /data/chrony/nts
+    chown -R chrony:chrony /data/chrony
+    chmod 700 /data/chrony /data/chrony/nts
     ;;
 stop)
     umount /data /run/userdata 2>/dev/null

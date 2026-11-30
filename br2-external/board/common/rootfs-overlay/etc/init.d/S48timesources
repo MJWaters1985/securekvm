@@ -2,7 +2,7 @@
 # Select time sources for chrony. Custom servers come from settings:
 # /data/ntp-servers, one per line: "<host> [nts]". Anything else is ignored.
 [ "$1" = start ] || [ "$1" = restart ] || exit 0
-mkdir -p /run/chrony-sources /data/chrony-nts
+mkdir -p /run/chrony-sources
 out=/run/chrony-sources/active.sources
 if [ -s /data/ntp-servers ]; then
     : > "$out.new"

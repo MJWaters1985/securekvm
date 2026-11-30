@@ -5,6 +5,8 @@
 //
 //	skvmd serve [flags]   run the service
 //	skvmd passwd          set the web password (reads it from stdin)
+//	skvmd totp enable     require an authenticator code at login
+//	skvmd totp disable    stop requiring it
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 
 	"golang.org/x/term"
 
+	"skvmd/audit"
 	"skvmd/auth"
 	"skvmd/hid"
 	"skvmd/media"
@@ -38,13 +41,15 @@ func main() {
 		serve(os.Args[2:])
 	case "passwd":
 		passwd(os.Args[2:])
+	case "totp":
+		totp(os.Args[2:])
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd passwd [-data dir]")
+	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir]")
 	os.Exit(2)
 }
 
@@ -106,7 +111,11 @@ func serve(args []string) {
 		}
 	}
 
-	srv := newServer(*listen, tlsCfg, a, hub, logger)
+	al := audit.Open(*data, logger)
+	hub.SetEvents(al.Record)
+	al.Record("service_start", "", "")
+
+	srv := newServer(*listen, tlsCfg, a, hub, al, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {
@@ -151,7 +160,66 @@ func passwd(args []string) {
 	if err := auth.SetPassword(filepath.Join(*data, "password"), pw); err != nil {
 		fatal(err)
 	}
+	audit.Open(*data, nil).Record("password_changed", "", "via ssh")
 	fmt.Fprintln(os.Stderr, "password set; restart skvmd (or reboot) to apply and end existing sessions")
+}
+
+func totp(args []string) {
+	if len(args) < 1 {
+		usage()
+	}
+	fs := flag.NewFlagSet("totp", flag.ExitOnError)
+	data := fs.String("data", "/data/skvmd", "state directory")
+	_ = fs.Parse(args[1:])
+	a, err := auth.Load(filepath.Join(*data, "password"))
+	if err != nil {
+		fatal(err)
+	}
+	al := audit.Open(*data, nil)
+
+	switch args[0] {
+	case "status":
+		if a.TOTPEnabled() {
+			fmt.Println("enabled")
+		} else {
+			fmt.Println("disabled")
+		}
+	case "disable":
+		if err := auth.SetTOTP(*data, ""); err != nil {
+			fatal(err)
+		}
+		al.Record("totp_disabled", "", "via ssh")
+		fmt.Fprintln(os.Stderr, "authenticator codes are no longer required")
+	case "enable":
+		secret, err := auth.NewTOTPSecret()
+		if err != nil {
+			fatal(err)
+		}
+		host, _ := os.Hostname()
+		fmt.Fprintln(os.Stderr, "Add this to your authenticator app (TOTP, SHA1, 6 digits, 30 s):")
+		fmt.Fprintln(os.Stderr, "  secret:", secret)
+		fmt.Fprintln(os.Stderr, "  URI:   ", auth.TOTPURI(secret, "admin@"+host))
+		in := bufio.NewReader(os.Stdin)
+		for tries := 0; tries < 3; tries++ {
+			fmt.Fprint(os.Stderr, "Enter the 6-digit code it shows: ")
+			line, err := in.ReadString('\n')
+			if err != nil && line == "" {
+				fatal(errors.New("no code entered; TOTP not enabled"))
+			}
+			if auth.VerifyTOTP(secret, strings.TrimSpace(line)) {
+				if err := auth.SetTOTP(*data, secret); err != nil {
+					fatal(err)
+				}
+				al.Record("totp_enabled", "", "via ssh")
+				fmt.Fprintln(os.Stderr, "TOTP enabled: logins now need the password and a code")
+				return
+			}
+			fmt.Fprintln(os.Stderr, "That code does not match (is the KVM's clock right?).")
+		}
+		fatal(errors.New("TOTP not enabled"))
+	default:
+		usage()
+	}
 }
 
 func fatal(err error) {

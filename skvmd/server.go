@@ -14,11 +14,14 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 
+	"skvmd/audit"
 	"skvmd/auth"
+	"skvmd/settings"
 	"skvmd/stream"
 )
 
@@ -30,13 +33,14 @@ var errServerClosed = http.ErrServerClosed
 const sessionCookie = "skvm_session"
 
 type server struct {
-	auth *auth.Auth
-	hub  *stream.Hub
-	log  *log.Logger
+	auth  *auth.Auth
+	hub   *stream.Hub
+	audit *audit.Log
+	log   *log.Logger
 }
 
-func newServer(addr string, tlsCfg *tls.Config, a *auth.Auth, hub *stream.Hub, logger *log.Logger) *http.Server {
-	s := &server{auth: a, hub: hub, log: logger}
+func newServer(addr string, tlsCfg *tls.Config, a *auth.Auth, hub *stream.Hub, al *audit.Log, logger *log.Logger) *http.Server {
+	s := &server{auth: a, hub: hub, audit: al, log: logger}
 	static, _ := fs.Sub(webFS, "web")
 
 	mux := http.NewServeMux()
@@ -46,6 +50,9 @@ func newServer(addr string, tlsCfg *tls.Config, a *auth.Auth, hub *stream.Hub, l
 	mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
 	mux.HandleFunc("GET /api/status", s.requireAuth(s.handleStatus))
 	mux.HandleFunc("POST /api/webrtc", s.requireAuth(s.handleWebRTC))
+	mux.HandleFunc("GET /api/audit", s.requireAuth(s.handleAudit))
+	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleSettings))
+	mux.HandleFunc("POST /api/settings/ntp", s.requireAuth(s.handleSetNTP))
 
 	return &http.Server{
 		Addr:              addr,
@@ -147,31 +154,41 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{
 		"authenticated": s.auth.Valid(s.token(r)),
 		"passwordSet":   s.auth.PasswordSet(),
+		"totp":          s.auth.TOTPEnabled(),
 	})
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 	if !readJSON(w, r, 4<<10, &req) {
 		return
 	}
 	addr := clientAddr(r)
-	tok, err := s.auth.Login(addr, req.Password)
+	tok, err := s.auth.Login(addr, req.Password, req.Code)
 	switch {
 	case err == nil:
-		s.log.Printf("login ok from %s", addr)
+		s.audit.Record("login_ok", addr, "")
 	case errors.Is(err, auth.ErrThrottled):
-		s.log.Printf("login throttled for %s", addr)
+		s.audit.Record("login_throttled", addr, "")
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
 		return
-	case errors.Is(err, auth.ErrNoPassword):
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+	case errors.Is(err, auth.ErrNoPassword), errors.Is(err, auth.ErrClockNotSet):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	case errors.Is(err, auth.ErrBadLogin):
+		s.audit.Record("login_failed", addr, "")
+		msg := "wrong password"
+		if s.auth.TOTPEnabled() {
+			msg = "wrong password or code"
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msg})
 		return
 	default:
-		s.log.Printf("login failed from %s", addr)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong password"})
+		s.log.Printf("login: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "login unavailable"})
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -183,6 +200,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.auth.Logout(s.token(r))
+	s.audit.Record("logout", clientAddr(r), "")
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -199,7 +217,7 @@ func (s *server) handleWebRTC(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	answer, err := s.hub.Answer(ctx, offer)
+	answer, err := s.hub.Answer(ctx, offer, clientAddr(r))
 	if err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, stream.ErrBusy) {
@@ -210,6 +228,42 @@ func (s *server) handleWebRTC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.audit.Recent(200))
+}
+
+func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	custom, servers, defaults := settings.NTP()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ntp":  map[string]any{"custom": custom, "servers": servers, "defaults": defaults},
+		"totp": s.auth.TOTPEnabled(),
+		"time": time.Now().UTC(),
+	})
+}
+
+func (s *server) handleSetNTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Servers []settings.NTPServer `json:"servers"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := settings.SetNTP(req.Servers); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	var hosts []string
+	for _, sv := range req.Servers {
+		hosts = append(hosts, sv.Host)
+	}
+	detail := "defaults"
+	if len(hosts) > 0 {
+		detail = strings.Join(hosts, ",")
+	}
+	s.audit.Record("settings_ntp", clientAddr(r), detail)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func sha256Hex(b []byte) string {

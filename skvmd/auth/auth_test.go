@@ -38,7 +38,7 @@ func TestNoPasswordMeansNoLogin(t *testing.T) {
 	if a.PasswordSet() {
 		t.Fatal("PasswordSet with no file")
 	}
-	if _, err := a.Login("1.2.3.4", "anything-at-all"); err != ErrNoPassword {
+	if _, err := a.Login("1.2.3.4", "anything-at-all", ""); err != ErrNoPassword {
 		t.Fatalf("got %v, want ErrNoPassword", err)
 	}
 }
@@ -51,10 +51,10 @@ func TestShortPasswordRejected(t *testing.T) {
 
 func TestLoginSessionLifecycle(t *testing.T) {
 	a, now := newAuth(t, "correct horse battery")
-	if _, err := a.Login("1.2.3.4", "wrong password!!"); err != ErrBadLogin {
+	if _, err := a.Login("1.2.3.4", "wrong password!!", ""); err != ErrBadLogin {
 		t.Fatalf("wrong password: %v", err)
 	}
-	tok, err := a.Login("1.2.3.4", "correct horse battery")
+	tok, err := a.Login("1.2.3.4", "correct horse battery", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestLoginSessionLifecycle(t *testing.T) {
 	if a.Valid(tok) {
 		t.Fatal("session survived idle timeout")
 	}
-	tok, _ = a.Login("1.2.3.4", "correct horse battery")
+	tok, _ = a.Login("1.2.3.4", "correct horse battery", "")
 	a.Logout(tok)
 	if a.Valid(tok) {
 		t.Fatal("session survived logout")
@@ -82,19 +82,19 @@ func TestLoginSessionLifecycle(t *testing.T) {
 func TestThrottlePerAddress(t *testing.T) {
 	a, now := newAuth(t, "correct horse battery")
 	for i := 0; i < freeFailures+1; i++ {
-		if _, err := a.Login("5.6.7.8", "wrong password!!"); err != ErrBadLogin {
+		if _, err := a.Login("5.6.7.8", "wrong password!!", ""); err != ErrBadLogin {
 			t.Fatalf("attempt %d: %v", i, err)
 		}
 	}
-	if _, err := a.Login("5.6.7.8", "correct horse battery"); err != ErrThrottled {
+	if _, err := a.Login("5.6.7.8", "correct horse battery", ""); err != ErrThrottled {
 		t.Fatalf("expected throttle, got %v", err)
 	}
 	// Other addresses are unaffected.
-	if _, err := a.Login("9.9.9.9", "correct horse battery"); err != nil {
+	if _, err := a.Login("9.9.9.9", "correct horse battery", ""); err != nil {
 		t.Fatalf("other address: %v", err)
 	}
 	*now = now.Add(2 * time.Second)
-	if _, err := a.Login("5.6.7.8", "correct horse battery"); err != nil {
+	if _, err := a.Login("5.6.7.8", "correct horse battery", ""); err != nil {
 		t.Fatalf("after back-off: %v", err)
 	}
 }

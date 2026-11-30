@@ -64,9 +64,11 @@ type Hub struct {
 	// Optional keyboard/mouse input from the "hid" data channel.
 	input   func(msg []byte) error
 	release func()
+	// Optional audit hook: event, client address, detail.
+	event func(event, addr, detail string)
 
 	mu    sync.Mutex
-	peers map[*webrtc.PeerConnection]struct{}
+	peers map[*webrtc.PeerConnection]string // -> client address
 	stop  chan struct{}
 	done  chan struct{}
 }
@@ -102,7 +104,7 @@ func NewHub(open Opener, udpPort int, logger *log.Logger) (*Hub, error) {
 		ir:      ir,
 		track:   track,
 		log:     logger,
-		peers:   map[*webrtc.PeerConnection]struct{}{},
+		peers:   map[*webrtc.PeerConnection]string{},
 	}
 	h.status.Store("idle")
 	return h, nil
@@ -162,6 +164,15 @@ func (h *Hub) SetInput(handle func(msg []byte) error, release func()) {
 	h.input, h.release = handle, release
 }
 
+// SetEvents installs an audit hook. Call before serving.
+func (h *Hub) SetEvents(f func(event, addr, detail string)) { h.event = f }
+
+func (h *Hub) emit(event, addr, detail string) {
+	if h.event != nil {
+		h.event(event, addr, detail)
+	}
+}
+
 // Status is a short human-readable pipeline state.
 func (h *Hub) Status() string { return h.status.Load().(string) }
 
@@ -176,7 +187,7 @@ func (h *Hub) Viewers() int {
 var ErrBusy = errors.New("too many viewers")
 
 // Answer takes a browser's offer (non-trickle) and returns the full answer.
-func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription) (*webrtc.SessionDescription, error) {
+func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr string) (*webrtc.SessionDescription, error) {
 	if offer.Type != webrtc.SDPTypeOffer {
 		return nil, errors.New("not an offer")
 	}
@@ -211,6 +222,7 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription) (*web
 			return
 		}
 		var bad atomic.Int32
+		dc.OnOpen(func() { h.emit("input_start", addr, "") })
 		dc.OnMessage(func(m webrtc.DataChannelMessage) {
 			if m.IsString || len(m.Data) > 16 {
 				bad.Add(1)
@@ -224,6 +236,7 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription) (*web
 			if h.release != nil {
 				h.release()
 			}
+			h.emit("input_end", addr, "")
 		})
 	})
 
@@ -258,7 +271,8 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription) (*web
 	}
 
 	h.mu.Lock()
-	h.peers[pc] = struct{}{}
+	h.peers[pc] = addr
+	h.emit("viewer_connect", addr, "")
 	if h.stop == nil {
 		h.stop, h.done = make(chan struct{}), make(chan struct{})
 		go h.run(h.stop, h.done)
@@ -282,8 +296,9 @@ func (h *Hub) Close() {
 
 func (h *Hub) remove(pc *webrtc.PeerConnection) {
 	h.mu.Lock()
-	if _, ok := h.peers[pc]; ok {
+	if addr, ok := h.peers[pc]; ok {
 		delete(h.peers, pc)
+		h.emit("viewer_disconnect", addr, "")
 		if len(h.peers) == 0 && h.stop != nil {
 			close(h.stop)
 			done := h.done

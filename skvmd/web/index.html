@@ -12,6 +12,7 @@
 <header>
   <span class="brand">securekvm</span>
   <span id="status" class="status" aria-live="polite"></span>
+  <button id="settings-btn" type="button" hidden>Settings</button>
   <button id="logout" type="button" hidden>Log out</button>
 </header>
 
@@ -28,9 +29,38 @@
       <h1>Log in</h1>
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required minlength="12" maxlength="72">
+      <div id="code-row" hidden>
+        <label for="code">Authenticator code</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+      </div>
       <button type="submit">Log in</button>
       <p id="login-error" class="error" role="alert"></p>
     </form>
+  </section>
+
+  <section id="settings" hidden>
+    <div class="panel">
+      <h1>Settings</h1>
+
+      <h2>Time servers</h2>
+      <p class="muted">Default: NTS-authenticated time from <span id="ntp-defaults"></span>.
+        Custom servers replace the defaults. One per line; add <code>nts</code> after a host to require NTS.</p>
+      <form id="ntp-form">
+        <textarea id="ntp-servers" rows="4" spellcheck="false" placeholder="ntp.example.internal&#10;time.example.org nts"></textarea>
+        <div class="row">
+          <button type="submit">Save</button>
+          <button type="button" id="ntp-reset" class="secondary">Use defaults</button>
+          <span id="ntp-msg" class="muted" role="status"></span>
+        </div>
+      </form>
+
+      <h2>Two-factor login</h2>
+      <p id="totp-status" class="muted"></p>
+
+      <h2>Audit log</h2>
+      <div class="audit-wrap"><table id="audit"><thead><tr><th>Time (UTC)</th><th>Event</th><th>Address</th><th>Detail</th></tr></thead><tbody></tbody></table></div>
+      <p class="row"><button type="button" id="settings-close" class="secondary">Back to screen</button></p>
+    </div>
   </section>
 
   <section id="viewer" hidden>

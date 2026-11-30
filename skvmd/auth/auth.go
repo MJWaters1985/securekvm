@@ -61,6 +61,7 @@ type Auth struct {
 	sessions   map[string]*session
 	fails      map[string]*failState
 	globalFail []time.Time
+	lastStep   int64 // last accepted TOTP time step (codes cannot be reused)
 	now        func() time.Time
 }
 
@@ -105,10 +106,15 @@ func SetPassword(path, pw string) error {
 	if err != nil {
 		return err
 	}
+	return writeSecretFile(path, append(h, '\n'))
+}
+
+// writeSecretFile replaces path atomically with a 0600 file.
+func writeSecretFile(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".password-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".secret-*")
 	if err != nil {
 		return err
 	}
@@ -117,7 +123,7 @@ func SetPassword(path, pw string) error {
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(append(h, '\n')); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -139,14 +145,24 @@ func newToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// Login checks pw for client addr and returns a new session token.
-func (a *Auth) Login(addr, pw string) (string, error) {
+// Login checks pw (and, if TOTP is enabled, code) for client addr and
+// returns a new session token. A wrong password and a wrong or missing code
+// give the same error, so a failure does not reveal which part was wrong.
+func (a *Auth) Login(addr, pw, code string) (string, error) {
+	secret, err := a.totpSecret()
+	if err != nil {
+		return "", err // fail closed
+	}
 	a.mu.Lock()
 	if len(a.hash) == 0 {
 		a.mu.Unlock()
 		return "", ErrNoPassword
 	}
 	now := a.now()
+	if secret != "" && now.Before(earliestPlausible) {
+		a.mu.Unlock()
+		return "", ErrClockNotSet
+	}
 	if a.throttledLocked(addr, now) {
 		a.mu.Unlock()
 		return "", ErrThrottled
@@ -160,9 +176,18 @@ func (a *Auth) Login(addr, pw string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now = a.now()
-	if !okPw {
+	ok := okPw
+	var step int64 = -1
+	if secret != "" {
+		step = totpMatch(secret, code, now)
+		ok = ok && step > a.lastStep
+	}
+	if !ok {
 		a.recordFailLocked(addr, now)
 		return "", ErrBadLogin
+	}
+	if step >= 0 {
+		a.lastStep = step
 	}
 	delete(a.fails, addr)
 	a.expireLocked(now)
