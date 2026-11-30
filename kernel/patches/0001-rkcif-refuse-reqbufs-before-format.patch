@@ -1,0 +1,23 @@
+From: securekvm
+Subject: [PATCH] media: rockchip: cif: refuse REQBUFS before a format is set
+
+rkcif_queue_setup() dereferences stream->cif_fmt_out, which is NULL until
+the first S_FMT. A VIDIOC_REQBUFS on a fresh /dev/videoN (for example
+"v4l2-ctl --stream-mmap" without --set-fmt-video) oopses the kernel, and
+with panic_on_oops reboots the device. Return -EINVAL instead.
+
+Found on the GL.iNet GL-RM1PE (RV1126B) while testing securekvm.
+
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -5557,6 +5557,10 @@
+ 	cif_fmt = stream->cif_fmt_out;
+ 	in_fmt = stream->cif_fmt_in;
+ 
++	/* REQBUFS before any format was set: refuse instead of a NULL dereference */
++	if (!cif_fmt)
++		return -EINVAL;
++
+ 	*num_planes = cif_fmt->mplanes;
+ 
+ 	if (stream->crop_enable)

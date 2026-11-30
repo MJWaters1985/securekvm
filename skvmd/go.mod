@@ -9,6 +9,7 @@ require (
 	github.com/pion/webrtc/v4 v4.2.29
 	golang.org/x/crypto v0.59.0
 	golang.org/x/term v0.48.0
+	rsc.io/qr v0.2.0
 )
 
 require (

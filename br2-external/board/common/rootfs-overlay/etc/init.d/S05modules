@@ -1,5 +1,6 @@
 #!/bin/sh
-# No loadable modules are needed (all drivers, including the hardware encoder,
-# are built in). Forbid module loading for the rest of this boot.
+# The kernel is built without module support (CONFIG_MODULES=n). If a kernel
+# with module support is ever booted, forbid loading for the rest of the boot.
 [ "$1" = start ] || exit 0
-echo 1 > /proc/sys/kernel/modules_disabled
+[ -w /proc/sys/kernel/modules_disabled ] && echo 1 > /proc/sys/kernel/modules_disabled
+exit 0

@@ -149,23 +149,46 @@ func newToken() (string, error) {
 // returns a new session token. A wrong password and a wrong or missing code
 // give the same error, so a failure does not reveal which part was wrong.
 func (a *Auth) Login(addr, pw, code string) (string, error) {
+	if err := a.Verify(addr, pw, code); err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.expireLocked(now)
+	if len(a.sessions) >= maxSessions {
+		a.dropOldestLocked()
+	}
+	tok, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	a.sessions[tok] = &session{created: now, seen: now}
+	return tok, nil
+}
+
+// Verify checks the credentials without starting a session. Sensitive
+// changes (password, two-factor) call it again, so a stolen session
+// cookie alone cannot take over the device. Failures count towards the
+// same throttling as logins.
+func (a *Auth) Verify(addr, pw, code string) error {
 	secret, err := a.totpSecret()
 	if err != nil {
-		return "", err // fail closed
+		return err // fail closed
 	}
 	a.mu.Lock()
 	if len(a.hash) == 0 {
 		a.mu.Unlock()
-		return "", ErrNoPassword
+		return ErrNoPassword
 	}
 	now := a.now()
 	if secret != "" && now.Before(earliestPlausible) {
 		a.mu.Unlock()
-		return "", ErrClockNotSet
+		return ErrClockNotSet
 	}
 	if a.throttledLocked(addr, now) {
 		a.mu.Unlock()
-		return "", ErrThrottled
+		return ErrThrottled
 	}
 	hash := a.hash
 	a.mu.Unlock()
@@ -184,23 +207,44 @@ func (a *Auth) Login(addr, pw, code string) (string, error) {
 	}
 	if !ok {
 		a.recordFailLocked(addr, now)
-		return "", ErrBadLogin
+		return ErrBadLogin
 	}
 	if step >= 0 {
 		a.lastStep = step
 	}
 	delete(a.fails, addr)
-	a.expireLocked(now)
-	if len(a.sessions) >= maxSessions {
-		a.dropOldestLocked()
-	}
-	tok, err := newToken()
-	if err != nil {
-		return "", err
-	}
-	a.sessions[tok] = &session{created: now, seen: now}
-	return tok, nil
+	return nil
 }
+
+// ChangePassword verifies the current credentials, stores newPw and ends
+// every other session (keep stays logged in).
+func (a *Auth) ChangePassword(addr, current, code, newPw, keep string) error {
+	if err := ValidatePassword(newPw); err != nil {
+		return err
+	}
+	if err := a.Verify(addr, current, code); err != nil {
+		return err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(newPw), bcryptCost)
+	if err != nil {
+		return err
+	}
+	if err := writeSecretFile(a.path, append(h, '\n')); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.hash = h
+	for k := range a.sessions {
+		if k != keep {
+			delete(a.sessions, k)
+		}
+	}
+	return nil
+}
+
+// Dir is the state directory holding the password and TOTP secret.
+func (a *Auth) Dir() string { return filepath.Dir(a.path) }
 
 // Valid reports whether tok is a live session and refreshes its idle timer.
 func (a *Auth) Valid(tok string) bool {

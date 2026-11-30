@@ -4,10 +4,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -21,6 +18,9 @@ import (
 
 	"skvmd/audit"
 	"skvmd/auth"
+	"skvmd/certs"
+	"skvmd/enroll"
+	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
 )
@@ -33,14 +33,17 @@ var errServerClosed = http.ErrServerClosed
 const sessionCookie = "skvm_session"
 
 type server struct {
-	auth  *auth.Auth
-	hub   *stream.Hub
-	audit *audit.Log
-	log   *log.Logger
+	auth     *auth.Auth
+	hub      *stream.Hub
+	audit    *audit.Log
+	log      *log.Logger
+	certs    *certs.Store
+	net      *settings.NetworkManager
+	redirect *redirect.Redirector
+	enroll   *enroll.Store
 }
 
-func newServer(addr string, tlsCfg *tls.Config, a *auth.Auth, hub *stream.Hub, al *audit.Log, logger *log.Logger) *http.Server {
-	s := &server{auth: a, hub: hub, audit: al, log: logger}
+func newServer(addr string, s *server) *http.Server {
 	static, _ := fs.Sub(webFS, "web")
 
 	mux := http.NewServeMux()
@@ -50,20 +53,38 @@ func newServer(addr string, tlsCfg *tls.Config, a *auth.Auth, hub *stream.Hub, a
 	mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
 	mux.HandleFunc("GET /api/status", s.requireAuth(s.handleStatus))
 	mux.HandleFunc("POST /api/webrtc", s.requireAuth(s.handleWebRTC))
-	mux.HandleFunc("GET /api/audit", s.requireAuth(s.handleAudit))
+
+	// Settings, grouped as on the settings page.
 	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleSettings))
+	mux.HandleFunc("POST /api/settings/network", s.requireAuth(s.handleSetNetwork))
+	mux.HandleFunc("POST /api/settings/network/confirm", s.requireAuth(s.handleNetworkConfirm))
+	mux.HandleFunc("POST /api/settings/network/revert", s.requireAuth(s.handleNetworkRevert))
 	mux.HandleFunc("POST /api/settings/ntp", s.requireAuth(s.handleSetNTP))
+	mux.HandleFunc("POST /api/settings/password", s.requireAuth(s.handlePassword))
+	mux.HandleFunc("POST /api/settings/totp/begin", s.requireAuth(s.handleTOTPBegin))
+	mux.HandleFunc("GET /api/settings/totp/qr.png", s.requireAuth(s.handleTOTPQR))
+	mux.HandleFunc("POST /api/settings/totp/confirm", s.requireAuth(s.handleTOTPConfirm))
+	mux.HandleFunc("POST /api/settings/totp/disable", s.requireAuth(s.handleTOTPDisable))
+	mux.HandleFunc("POST /api/settings/tls/self-signed", s.requireAuth(s.handleTLSSelfSigned))
+	mux.HandleFunc("POST /api/settings/tls/request", s.requireAuth(s.handleTLSRequest))
+	mux.HandleFunc("POST /api/settings/tls/request/cancel", s.requireAuth(s.handleTLSCancel))
+	mux.HandleFunc("POST /api/settings/tls/install", s.requireAuth(s.handleTLSInstall))
+	mux.HandleFunc("POST /api/settings/http-redirect", s.requireAuth(s.handleHTTPRedirect))
+	mux.HandleFunc("POST /api/settings/ssh/auth", s.requireAuth(s.handleSSHAuth))
+	mux.HandleFunc("POST /api/settings/ssh/keys", s.requireAuth(s.handleSSHKeys))
+	mux.HandleFunc("POST /api/settings/ssh/root-password", s.requireAuth(s.handleRootPassword))
+	mux.HandleFunc("GET /api/audit", s.requireAuth(s.handleAudit))
 
 	return &http.Server{
 		Addr:              addr,
 		Handler:           securityHeaders(sameOrigin(mux)),
-		TLSConfig:         tlsCfg,
+		TLSConfig:         s.certs.TLSConfig(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    16 << 10,
-		ErrorLog:          log.New(logger.Writer(), "", 0),
+		ErrorLog:          log.New(s.log.Writer(), "", 0),
 	}
 }
 
@@ -81,7 +102,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		if len(r.URL.Path) >= 5 && r.URL.Path[:5] == "/api/" {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
@@ -139,23 +160,56 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
 func readJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		writeErr(w, http.StatusBadRequest, "bad request")
 		return false
 	}
 	return true
 }
 
+// credentialError reports a failed re-authentication the same way login does.
+func (s *server) credentialError(w http.ResponseWriter, r *http.Request, err error, event string) {
+	addr := clientAddr(r)
+	switch {
+	case errors.Is(err, auth.ErrThrottled):
+		s.audit.Record("login_throttled", addr, event)
+		writeErr(w, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, auth.ErrClockNotSet):
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, auth.ErrBadLogin):
+		s.audit.Record(event+"_failed", addr, "wrong credentials")
+		msg := "wrong password"
+		if s.auth.TOTPEnabled() {
+			msg = "wrong password or code"
+		}
+		writeErr(w, http.StatusForbidden, msg)
+	default:
+		writeErr(w, http.StatusBadRequest, err.Error())
+	}
+}
+
 func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{
+	resp := map[string]any{
 		"authenticated": s.auth.Valid(s.token(r)),
 		"passwordSet":   s.auth.PasswordSet(),
 		"totp":          s.auth.TOTPEnabled(),
-	})
+	}
+	// A pending network change must be visible right after logging in at
+	// the new address, so it can be confirmed there.
+	if resp["authenticated"] == true {
+		if p, dl := s.net.Pending(); p != nil {
+			resp["networkPending"] = map[string]any{"deadline": dl}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -173,10 +227,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.audit.Record("login_ok", addr, "")
 	case errors.Is(err, auth.ErrThrottled):
 		s.audit.Record("login_throttled", addr, "")
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		writeErr(w, http.StatusTooManyRequests, err.Error())
 		return
 	case errors.Is(err, auth.ErrNoPassword), errors.Is(err, auth.ErrClockNotSet):
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	case errors.Is(err, auth.ErrBadLogin):
 		s.audit.Record("login_failed", addr, "")
@@ -184,11 +238,11 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if s.auth.TOTPEnabled() {
 			msg = "wrong password or code"
 		}
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msg})
+		writeErr(w, http.StatusUnauthorized, msg)
 		return
 	default:
 		s.log.Printf("login: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "login unavailable"})
+		writeErr(w, http.StatusInternalServerError, "login unavailable")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -200,6 +254,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.auth.Logout(s.token(r))
+	s.enroll.Drop(s.token(r))
 	s.audit.Record("logout", clientAddr(r), "")
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
@@ -224,7 +279,7 @@ func (s *server) handleWebRTC(w http.ResponseWriter, r *http.Request) {
 			code = http.StatusServiceUnavailable
 		}
 		s.log.Printf("webrtc from %s: %v", clientAddr(r), err)
-		writeJSON(w, code, map[string]string{"error": err.Error()})
+		writeErr(w, code, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, answer)
@@ -236,12 +291,80 @@ func (s *server) handleAudit(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	custom, servers, defaults := settings.NTP()
+	netw := map[string]any{"saved": s.net.Saved(), "status": settings.CurrentStatus()}
+	if p, dl := s.net.Pending(); p != nil {
+		netw["pending"] = p
+		netw["deadline"] = dl
+	}
+	ci := s.certs.Info()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ntp":  map[string]any{"custom": custom, "servers": servers, "defaults": defaults},
-		"totp": s.auth.TOTPEnabled(),
-		"time": time.Now().UTC(),
+		"network": netw,
+		"time": map[string]any{
+			"ntp":  map[string]any{"custom": custom, "servers": servers, "defaults": defaults},
+			"sync": settings.TimeSync(),
+			"now":  time.Now().UTC(),
+		},
+		"security": map[string]any{
+			"totp":         s.auth.TOTPEnabled(),
+			"certificate":  ci,
+			"uncovered":    s.certs.Missing(certs.DefaultNames()),
+			"httpRedirect": s.redirect.Enabled(),
+			"ssh":          settings.SSH(),
+		},
+		"system": settings.System(),
 	})
 }
+
+// ---- network ----
+
+func (s *server) handleSetNetwork(w http.ResponseWriter, r *http.Request) {
+	var n settings.Network
+	if !readJSON(w, r, 4<<10, &n) {
+		return
+	}
+	trial, err := s.net.Apply(n)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	detail := n.Hostname + " " + n.Mode
+	if n.Mode == "static" {
+		detail += " " + n.Address + " gw " + n.Gateway
+	}
+	if len(n.DNS) > 0 {
+		detail += " dns " + strings.Join(n.DNS, ",")
+	}
+	if trial {
+		detail += " (trial)"
+	}
+	s.audit.Record("settings_network", clientAddr(r), detail)
+	resp := map[string]any{"trial": trial}
+	if trial {
+		_, dl := s.net.Pending()
+		resp["deadline"] = dl
+		resp["timeout"] = int(settings.TrialTimeout.Seconds())
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) handleNetworkConfirm(w http.ResponseWriter, r *http.Request) {
+	if err := s.net.Confirm(); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.audit.Record("network_confirmed", clientAddr(r), "")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleNetworkRevert(w http.ResponseWriter, r *http.Request) {
+	if err := s.net.Revert(); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- time ----
 
 func (s *server) handleSetNTP(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -251,7 +374,7 @@ func (s *server) handleSetNTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := settings.SetNTP(req.Servers); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var hosts []string
@@ -266,7 +389,285 @@ func (s *server) handleSetNTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func sha256Hex(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+// ---- security: password and two-factor ----
+
+func (s *server) handlePassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Current string `json:"current"`
+		Code    string `json:"code"`
+		New     string `json:"new"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := auth.ValidatePassword(req.New); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.auth.ChangePassword(clientAddr(r), req.Current, req.Code, req.New, s.token(r)); err != nil {
+		s.credentialError(w, r, err, "password_change")
+		return
+	}
+	s.audit.Record("password_changed", clientAddr(r), "via web; other sessions ended")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleTOTPBegin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if s.auth.TOTPEnabled() {
+		writeErr(w, http.StatusConflict, "two-factor login is already on")
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.Password, ""); err != nil {
+		s.credentialError(w, r, err, "totp_enable")
+		return
+	}
+	secret, err := auth.NewTOTPSecret()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not create a secret")
+		return
+	}
+	s.enroll.Put(s.token(r), secret)
+	host := settings.CurrentStatus().Hostname
+	writeJSON(w, http.StatusOK, map[string]string{"secret": secret, "uri": auth.TOTPURI(secret, "admin@"+host)})
+}
+
+func (s *server) handleTOTPQR(w http.ResponseWriter, r *http.Request) {
+	secret := s.enroll.Get(s.token(r))
+	if secret == "" {
+		http.NotFound(w, r)
+		return
+	}
+	png, err := enroll.QRPNG(auth.TOTPURI(secret, "admin@"+settings.CurrentStatus().Hostname))
+	if err != nil {
+		http.Error(w, "qr", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	_, _ = w.Write(png)
+}
+
+func (s *server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	secret := s.enroll.Get(s.token(r))
+	if secret == "" {
+		writeErr(w, http.StatusConflict, "start again: the setup expired")
+		return
+	}
+	if !auth.VerifyTOTP(secret, strings.TrimSpace(req.Code)) {
+		writeErr(w, http.StatusBadRequest, "that code does not match; check the app and the KVM's clock")
+		return
+	}
+	if err := auth.SetTOTP(s.auth.Dir(), secret); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.enroll.Drop(s.token(r))
+	s.audit.Record("totp_enabled", clientAddr(r), "via web")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.Password, req.Code); err != nil {
+		s.credentialError(w, r, err, "totp_disable")
+		return
+	}
+	if err := auth.SetTOTP(s.auth.Dir(), ""); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Record("totp_disabled", clientAddr(r), "via web")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- security: HTTPS ----
+
+type namesReq struct {
+	Names []string `json:"names"`
+}
+
+func (s *server) handleTLSSelfSigned(w http.ResponseWriter, r *http.Request) {
+	var req namesReq
+	if !readJSON(w, r, 8<<10, &req) {
+		return
+	}
+	names := req.Names
+	if len(names) == 0 {
+		names = nil // device defaults
+	}
+	if err := s.certs.SelfSign(names); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	inf := s.certs.Info()
+	s.audit.Record("tls_self_signed", clientAddr(r), strings.Join(inf.Names, ",")+" sha256 "+inf.Fingerprint)
+	writeJSON(w, http.StatusOK, inf)
+}
+
+func (s *server) handleTLSRequest(w http.ResponseWriter, r *http.Request) {
+	var req namesReq
+	if !readJSON(w, r, 8<<10, &req) {
+		return
+	}
+	csr, err := s.certs.CreateRequest(req.Names)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("tls_request", clientAddr(r), strings.Join(req.Names, ","))
+	writeJSON(w, http.StatusOK, map[string]string{"csr": string(csr)})
+}
+
+func (s *server) handleTLSCancel(w http.ResponseWriter, r *http.Request) {
+	if err := s.certs.CancelRequest(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleTLSInstall(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Certificate string `json:"certificate"`
+		Key         string `json:"key"`
+	}
+	if !readJSON(w, r, 160<<10, &req) {
+		return
+	}
+	inf, err := s.certs.Install([]byte(req.Certificate), []byte(req.Key))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("tls_installed", clientAddr(r), inf.Subject+" sha256 "+inf.Fingerprint)
+	writeJSON(w, http.StatusOK, inf)
+}
+
+func (s *server) handleHTTPRedirect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.redirect.Set(req.Enabled); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	state := "off"
+	if req.Enabled {
+		state = "on"
+	}
+	s.audit.Record("settings_http_redirect", clientAddr(r), state)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- security: SSH ----
+
+func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PasswordLogin bool   `json:"passwordLogin"`
+		KeyLogin      bool   `json:"keyLogin"`
+		WebPassword   string `json:"webPassword"`
+		Code          string `json:"code"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
+		s.credentialError(w, r, err, "ssh_auth")
+		return
+	}
+	if err := settings.SetSSHAuth(req.PasswordLogin, req.KeyLogin); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	onOff := func(b bool) string {
+		if b {
+			return "on"
+		}
+		return "off"
+	}
+	s.audit.Record("settings_ssh_auth", clientAddr(r), "password "+onOff(req.PasswordLogin)+", keys "+onOff(req.KeyLogin))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleSSHKeys(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Keys        string `json:"keys"`
+		Reset       bool   `json:"reset"`
+		WebPassword string `json:"webPassword"`
+		Code        string `json:"code"`
+	}
+	if !readJSON(w, r, 80<<10, &req) {
+		return
+	}
+	if !req.Reset {
+		if _, _, err := settings.ParseKeys(req.Keys); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
+		s.credentialError(w, r, err, "ssh_keys")
+		return
+	}
+	keys, err := settings.SetSSHKeys(req.Keys, req.Reset)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var fps []string
+	for _, k := range keys {
+		fps = append(fps, k.Fingerprint+" "+k.Comment)
+	}
+	detail := strings.Join(fps, "; ")
+	if req.Reset {
+		detail = "image keys: " + detail
+	}
+	s.audit.Record("settings_ssh_keys", clientAddr(r), detail)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleRootPassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Current string `json:"current"`
+		Code    string `json:"code"`
+		New     string `json:"new"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := settings.ValidateRootPassword(req.New); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.Current, req.Code); err != nil {
+		s.credentialError(w, r, err, "root_password_change")
+		return
+	}
+	if err := settings.SetRootPassword(req.New); err != nil {
+		s.log.Printf("root password: %v", err)
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Record("root_password_changed", clientAddr(r), "via web (SSH and serial console)")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

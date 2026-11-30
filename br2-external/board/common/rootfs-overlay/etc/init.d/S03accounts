@@ -1,0 +1,40 @@
+#!/bin/sh
+# Build the live login files in /run from the image's copies and the web
+# settings (skvmd validates what it writes; this script checks again):
+#  /etc/shadow -> /run/shadow: root's hash from /data/root-password.hash if
+#    it is a well-formed SHA-512 crypt hash, else the build-time password.
+#  /root/.ssh/authorized_keys -> /run/ssh/authorized_keys: empty when key
+#    login is off (/data/ssh-pubkey-disabled), else /data/authorized_keys if
+#    present, else the keys built into the image.
+case "$1" in start|restart) ;; *) exit 0 ;; esac
+umask 077
+base=/etc/securekvm/shadow.base
+out=/run/shadow
+cp "$base" "$out.new" || exit 1
+if [ -s /data/root-password.hash ]; then
+    h=$(head -n1 /data/root-password.hash)
+    if echo "$h" | grep -qxE '\$6\$(rounds=[0-9]{4,9}\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}'; then
+        sed -i "s|^root:[^:]*:|root:$h:|" "$out.new"
+    else
+        echo "S03accounts: ignoring malformed /data/root-password.hash"
+    fi
+fi
+chmod 600 "$out.new"
+mv "$out.new" "$out"
+
+mkdir -p /run/ssh
+chmod 700 /run/ssh
+keys=/etc/securekvm/authorized_keys.base
+[ -f /data/authorized_keys ] && keys=/data/authorized_keys
+# Key login can only be off while password login is really available
+# (enabled, with a root password set in the settings); otherwise keys stay on.
+pw_ok=no
+[ -e /data/ssh-password-auth ] && [ -s /data/root-password.hash ] && pw_ok=yes
+if [ -e /data/ssh-pubkey-disabled ] && [ $pw_ok = yes ]; then
+    : > /run/ssh/authorized_keys.new
+else
+    # plain keys only: lines starting with a key type, no options
+    grep -E '^(ssh-ed25519|sk-ssh-ed25519@openssh.com|ecdsa-sha2-nistp(256|384|521)|sk-ecdsa-sha2-nistp256@openssh.com|ssh-rsa) [A-Za-z0-9+/=]+( [^[:cntrl:]]*)?$' "$keys" > /run/ssh/authorized_keys.new
+fi
+chmod 600 /run/ssh/authorized_keys.new
+mv /run/ssh/authorized_keys.new /run/ssh/authorized_keys

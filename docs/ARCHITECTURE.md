@@ -76,9 +76,21 @@ The shared code talks to hardware only through standard Linux interfaces:
 - **Hazard:** the stock init script `S23hdmi` reflashes the LT6911C's SPI
   firmware when the driver doesn't report a `version` attribute. We don't ship
   that script, and the installer must never run it.
-- Hardening config: module signature enforcement, lockdown=integrity,
-  `STRICT_DEVMEM`, no `/dev/mem` or kexec, debugfs off, `IP_MULTICAST` on (for
-  mDNS).
+- Hardening config (`kernel/hardening.config`, phase 1b, KSPP-based): no
+  loadable modules (`MODULES=n`); LSMs lockdown (confidentiality), Yama
+  (`ptrace_scope=3`) and Landlock; seccomp; KASLR (inactive until the
+  bootloader passes a seed), slab freelist randomisation and hardening, page
+  allocator shuffling, `init_on_alloc`/`init_on_free`, zeroed call-used
+  registers, `FORTIFY_SOURCE`, list/SG/notifier/credential checks with
+  `BUG_ON_DATA_CORRUPTION`, page-table checks, KFENCE, software PAN (the
+  Cortex-A53 has no hardware PAN), KPTI, a static (empty) usermode helper;
+  no `/dev/mem`, kexec, hibernation, 32-bit compat, user namespaces,
+  userfaultfd, io_uring, BPF syscall, perf events, kprobes, ftrace or
+  SysRq; debugfs closed; `panic_on_oops`.
+  Measured on an RM1PE: capture holds 60 fps and the encoder keeps up.
+- Kernel fixes we carry are in `kernel/patches/` (e.g. a NULL dereference in
+  `rkcif` reachable with `VIDIOC_REQBUFS` before `S_FMT`, which panicked the
+  board).
 - Device tree: phase 1 reads the DTB from the user's own device at install
   time and doesn't redistribute it. Phase 2 writes our own DTS under GPL-2.0.
 
@@ -104,16 +116,37 @@ the in-tree driver and `kmpp` must not be used together.
 ## Userland
 
 - Upstream Buildroot LTS with `BR2_EXTERNAL=securekvm`, built in a container,
-  aiming for reproducible output.
-- KVM server: upstream PiKVM `kvmd` (GPL-3.0) + `ustreamer` + Janus (WebRTC),
-  with only the needed plugins. The GL.iNet fork (`gl-inet/glkvm`, GPL-3.0)
-  is used as reference for hardware glue only. Replacing `kvmd` with a smaller
-  purpose-built server is a later option; the interfaces above keep that open.
-- Front end: nginx with TLS only, HSTS, and a strict CSP.
+  aiming for reproducible output. BusyBox init, read-only squashfs root,
+  persistent settings on `/data` only.
+- KVM server: **skvmd** (`skvmd/`, Go + a small C layer), purpose-built:
+  V4L2 capture → Rockchip MPP H.264 → WebRTC (pion, ICE-lite, host
+  candidates only, no STUN/TURN/mDNS); USB HID keyboard and absolute mouse
+  over configfs; HTTPS UI with a strict CSP; login with bcrypt and optional
+  TOTP; audit log. One process, no web server or proxy in front.
+- Networking: `S40network` (IPv4 DHCP or static, from settings) and udhcpc
+  with our own event script; chrony client-only with NTS; dropbear key-only.
 - Not shipped: GL cloud (`eco`/`gl-cloud`), `rtty`, `mptun`, `gl-pion`,
   `kvmd-media`, Tailscale, NetBird, ZeroTier, Cloudflare tunnel, Bluetooth,
-  SNMP, `ttyd` web terminal (off unless explicitly enabled), connman (replaced
-  by systemd-networkd or ifupdown), and the stock LED and button daemons.
+  SNMP, `ttyd` web terminal, connman, PiKVM/kvmd, nginx, Janus, and the
+  stock LED and button daemons.
+
+### Settings
+
+Every user-changeable setting is configurable on the web settings page;
+SSH commands (`skvmd passwd`, `skvmd totp`) remain only as recovery paths.
+Sections:
+
+| Section | Settings |
+| --- | --- |
+| Network | Hostname; IPv4 DHCP or static (address/prefix, gateway); DNS servers (override DHCP). Address changes are applied on trial and revert after 120 s unless confirmed from the new address. |
+| Time | NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
+| Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
+| Audit log | Recent security events |
+| System | Board, firmware and kernel version, uptime |
+
+Changes that need re-authentication (password, two-factor) ask for the
+current password (and code) again, so a stolen session cookie is not enough.
+Every change is recorded in the audit log.
 
 ## Stock components excluded
 
@@ -137,7 +170,7 @@ or replaced.
 | `led_event_controller`, `input-event-daemon`, `power-key.sh` | Closed or ad-hoc daemons | Small securekvm LED/button service |
 | `gl_kvm_gui` (RM4PE screen) | Closed source | Phase 3: own minimal status display |
 | USB gadget extras: RNDIS network, UAC2 audio, UVC, MTP | Each one is attack surface reachable from the **managed host**, which we treat as untrusted | HID only by default; mass storage only while an image is attached |
-| HTTP on port 80 | Plaintext login exposure | No listener (or a redirect-only listener, configurable) |
+| HTTP on port 80 | Plaintext login exposure | Closed by default; optional redirect-only listener (Settings → Security) |
 | Unauthenticated serial getty | CVE-2026-32291 class | Login required |
 | dropbear with password auth | Brute force | Key-only, off by default |
 | crond (+ `crond.reboot`) | Scheduled execution as root | Removed |
@@ -154,12 +187,20 @@ or replaced.
   never used (cf. CVE-2026-32290).
 - **Access:**
   - Web: password + TOTP, rate limiting, and an audit log.
-  - SSH: key-only and off by default.
+  - SSH: key login with the image's keys or keys set in the settings
+    (plain keys only, no options); password login only if the owner turns it
+    on, and only with a root password set in the settings; key login can be turned off. No forwarding of any kind; new connections are
+    rate-limited by the firewall.
   - Serial console: password required (cf. CVE-2026-32291).
-- **Network:** default-deny nftables. Inbound allows 443, plus 22 when SSH is
-  enabled. Outbound allows only DNS, NTP and NTS key exchange (TCP 4460).
-- **Certificates:** a TLS certificate is generated on the device on first boot.
-  Users can upload their own, and the device has no outbound TLS clients.
+- **Network:** default-deny nftables. Inbound allows 443 (HTTPS), UDP 8443
+  (WebRTC media), 80 only answered when the redirect is enabled, and 22 when
+  SSH is enabled. Outbound allows only DNS, NTP, NTS key exchange (TCP 4460),
+  DHCP and WebRTC replies.
+- **Certificates:** a self-signed certificate is generated on the device on
+  first boot. Owners can have their own CA sign a request made on the device
+  (the key never leaves it) or install a certificate and key. A broken
+  installed certificate falls back to self-signed rather than locking the
+  owner out. The device has no outbound TLS clients.
 - **Limits:** the boot ROM loads an unsigned U-Boot ("Verified-boot: 0"), so
   verity and signatures protect against remote and runtime tampering, but not
   against someone who can rewrite the eMMC. Full secure boot needs Rockchip
@@ -204,11 +245,59 @@ Implications:
 
 ## Phases
 
-1. RM1PE: kernel from public source + hardened config; minimal Buildroot
-   image; video, HID, mass storage; installer with backup and revert.
-2. Signed A/B updates, dm-verity, own DTS, reproducible-build CI.
+1. **RM1PE base** (in progress): kernel from public source, minimal Buildroot
+   image, skvmd (video, HID, auth, settings), test install over SSH with
+   one-shot boot and revert. Virtual media is still to do.
+   - **1b, kernel hardening** (done, see Kernel above). Remaining: forward
+     to the latest 6.1 stable (rebasing the reject resolution in macpit
+     0001), GCC plugins (STACKLEAK, RANDSTRUCT) once the container has the
+     plugin headers, and sandboxing skvmd (unprivileged user, seccomp and
+     Landlock, now that the kernel supports them).
+2. **Trustworthy installs and updates** (outline below).
 3. RMQ1: userland on the stock kernel with an Axera media backend; kernel
    rebuild once GL publishes the source.
 4. RM4PE once kernel sources for GSV2705 and the board are available
    (GPL request to GL.iNet, or a clean-room driver).
 5. Mainline kernel board layer and V4L2 M2M encoder backend.
+
+### Phase 2 outline
+
+Goal: a device that only runs images we built and signed, updates without
+SSH, and can never be bricked by an update.
+
+1. **Permanent A/B layout.** Two slots on the existing GPT: `boot`+`rootfs`
+   (A) and `recovery`+`backup` (B); settings on `userdata`. First task:
+   find which slot-selection mechanism the stock U-Boot honours persistently
+   (Rockchip A/B metadata in `misc`, or the `boot-recovery` bootloader
+   message), since the boot chain stays untouched.
+2. **dm-verity root.** The squashfs gets a verity hash tree; its root hash
+   goes on the built-in kernel command line (`dm-mod.create=`, no initramfs),
+   so kernel and root filesystem are bound together inside one FIT. Any
+   modified block makes the read fail and the device restart into the other
+   slot.
+3. **Signed update bundles.** One file per release: FIT + verity rootfs +
+   manifest, signed with the offline project key (Ed25519). Uploaded on a new
+   **System → Firmware update** settings page (no SSH), verified on the
+   device, written to the inactive slot, booted once on trial. skvmd marks
+   the slot good only after it is serving the UI; otherwise the next boot
+   falls back. Version counter prevents downgrades to known-vulnerable
+   releases (with an explicit owner override).
+4. **Installer.** Runs from stock firmware over SSH: refuses unknown models
+   and firmware versions, checks the boot chain against GL's published
+   hashes, backs up every partition it changes (with checksums verified on
+   the device), installs slot A, keeps stock bootable until the owner
+   confirms. A matching uninstaller restores stock.
+5. **Own device tree.** A GPL DTS for the RM1PE in the board layer, so
+   release images no longer need the owner's stock boot partition and can be
+   published ready to install.
+6. **Reproducible builds and CI.** Container-pinned toolchain,
+   `SOURCE_DATE_EPOCH`, two independent builders producing identical images,
+   published hashes and an SBOM per release. CI also runs the Go tests,
+   `check-forbidden.sh` and a config check that every hardening option stuck.
+7. **Release images vs. development images.** Release images drop bring-up
+   tools (`v4l2-ctl`, MPP test programs); development images keep them and
+   say so in the System section.
+8. **Recovery.** A settings reset (from the UI, and by a held button at boot)
+   and a documented serial-console recovery path. Optional, owner-only
+   instructions for Rockchip secure boot (OTP fuses: irreversible, never done
+   by the installer).

@@ -32,7 +32,14 @@ function renderStatus() {
 async function init() {
   const s = await (await api('/api/session')).json();
   if (!s.passwordSet) return show('setup');
-  if (s.authenticated) return startViewer();
+  if (s.authenticated) {
+    // After logging in at a new address, show the pending network change.
+    if (s.networkPending && !location.hash.startsWith('#settings/network')) {
+      history.replaceState(null, '', '#settings/network');
+    }
+    if (location.hash.startsWith('#settings')) return openSettings();
+    return startViewer();
+  }
   $('code-row').hidden = !s.totp;
   $('code').required = !!s.totp;
   show('login');
@@ -49,7 +56,7 @@ $('login-form').addEventListener('submit', async (e) => {
   });
   $('password').value = '';
   $('code').value = '';
-  if (r.ok) return startViewer();
+  if (r.ok) return init();
   const body = await r.json().catch(() => ({}));
   $('login-error').textContent = body.error || 'Login failed';
 });
@@ -117,68 +124,7 @@ async function pollStatus() {
   renderStatus();
 }
 
-// ---- settings ----
-
-function serversToText(list) {
-  return (list || []).map((s) => s.host + (s.nts ? ' nts' : '')).join('\n');
-}
-
-function textToServers(text) {
-  return text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((l) => {
-    const f = l.split(/\s+/);
-    return { host: f[0], nts: f.slice(1).includes('nts') };
-  });
-}
-
-async function openSettings() {
-  show('settings');
-  const r = await api('/api/settings');
-  if (r.status === 401) { stopViewer(); return show('login'); }
-  const s = await r.json();
-  $('ntp-defaults').textContent = s.ntp.defaults.map((d) => d.host).join(', ');
-  $('ntp-servers').value = s.ntp.custom ? serversToText(s.ntp.servers) : '';
-  $('ntp-msg').textContent = s.ntp.custom ? 'Using custom servers.' : 'Using the defaults.';
-  $('totp-status').textContent = s.totp
-    ? 'On: logins need the password and an authenticator code. Turn off over SSH with: skvmd totp disable'
-    : 'Off. To require an authenticator code, connect over SSH and run: skvmd totp enable';
-  await loadAudit();
-}
-
-async function loadAudit() {
-  const r = await api('/api/audit');
-  if (!r.ok) return;
-  const rows = await r.json();
-  const body = $('audit').tBodies[0];
-  body.replaceChildren(...rows.map((e) => {
-    const tr = document.createElement('tr');
-    const when = e.uptime
-      ? `before time sync (${Math.round(e.uptime)} s after boot)`
-      : e.time.replace('T', ' ').replace(/\..*$|Z$/, '');
-    for (const v of [when, e.event, e.addr || '', e.detail || '']) {
-      const td = document.createElement('td');
-      td.textContent = v; // never innerHTML: entries can contain client-supplied text
-      tr.append(td);
-    }
-    return tr;
-  }));
-}
-
-async function saveNTP(servers) {
-  $('ntp-msg').textContent = 'Saving…';
-  const r = await api('/api/settings/ntp', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ servers }),
-  });
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) { $('ntp-msg').textContent = 'Not saved: ' + (body.error || r.status); return; }
-  await openSettings();
-  $('ntp-msg').textContent = servers.length ? 'Saved; time sync restarted with your servers.' : 'Back to the defaults.';
-}
-
-$('settings-btn').addEventListener('click', openSettings);
-$('settings-close').addEventListener('click', () => show('viewer'));
-$('ntp-form').addEventListener('submit', (e) => { e.preventDefault(); saveNTP(textToServers($('ntp-servers').value)); });
-$('ntp-reset').addEventListener('click', () => saveNTP([]));
+// Settings live in settings.js.
+$('settings-btn').addEventListener('click', () => { location.hash = '#settings/network'; });
 
 init().catch((e) => setStatus('error: ' + e));

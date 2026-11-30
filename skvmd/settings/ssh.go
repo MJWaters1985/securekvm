@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+package settings
+
+import (
+	"bufio"
+	"context"
+	"crypto/rsa"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// SSH settings. Linux has one root account, so the root password set here is
+// also the serial-console password.
+//
+//	/data/ssh-password-auth    present: dropbear accepts the root password
+//	/data/ssh-pubkey-disabled  present: no key is accepted
+//	/data/authorized_keys      keys replacing the ones built into the image
+//	/data/root-password.hash   SHA-512 crypt hash replacing the build-time one
+//
+// Read by S03accounts (live /etc/shadow and /root/.ssh/authorized_keys in
+// /run) and S50dropbear (via /etc/default/dropbear). At least one login
+// method always stays on, so SSH cannot be locked by a settings change.
+var (
+	sshPasswordFlag  = "/data/ssh-password-auth"
+	sshPubkeyOffFlag = "/data/ssh-pubkey-disabled"
+	customKeysFile   = "/data/authorized_keys"
+	imageKeysFile    = "/etc/securekvm/authorized_keys.base"
+	rootPasswordFile = "/data/root-password.hash"
+	accountsScript   = "/etc/init.d/S03accounts"
+	dropbearScript   = "/etc/init.d/S50dropbear"
+	runScript        = runInit
+)
+
+const (
+	MinRootPassword = 12
+	maxRootPassword = 128
+	maxKeys         = 32
+	maxKeysText     = 64 << 10
+)
+
+var cryptHashRE = regexp.MustCompile(`^\$6\$(rounds=[0-9]{4,9}\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$`)
+
+func runInit(script string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, script, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %v: %s", script, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// SSHKey describes one authorized key for display.
+type SSHKey struct {
+	Type        string `json:"type"`
+	Fingerprint string `json:"fingerprint"` // SHA256:..., as ssh-keygen -l shows
+	Comment     string `json:"comment"`
+}
+
+// SSHStatus is shown in Security → SSH.
+type SSHStatus struct {
+	PasswordAuth       bool     `json:"passwordAuth"`
+	PubkeyAuth         bool     `json:"pubkeyAuth"`
+	RootPasswordCustom bool     `json:"rootPasswordCustom"` // set from the web, not the build default
+	KeysCustom         bool     `json:"keysCustom"`         // set from the web, not the image's
+	Keys               []SSHKey `json:"keys"`
+	KeysText           string   `json:"keysText"`
+}
+
+func SSH() SSHStatus {
+	st := SSHStatus{
+		// As the boot scripts apply them: password login needs a root
+		// password set here, and keys stay on if password login is not
+		// really available.
+		PasswordAuth:       exists(sshPasswordFlag) && exists(rootPasswordFile),
+		PubkeyAuth:         !exists(sshPubkeyOffFlag) || !(exists(sshPasswordFlag) && exists(rootPasswordFile)),
+		RootPasswordCustom: exists(rootPasswordFile),
+		KeysCustom:         exists(customKeysFile),
+	}
+	text, keys := currentKeys()
+	st.Keys, st.KeysText = keys, text
+	return st
+}
+
+// currentKeys returns the configured keys (custom, else the image's).
+func currentKeys() (string, []SSHKey) {
+	p := imageKeysFile
+	if exists(customKeysFile) {
+		p = customKeysFile
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", nil
+	}
+	norm, keys, _ := ParseKeys(string(b))
+	return norm, keys
+}
+
+// ParseKeys validates authorized_keys text: one public key per line, no
+// options (no forced commands, no forwarding grants), and only key types
+// and sizes that are still considered safe. Returns the normalised text.
+func ParseKeys(text string) (string, []SSHKey, error) {
+	if len(text) > maxKeysText {
+		return "", nil, errors.New("too much text")
+	}
+	var out strings.Builder
+	var keys []SSHKey
+	sc := bufio.NewScanner(strings.NewReader(text))
+	sc.Buffer(make([]byte, 16<<10), 16<<10)
+	n := 0
+	for sc.Scan() {
+		n++
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		pk, comment, options, rest, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			return "", nil, fmt.Errorf("line %d: not an SSH public key", n)
+		}
+		if len(options) > 0 {
+			return "", nil, fmt.Errorf("line %d: key options (like command= or from=) are not supported", n)
+		}
+		if len(strings.TrimSpace(string(rest))) > 0 {
+			return "", nil, fmt.Errorf("line %d: one key per line", n)
+		}
+		switch pk.Type() {
+		case ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519,
+			ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoSKECDSA256:
+		case ssh.KeyAlgoRSA:
+			if ck, ok := pk.(ssh.CryptoPublicKey); ok {
+				if r, ok := ck.CryptoPublicKey().(*rsa.PublicKey); ok && r.N.BitLen() < 2048 {
+					return "", nil, fmt.Errorf("line %d: RSA keys must be at least 2048 bits", n)
+				}
+			}
+		default:
+			return "", nil, fmt.Errorf("line %d: key type %s is not supported", n, pk.Type())
+		}
+		comment = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, comment)
+		if len(comment) > 100 {
+			comment = comment[:100]
+		}
+		keys = append(keys, SSHKey{Type: pk.Type(), Fingerprint: ssh.FingerprintSHA256(pk), Comment: comment})
+		out.WriteString(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk))))
+		if comment != "" {
+			out.WriteString(" " + comment)
+		}
+		out.WriteByte('\n')
+	}
+	if len(keys) > maxKeys {
+		return "", nil, fmt.Errorf("at most %d keys", maxKeys)
+	}
+	return out.String(), keys, nil
+}
+
+// SetSSHAuth chooses the login methods. At least one must stay on,
+// key-only login needs at least one key, and password login needs a root
+// password set in the settings.
+func SetSSHAuth(password, pubkey bool) error {
+	if !password && !pubkey {
+		return errors.New("keep at least one login method on")
+	}
+	// Password login only with a root password the owner chose here: the
+	// build-time one is the serial-console fallback and may not be known
+	// to whoever runs the device.
+	if password && !exists(rootPasswordFile) {
+		return errors.New("set a root password below first; password login only uses a root password set in these settings")
+	}
+	if pubkey && !password {
+		if _, keys := currentKeys(); len(keys) == 0 {
+			return errors.New("there are no SSH keys; add a key before turning password login off")
+		}
+	}
+	if err := setFlag(sshPubkeyOffFlag, !pubkey); err != nil {
+		return err
+	}
+	if err := setFlag(sshPasswordFlag, password); err != nil {
+		return err
+	}
+	if err := runScript(accountsScript, "restart"); err != nil {
+		return err
+	}
+	return runScript(dropbearScript, "restart")
+}
+
+func setFlag(p string, on bool) error {
+	if on {
+		return os.WriteFile(p, nil, 0o600)
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// SetSSHKeys replaces the authorized keys; reset=true goes back to the keys
+// built into the image.
+func SetSSHKeys(text string, reset bool) ([]SSHKey, error) {
+	var norm string
+	var keys []SSHKey
+	if reset {
+		b, _ := os.ReadFile(imageKeysFile)
+		norm, keys, _ = ParseKeys(string(b))
+	} else {
+		var err error
+		if norm, keys, err = ParseKeys(text); err != nil {
+			return nil, err
+		}
+	}
+	st := SSH()
+	if len(keys) == 0 && st.PubkeyAuth && !st.PasswordAuth {
+		return nil, errors.New("this would leave no way to log in over SSH; turn password login on first")
+	}
+	if reset {
+		if err := os.Remove(customKeysFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	} else if err := writeAtomic(customKeysFile, []byte(norm), 0o600); err != nil {
+		return nil, err
+	}
+	return keys, runScript(accountsScript, "restart")
+}
+
+// ValidateRootPassword checks length and characters.
+func ValidateRootPassword(pw string) error {
+	if len(pw) < MinRootPassword {
+		return fmt.Errorf("the root password must be at least %d characters", MinRootPassword)
+	}
+	if len(pw) > maxRootPassword {
+		return fmt.Errorf("the root password must be at most %d characters", maxRootPassword)
+	}
+	if strings.ContainsAny(pw, "\x00\n\r") {
+		return errors.New("the root password contains invalid characters")
+	}
+	return nil
+}
+
+// SetRootPassword stores a new root password hash and applies it.
+func SetRootPassword(pw string) error {
+	if err := ValidateRootPassword(pw); err != nil {
+		return err
+	}
+	h, err := HashRootPassword(pw)
+	if err != nil {
+		return err
+	}
+	if !cryptHashRE.MatchString(h) {
+		return errors.New("internal error: bad hash")
+	}
+	if err := writeAtomic(rootPasswordFile, []byte(h+"\n"), 0o600); err != nil {
+		return err
+	}
+	return runScript(accountsScript, "restart")
+}

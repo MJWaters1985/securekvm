@@ -1,0 +1,445 @@
+'use strict';
+// Settings page: sections selected by #settings/<name>. Uses $, api, show,
+// pc, startViewer and stopViewer from app.js. All text from the device is
+// inserted with textContent, never as HTML.
+
+const SECTIONS = ['network', 'time', 'security', 'audit', 'system'];
+let current = null; // last GET /api/settings
+let netTimer = null;
+
+const postJSON = (path, body) => api(path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body || {}),
+});
+
+async function call(path, body, msgEl) {
+  if (msgEl) msgEl.textContent = 'Working…';
+  const r = await postJSON(path, body);
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { stopViewer(); show('login'); throw new Error('logged out'); }
+  if (!r.ok) {
+    if (msgEl) msgEl.textContent = data.error || ('failed (' + r.status + ')');
+    return null;
+  }
+  if (msgEl) msgEl.textContent = '';
+  return data;
+}
+
+function kv(dl, pairs) {
+  dl.replaceChildren();
+  for (const [k, v] of pairs) {
+    const dt = document.createElement('dt');
+    dt.textContent = k;
+    const dd = document.createElement('dd');
+    dd.textContent = v === undefined || v === null || v === '' ? '—' : v;
+    dl.append(dt, dd);
+  }
+}
+
+const lines = (t) => t.split(/[\n,]/).map((l) => l.trim()).filter(Boolean);
+const fmtDate = (s) => (s ? s.replace('T', ' ').replace(/\..*$|Z$/, '') + ' UTC' : '');
+function fmtDuration(sec) {
+  sec = Math.floor(sec);
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return (d ? d + ' d ' : '') + (d || h ? h + ' h ' : '') + m + ' min';
+}
+
+async function openSettings() {
+  const sec = (location.hash.split('/')[1] || 'network');
+  show('settings');
+  for (const a of document.querySelectorAll('.settings-nav a')) a.classList.toggle('active', a.dataset.sec === sec);
+  for (const p of document.querySelectorAll('[data-panel]')) p.hidden = p.dataset.panel !== (SECTIONS.includes(sec) ? sec : 'network');
+  await loadSettings();
+  if (sec === 'audit') await loadAudit();
+}
+
+async function loadSettings() {
+  const r = await api('/api/settings');
+  if (r.status === 401) { stopViewer(); show('login'); return; }
+  if (!r.ok) return;
+  current = await r.json();
+  renderNetwork(current.network);
+  renderTime(current.time);
+  renderSecurity(current.security);
+  renderSystem(current.system);
+}
+
+// ---- network ----
+
+function renderNetwork(n) {
+  const st = n.status;
+  kv($('net-status'), [
+    ['Hostname', st.hostname],
+    ['Link', st.link ? 'up' : 'down'],
+    ['MAC address', st.mac],
+    ['IPv4 address', (st.addresses || []).join(', ')],
+    ['Gateway', st.gateway],
+    ['DNS servers', (st.dns || []).join(', ')],
+  ]);
+  const form = n.pending || n.saved;
+  if (!$('net-form').dataset.dirty) {
+    $('net-hostname').value = form.hostname;
+    for (const r of document.getElementsByName('net-mode')) r.checked = r.value === form.mode;
+    $('net-address').value = form.address || '';
+    $('net-gateway').value = form.gateway || '';
+    $('net-dns').value = (form.dns || []).join(', ');
+  }
+  netModeChanged();
+  renderNetBanner(n.pending ? new Date(n.deadline) : null);
+}
+
+function netMode() {
+  const r = [...document.getElementsByName('net-mode')].find((x) => x.checked);
+  return r ? r.value : 'dhcp';
+}
+
+function netModeChanged() {
+  const stat = netMode() === 'static';
+  for (const el of document.querySelectorAll('.static-only')) el.hidden = !stat;
+  $('net-address').required = stat;
+  $('net-dns-hint').textContent = stat
+    ? 'Required for a static address.'
+    : 'Optional: replaces the DNS servers the DHCP server hands out.';
+}
+
+function renderNetBanner(deadline) {
+  if (netTimer) { clearInterval(netTimer); netTimer = null; }
+  if (!deadline) { $('net-banner').hidden = true; return; }
+  $('net-banner').hidden = false;
+  const tick = () => {
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    $('net-banner-text').textContent =
+      `New network settings are on trial. Keep them within ${left} s, or the previous settings come back.`;
+    if (left === 0) { clearInterval(netTimer); netTimer = null; setTimeout(loadSettings, 3000); }
+  };
+  tick();
+  netTimer = setInterval(tick, 1000);
+}
+
+$('net-form').addEventListener('input', () => { $('net-form').dataset.dirty = '1'; });
+for (const r of document.getElementsByName('net-mode')) r.addEventListener('change', netModeChanged);
+
+$('net-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = {
+    hostname: $('net-hostname').value.trim(),
+    mode: netMode(),
+    dns: lines($('net-dns').value),
+  };
+  if (body.mode === 'static') {
+    body.address = $('net-address').value.trim();
+    body.gateway = $('net-gateway').value.trim();
+  }
+  const res = await call('/api/settings/network', body, $('net-msg'));
+  if (!res) return;
+  delete $('net-form').dataset.dirty;
+  if (!res.trial) { $('net-msg').textContent = 'Saved.'; return loadSettings(); }
+  // The address may be about to change: tell the user where to go.
+  const sameAddr = body.mode === 'static' && body.address.split('/')[0] === location.hostname;
+  let where;
+  if (body.mode === 'static' && !sameAddr) {
+    const url = 'https://' + body.address.split('/')[0] + '/';
+    where = `Open ${url} , log in, and choose "Keep these settings".`;
+  } else if (body.mode === 'dhcp') {
+    where = `If the address changes, find "${body.hostname}" on your DHCP server, open it, log in and keep the settings.`;
+  } else {
+    where = 'Choose "Keep these settings" once the page responds again.';
+  }
+  $('net-msg').textContent = where;
+  renderNetBanner(new Date(res.deadline));
+});
+
+$('net-confirm').addEventListener('click', async () => {
+  if (await call('/api/settings/network/confirm', {}, $('net-msg'))) {
+    $('net-msg').textContent = 'Network settings saved.';
+    loadSettings();
+  }
+});
+$('net-revert').addEventListener('click', async () => {
+  if (await call('/api/settings/network/revert', {}, $('net-msg'))) {
+    $('net-msg').textContent = 'Reverting to the previous settings…';
+    setTimeout(loadSettings, 3000);
+  }
+});
+
+// ---- time ----
+
+function serversToText(list) {
+  return (list || []).map((s) => s.host + (s.nts ? ' nts' : '')).join('\n');
+}
+
+function textToServers(text) {
+  return text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((l) => {
+    const f = l.split(/\s+/);
+    return { host: f[0], nts: f.slice(1).includes('nts') };
+  });
+}
+
+function renderTime(t) {
+  const s = t.sync;
+  kv($('time-status'), [
+    ['Device time', fmtDate(t.now)],
+    ['Status', s.synced ? `synchronised to ${s.source} (stratum ${s.stratum})` : (s.leap || 'not synchronised')],
+    ['Offset', s.synced ? (s.offset * 1000).toFixed(3) + ' ms' : ''],
+  ]);
+  $('ntp-defaults').textContent = t.ntp.defaults.map((d) => d.host).join(', ');
+  if (document.activeElement !== $('ntp-servers')) {
+    $('ntp-servers').value = t.ntp.custom ? serversToText(t.ntp.servers) : '';
+  }
+  if (!$('ntp-msg').textContent) $('ntp-msg').textContent = t.ntp.custom ? 'Using custom servers.' : 'Using the defaults.';
+}
+
+async function saveNTP(servers) {
+  if (!await call('/api/settings/ntp', { servers }, $('ntp-msg'))) return;
+  $('ntp-msg').textContent = servers.length ? 'Saved; time sync restarted with your servers.' : 'Back to the defaults.';
+  loadSettings();
+}
+
+$('ntp-form').addEventListener('submit', (e) => { e.preventDefault(); saveNTP(textToServers($('ntp-servers').value)); });
+$('ntp-reset').addEventListener('click', () => saveNTP([]));
+
+// ---- security ----
+
+function renderSecurity(s) {
+  const c = s.certificate;
+  kv($('cert-info'), [
+    ['Type', c.selfSigned ? 'Self-signed (browsers will warn)' : 'Issued by ' + c.issuer],
+    ['Subject', c.subject],
+    ['Valid for', (c.names || []).join(', ')],
+    ['Valid until', fmtDate(c.notAfter)],
+    ['Key', c.keyType + (c.chainLength > 1 ? `, chain of ${c.chainLength}` : '')],
+    ['SHA-256 fingerprint', (c.fingerprint || '').match(/.{2}/g)?.join(':')],
+  ]);
+  const unc = s.uncovered || [];
+  $('cert-warn').hidden = unc.length === 0;
+  $('cert-warn').textContent = unc.length
+    ? 'The certificate does not cover: ' + unc.join(', ') + '. Browsers will warn when you use those names.'
+    : '';
+  $('csr-cancel').hidden = !c.pendingCSR;
+  if (!$('csr-names').value) {
+    const st = current.network.status;
+    $('csr-names').value = [st.hostname, ...(st.addresses || []).map((a) => a.split('/')[0])].filter(Boolean).join('\n');
+  }
+  $('http-redirect').checked = s.httpRedirect;
+
+  $('totp-status').textContent = s.totp
+    ? 'On: logging in needs the password and a code from your authenticator app.'
+    : 'Off: logging in needs only the password.';
+  $('totp-off').hidden = s.totp;
+  $('totp-on').hidden = !s.totp;
+  for (const el of document.querySelectorAll('.totp-only')) el.hidden = !s.totp;
+  for (const id of ['pw-code', 'ssh-auth-code', 'root-code']) $(id).required = s.totp;
+
+  const ssh = s.ssh;
+  kv($('ssh-info'), [
+    ['Public key login', ssh.pubkeyAuth ? `on (${ssh.keys.length} key${ssh.keys.length === 1 ? '' : 's'})` : 'off'],
+    ['Password login', ssh.passwordAuth ? 'on' : 'off'],
+    ['Keys', ssh.keysCustom ? 'set in these settings' : 'built into the image'],
+    ['Root password', ssh.rootPasswordCustom
+      ? 'set in these settings'
+      : 'not set here (serial console uses the build-time password); set one below to allow password login'],
+  ]);
+  $('ssh-pw-login').disabled = !ssh.rootPasswordCustom;
+  $('ssh-pw-login').title = $('ssh-pw-login').disabled ? 'Set a root password first' : '';
+  if (!$('ssh-auth-form').dataset.dirty) {
+    $('ssh-key-login').checked = ssh.pubkeyAuth;
+    $('ssh-pw-login').checked = ssh.passwordAuth;
+  }
+  $('ssh-key-table').tBodies[0].replaceChildren(...ssh.keys.map((k) => {
+    const tr = document.createElement('tr');
+    for (const v of [k.type, k.fingerprint, k.comment]) {
+      const td = document.createElement('td');
+      td.textContent = v;
+      tr.append(td);
+    }
+    return tr;
+  }));
+  if (!$('ssh-keys-text').dataset.dirty) $('ssh-keys-text').value = ssh.keysText;
+}
+
+function readFileInto(input, textarea) {
+  input.addEventListener('change', async () => {
+    const f = input.files[0];
+    if (f && f.size < 64 * 1024) textarea.value = await f.text();
+    input.value = '';
+  });
+}
+readFileInto($('inst-cert-file'), $('inst-cert'));
+readFileInto($('inst-key-file'), $('inst-key'));
+
+$('csr-create').addEventListener('click', async () => {
+  const res = await call('/api/settings/tls/request', { names: lines($('csr-names').value) }, $('csr-msg'));
+  if (!res) return;
+  $('csr-pem').value = res.csr;
+  $('csr-out').hidden = false;
+  $('csr-msg').textContent = 'Request created. After signing, paste the certificate under "Install a certificate".';
+  loadSettings();
+});
+$('csr-cancel').addEventListener('click', async () => {
+  if (await call('/api/settings/tls/request/cancel', {}, $('csr-msg'))) {
+    $('csr-out').hidden = true;
+    $('csr-msg').textContent = 'Pending request discarded.';
+    loadSettings();
+  }
+});
+$('csr-copy').addEventListener('click', async () => {
+  await navigator.clipboard.writeText($('csr-pem').value);
+  $('csr-msg').textContent = 'Copied.';
+});
+$('csr-download').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([$('csr-pem').value], { type: 'application/pkcs10' }));
+  a.download = (current.network.status.hostname || 'securekvm') + '.csr';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+$('inst-go').addEventListener('click', async () => {
+  const res = await call('/api/settings/tls/install',
+    { certificate: $('inst-cert').value, key: $('inst-key').value }, $('inst-msg'));
+  if (!res) return;
+  $('inst-cert').value = '';
+  $('inst-key').value = '';
+  $('inst-msg').textContent = 'Installed. Reload the page to connect with the new certificate.';
+  loadSettings();
+});
+$('self-go').addEventListener('click', async () => {
+  const res = await call('/api/settings/tls/self-signed', { names: lines($('self-names').value) }, $('self-msg'));
+  if (res) { $('self-msg').textContent = 'Generated. Reload the page and accept the new certificate.'; loadSettings(); }
+});
+$('http-redirect').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  if (await call('/api/settings/http-redirect', { enabled: on }, $('redir-msg'))) {
+    $('redir-msg').textContent = on ? 'On.' : 'Off.';
+  } else {
+    e.target.checked = !on;
+  }
+});
+
+$('totp-begin-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await call('/api/settings/totp/begin', { password: $('totp-begin-pw').value }, $('totp-msg'));
+  $('totp-begin-pw').value = '';
+  if (!res) return;
+  $('totp-secret').textContent = res.secret.match(/.{1,4}/g).join(' ');
+  $('totp-qr').src = '/api/settings/totp/qr.png?t=' + Date.now();
+  $('totp-enroll').hidden = false;
+  $('totp-begin-form').hidden = true;
+  $('totp-confirm-code').focus();
+});
+$('totp-confirm-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await call('/api/settings/totp/confirm', { code: $('totp-confirm-code').value.trim() }, $('totp-msg'));
+  $('totp-confirm-code').value = '';
+  if (!res) return;
+  $('totp-enroll').hidden = true;
+  $('totp-begin-form').hidden = false;
+  $('totp-qr').removeAttribute('src');
+  $('totp-secret').textContent = '';
+  $('totp-msg').textContent = 'Two-factor login is on.';
+  loadSettings();
+});
+$('totp-on').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await call('/api/settings/totp/disable',
+    { password: $('totp-off-pw').value, code: $('totp-off-code').value.trim() }, $('totp-msg'));
+  $('totp-off-pw').value = '';
+  $('totp-off-code').value = '';
+  if (res) { $('totp-msg').textContent = 'Two-factor login is off.'; loadSettings(); }
+});
+
+$('pw-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if ($('pw-new').value !== $('pw-again').value) { $('pw-msg').textContent = 'The new passwords do not match.'; return; }
+  const res = await call('/api/settings/password',
+    { current: $('pw-current').value, code: $('pw-code').value.trim(), new: $('pw-new').value }, $('pw-msg'));
+  for (const id of ['pw-current', 'pw-code', 'pw-new', 'pw-again']) $(id).value = '';
+  if (res) $('pw-msg').textContent = 'Password changed; other sessions were logged out.';
+});
+
+for (const id of ['ssh-key-login', 'ssh-pw-login']) {
+  $(id).addEventListener('change', () => { $('ssh-auth-form').dataset.dirty = '1'; });
+}
+$('ssh-auth-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = {
+    keyLogin: $('ssh-key-login').checked,
+    passwordLogin: $('ssh-pw-login').checked,
+    webPassword: $('ssh-auth-pw').value,
+    code: $('ssh-auth-code').value.trim(),
+  };
+  const res = await call('/api/settings/ssh/auth', body, $('ssh-auth-msg'));
+  $('ssh-auth-pw').value = '';
+  $('ssh-auth-code').value = '';
+  if (!res) return;
+  delete $('ssh-auth-form').dataset.dirty;
+  $('ssh-auth-msg').textContent = 'SSH now accepts: ' +
+    [body.keyLogin && 'public keys', body.passwordLogin && 'the root password'].filter(Boolean).join(' and ') + '.';
+  loadSettings();
+});
+
+$('ssh-keys-text').addEventListener('input', () => { $('ssh-keys-text').dataset.dirty = '1'; });
+async function saveKeys(reset) {
+  const res = await call('/api/settings/ssh/keys', {
+    keys: reset ? '' : $('ssh-keys-text').value,
+    reset,
+    webPassword: $('ssh-keys-pw').value,
+    code: $('ssh-keys-code').value.trim(),
+  }, $('ssh-keys-msg'));
+  $('ssh-keys-pw').value = '';
+  $('ssh-keys-code').value = '';
+  if (!res) return;
+  delete $('ssh-keys-text').dataset.dirty;
+  $('ssh-keys-msg').textContent = reset ? 'Back to the keys built into the image.' : 'Keys saved.';
+  loadSettings();
+}
+$('ssh-keys-save').addEventListener('click', () => saveKeys(false));
+$('ssh-keys-reset').addEventListener('click', () => saveKeys(true));
+
+$('root-pw-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if ($('root-new').value !== $('root-again').value) { $('root-msg').textContent = 'The new passwords do not match.'; return; }
+  const res = await call('/api/settings/ssh/root-password',
+    { current: $('root-current').value, code: $('root-code').value.trim(), new: $('root-new').value }, $('root-msg'));
+  for (const id of ['root-current', 'root-code', 'root-new', 'root-again']) $(id).value = '';
+  if (res) { $('root-msg').textContent = 'Root password set (SSH and serial console).'; loadSettings(); }
+});
+
+// ---- audit and system ----
+
+async function loadAudit() {
+  const r = await api('/api/audit');
+  if (!r.ok) return;
+  const rows = await r.json();
+  $('audit').tBodies[0].replaceChildren(...rows.map((e) => {
+    const tr = document.createElement('tr');
+    const when = e.uptime
+      ? `before time sync (${Math.round(e.uptime)} s after boot)`
+      : e.time.replace('T', ' ').replace(/\..*$|Z$/, '');
+    for (const v of [when, e.event, e.addr || '', e.detail || '']) {
+      const td = document.createElement('td');
+      td.textContent = v;
+      tr.append(td);
+    }
+    return tr;
+  }));
+}
+$('audit-refresh').addEventListener('click', loadAudit);
+
+function renderSystem(s) {
+  kv($('sys-info'), [
+    ['Board', s.board],
+    ['Firmware', s.version],
+    ['Kernel', s.kernel],
+    ['Uptime', fmtDuration(s.uptime)],
+  ]);
+}
+
+// ---- navigation ----
+
+$('settings-close').addEventListener('click', () => { location.hash = ''; });
+window.addEventListener('hashchange', () => {
+  if ($('login').hidden === false || $('setup').hidden === false) return;
+  if (location.hash.startsWith('#settings')) { openSettings(); return; }
+  if (pc) show('viewer'); else startViewer();
+});

@@ -1,2 +1,6 @@
-# Key-only logins, no port forwarding of any kind
-DROPBEAR_ARGS="-s -j -k"
+# Sourced by /etc/init.d/S50dropbear.
+# No port forwarding of any kind (-j -k). Password logins only when enabled in
+# Settings -> Security -> SSH and a root password was set there; key logins
+# unless turned off there (S03accounts then leaves authorized_keys empty).
+DROPBEAR_ARGS="-j -k"
+[ -e /data/ssh-password-auth ] && [ -s /data/root-password.hash ] || DROPBEAR_ARGS="$DROPBEAR_ARGS -s"

@@ -26,10 +26,19 @@ rm -rf "$TARGET/etc/dropbear"
 ln -sfn /data/dropbear "$TARGET/etc/dropbear"
 
 
+# Hostname and DNS are set at run time from the network settings
+ln -sf ../tmp/hosts "$TARGET/etc/hosts"
+rm -f "$TARGET/etc/network/interfaces"
+
 # SSH keys
 [ -s "$DEV/authorized_keys" ] || { echo "post-build: device/authorized_keys missing" >&2; exit 1; }
+# The image's keys are the default; the live file is generated in /run at
+# boot (S03accounts) so keys and key login can be changed in the settings.
+install -d -m 0755 "$TARGET/etc/securekvm"
+install -m 0600 "$DEV/authorized_keys" "$TARGET/etc/securekvm/authorized_keys.base"
 install -d -m 0700 "$TARGET/root/.ssh"
-install -m 0600 "$DEV/authorized_keys" "$TARGET/root/.ssh/authorized_keys"
+rm -f "$TARGET/root/.ssh/authorized_keys"
+ln -s /run/ssh/authorized_keys "$TARGET/root/.ssh/authorized_keys"
 
 # Serial-console password (never an empty password)
 if [ -s "$DEV/root-password.hash" ]; then
@@ -44,7 +53,9 @@ grep -q '^root::' "$TARGET/etc/shadow" && { echo "post-build: empty root passwor
 # Build identification
 {
     echo "SECUREKVM_BOARD=rm1pe"
-    echo "SECUREKVM_VERSION=$(git -C "$SRC" describe --always --dirty 2>/dev/null || echo unknown)"
+    # git describe, or .version written by whoever synced a tree without .git
+    v=$(git -C "$SRC" describe --always --dirty 2>/dev/null || head -n1 "$SRC/.version" 2>/dev/null || echo unknown)
+    echo "SECUREKVM_VERSION=$v"
 } > "$TARGET/etc/securekvm-release"
 
 # Policy: no cloud, relay or tunnel components

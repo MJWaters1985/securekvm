@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <script src="/input.js" defer></script>
 <script src="/app.js" defer></script>
+<script src="/settings.js" defer></script>
 </head>
 <body>
 <header>
@@ -39,27 +40,222 @@
   </section>
 
   <section id="settings" hidden>
-    <div class="panel">
-      <h1>Settings</h1>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="Settings sections">
+        <a href="#settings/network" data-sec="network">Network</a>
+        <a href="#settings/time" data-sec="time">Time</a>
+        <a href="#settings/security" data-sec="security">Security</a>
+        <a href="#settings/audit" data-sec="audit">Audit log</a>
+        <a href="#settings/system" data-sec="system">System</a>
+        <button type="button" id="settings-close" class="secondary">Back to screen</button>
+      </nav>
 
-      <h2>Time servers</h2>
-      <p class="muted">Default: NTS-authenticated time from <span id="ntp-defaults"></span>.
-        Custom servers replace the defaults. One per line; add <code>nts</code> after a host to require NTS.</p>
-      <form id="ntp-form">
-        <textarea id="ntp-servers" rows="4" spellcheck="false" placeholder="ntp.example.internal&#10;time.example.org nts"></textarea>
-        <div class="row">
-          <button type="submit">Save</button>
-          <button type="button" id="ntp-reset" class="secondary">Use defaults</button>
-          <span id="ntp-msg" class="muted" role="status"></span>
+      <div class="settings-body">
+        <div id="net-banner" class="banner" role="alert" hidden>
+          <p id="net-banner-text"></p>
+          <div class="row">
+            <button type="button" id="net-confirm">Keep these settings</button>
+            <button type="button" id="net-revert" class="secondary">Revert now</button>
+          </div>
         </div>
-      </form>
 
-      <h2>Two-factor login</h2>
-      <p id="totp-status" class="muted"></p>
+        <!-- Network -->
+        <div class="panel" data-panel="network">
+          <h1>Network</h1>
+          <h2>Current</h2>
+          <dl id="net-status" class="kv"></dl>
 
-      <h2>Audit log</h2>
-      <div class="audit-wrap"><table id="audit"><thead><tr><th>Time (UTC)</th><th>Event</th><th>Address</th><th>Detail</th></tr></thead><tbody></tbody></table></div>
-      <p class="row"><button type="button" id="settings-close" class="secondary">Back to screen</button></p>
+          <h2>Settings</h2>
+          <form id="net-form" class="form-grid">
+            <label for="net-hostname">Hostname</label>
+            <input id="net-hostname" maxlength="63" pattern="[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?" spellcheck="false" required>
+
+            <span class="label">IPv4</span>
+            <div class="radios">
+              <label><input type="radio" name="net-mode" value="dhcp"> Automatic (DHCP)</label>
+              <label><input type="radio" name="net-mode" value="static"> Static</label>
+            </div>
+
+            <label for="net-address" class="static-only">Address</label>
+            <input id="net-address" class="static-only" placeholder="192.0.2.10/24" spellcheck="false">
+
+            <label for="net-gateway" class="static-only">Gateway</label>
+            <input id="net-gateway" class="static-only" placeholder="192.0.2.1 (optional)" spellcheck="false">
+
+            <label for="net-dns">DNS servers</label>
+            <div>
+              <input id="net-dns" placeholder="192.0.2.53, 192.0.2.54" spellcheck="false">
+              <p class="muted small" id="net-dns-hint"></p>
+            </div>
+
+            <span></span>
+            <div class="row">
+              <button type="submit">Apply</button>
+              <span id="net-msg" class="muted" role="status"></span>
+            </div>
+          </form>
+          <p class="muted small">Address changes are tried first: confirm them from the new address within two minutes,
+            or the previous settings come back. Hostname-only changes apply at once.</p>
+        </div>
+
+        <!-- Time -->
+        <div class="panel" data-panel="time">
+          <h1>Time</h1>
+          <dl id="time-status" class="kv"></dl>
+          <h2>Time servers</h2>
+          <p class="muted">Default: NTS-authenticated time from <span id="ntp-defaults"></span>.
+            Custom servers replace the defaults. One per line; add <code>nts</code> after a host to require NTS.</p>
+          <form id="ntp-form">
+            <textarea id="ntp-servers" rows="4" spellcheck="false" placeholder="ntp.example.internal&#10;time.example.org nts"></textarea>
+            <div class="row">
+              <button type="submit">Save</button>
+              <button type="button" id="ntp-reset" class="secondary">Use defaults</button>
+              <span id="ntp-msg" class="muted" role="status"></span>
+            </div>
+          </form>
+        </div>
+
+        <!-- Security -->
+        <div class="panel" data-panel="security">
+          <h1>Security</h1>
+
+          <h2>HTTPS certificate</h2>
+          <dl id="cert-info" class="kv"></dl>
+          <p id="cert-warn" class="warn" hidden></p>
+          <details id="cert-request">
+            <summary>Get a certificate from your own CA</summary>
+            <p class="muted small">The device makes a new private key, which never leaves it, and a certificate
+              signing request (CSR). Have your CA sign the request, then paste the certificate below.</p>
+            <label for="csr-names">Names (hostnames and IP addresses, one per line)</label>
+            <textarea id="csr-names" rows="3" spellcheck="false"></textarea>
+            <div class="row"><button type="button" id="csr-create">Create request</button>
+              <button type="button" id="csr-cancel" class="secondary" hidden>Discard pending request</button>
+              <span id="csr-msg" class="muted" role="status"></span></div>
+            <div id="csr-out" hidden>
+              <textarea id="csr-pem" rows="6" readonly spellcheck="false"></textarea>
+              <div class="row"><button type="button" id="csr-copy" class="secondary">Copy</button>
+                <button type="button" id="csr-download" class="secondary">Download .csr</button></div>
+            </div>
+          </details>
+          <details id="cert-install">
+            <summary>Install a certificate</summary>
+            <label for="inst-cert">Certificate chain (PEM, server certificate first)</label>
+            <textarea id="inst-cert" rows="5" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+            <input type="file" id="inst-cert-file" accept=".pem,.crt,.cer">
+            <label for="inst-key">Private key (PEM, unencrypted). Leave empty if the certificate is for the pending request.</label>
+            <textarea id="inst-key" rows="4" spellcheck="false" placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+            <input type="file" id="inst-key-file" accept=".pem,.key">
+            <div class="row"><button type="button" id="inst-go">Install</button>
+              <span id="inst-msg" class="muted" role="status"></span></div>
+          </details>
+          <details id="cert-self">
+            <summary>Make a new self-signed certificate</summary>
+            <label for="self-names">Names (one per line; empty: this device's hostname and addresses)</label>
+            <textarea id="self-names" rows="3" spellcheck="false"></textarea>
+            <div class="row"><button type="button" id="self-go">Generate</button>
+              <span id="self-msg" class="muted" role="status"></span></div>
+          </details>
+          <label class="check"><input type="checkbox" id="http-redirect"> Redirect plain HTTP (port 80) to HTTPS</label>
+          <span id="redir-msg" class="muted small" role="status"></span>
+
+          <h2>Two-factor login</h2>
+          <p id="totp-status"></p>
+          <div id="totp-off" hidden>
+            <form id="totp-begin-form" class="inline-form">
+              <input type="password" id="totp-begin-pw" autocomplete="current-password" placeholder="Current password" required>
+              <button type="submit">Turn on</button>
+            </form>
+            <div id="totp-enroll" hidden>
+              <p>Scan this with your authenticator app, or enter the key by hand (TOTP, SHA-1, 6 digits, 30 s).</p>
+              <img id="totp-qr" alt="QR code for the authenticator app" width="246" height="246">
+              <p class="mono" id="totp-secret"></p>
+              <form id="totp-confirm-form" class="inline-form">
+                <input id="totp-confirm-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" required>
+                <button type="submit">Confirm</button>
+              </form>
+            </div>
+          </div>
+          <form id="totp-on" class="inline-form" hidden>
+            <input type="password" id="totp-off-pw" autocomplete="current-password" placeholder="Current password" required>
+            <input id="totp-off-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code" required>
+            <button type="submit" class="danger">Turn off</button>
+          </form>
+          <p id="totp-msg" class="muted" role="status"></p>
+
+          <h2>SSH</h2>
+          <p class="muted small">Password login uses the root password set below (also the serial-console password),
+            and can only be turned on once one is set. At least one method always stays on. Changes need your web password; open sessions are not affected.</p>
+          <dl id="ssh-info" class="kv"></dl>
+          <form id="ssh-auth-form">
+            <label class="check"><input type="checkbox" id="ssh-key-login"> Public key login</label>
+            <label class="check"><input type="checkbox" id="ssh-pw-login"> Password login (root password)</label>
+            <div class="inline-form">
+              <input type="password" id="ssh-auth-pw" autocomplete="current-password" placeholder="Web password" required>
+              <input id="ssh-auth-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
+              <button type="submit">Apply</button>
+            </div>
+          </form>
+          <p id="ssh-auth-msg" class="muted" role="status"></p>
+          <details id="ssh-keys">
+            <summary>Authorized keys</summary>
+            <div class="audit-wrap"><table id="ssh-key-table"><thead><tr><th>Type</th><th>Fingerprint</th><th>Comment</th></tr></thead><tbody></tbody></table></div>
+            <label for="ssh-keys-text">Public keys, one per line (as in authorized_keys; no options)</label>
+            <textarea id="ssh-keys-text" rows="5" spellcheck="false" placeholder="ssh-ed25519 AAAA... you@laptop"></textarea>
+            <div class="inline-form">
+              <input type="password" id="ssh-keys-pw" autocomplete="current-password" placeholder="Web password">
+              <input id="ssh-keys-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
+              <button type="button" id="ssh-keys-save">Save keys</button>
+              <button type="button" id="ssh-keys-reset" class="secondary">Use the image's keys</button>
+            </div>
+            <p id="ssh-keys-msg" class="muted" role="status"></p>
+          </details>
+          <details id="root-pw">
+            <summary>Set the root password</summary>
+            <form id="root-pw-form" class="form-grid">
+              <label for="root-current">Web password</label>
+              <input type="password" id="root-current" autocomplete="current-password" required>
+              <label for="root-code" class="totp-only">Authenticator code</label>
+              <input id="root-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+              <label for="root-new">New root password</label>
+              <input type="password" id="root-new" autocomplete="new-password" minlength="12" maxlength="128" required>
+              <label for="root-again">Again</label>
+              <input type="password" id="root-again" autocomplete="new-password" minlength="12" maxlength="128" required>
+              <span></span>
+              <div class="row"><button type="submit">Set root password</button>
+                <span id="root-msg" class="muted" role="status"></span></div>
+            </form>
+          </details>
+
+          <h2>Web password</h2>
+          <form id="pw-form" class="form-grid">
+            <label for="pw-current">Current password</label>
+            <input type="password" id="pw-current" autocomplete="current-password" required>
+            <label for="pw-code" class="totp-only">Authenticator code</label>
+            <input id="pw-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+            <label for="pw-new">New password</label>
+            <input type="password" id="pw-new" autocomplete="new-password" minlength="12" maxlength="72" required>
+            <label for="pw-again">New password again</label>
+            <input type="password" id="pw-again" autocomplete="new-password" minlength="12" maxlength="72" required>
+            <span></span>
+            <div class="row"><button type="submit">Change password</button>
+              <span id="pw-msg" class="muted" role="status"></span></div>
+          </form>
+          <p class="muted small">At least 12 characters. Changing it logs out every other session.</p>
+        </div>
+
+        <!-- Audit -->
+        <div class="panel" data-panel="audit">
+          <h1>Audit log</h1>
+          <p class="row"><button type="button" id="audit-refresh" class="secondary">Refresh</button></p>
+          <div class="audit-wrap"><table id="audit"><thead><tr><th>Time (UTC)</th><th>Event</th><th>Address</th><th>Detail</th></tr></thead><tbody></tbody></table></div>
+        </div>
+
+        <!-- System -->
+        <div class="panel" data-panel="system">
+          <h1>System</h1>
+          <dl id="sys-info" class="kv"></dl>
+        </div>
+      </div>
     </div>
   </section>
 

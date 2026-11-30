@@ -98,3 +98,34 @@ func TestThrottlePerAddress(t *testing.T) {
 		t.Fatalf("after back-off: %v", err)
 	}
 }
+
+func TestChangePassword(t *testing.T) {
+	a, _ := newAuth(t, "correct horse battery")
+	keep, err := a.Login("1.2.3.4", "correct horse battery", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := a.Login("5.6.7.8", "correct horse battery", "")
+	if err := a.ChangePassword("1.2.3.4", "wrong password!!", "", "new password here", keep); err != ErrBadLogin {
+		t.Fatalf("wrong current password: %v", err)
+	}
+	if err := a.ChangePassword("1.2.3.4", "correct horse battery", "", "short", keep); err == nil {
+		t.Fatal("short new password accepted")
+	}
+	if err := a.ChangePassword("1.2.3.4", "correct horse battery", "", "new password here", keep); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Valid(keep) || a.Valid(other) {
+		t.Fatal("sessions not handled: caller must stay, others must end")
+	}
+	if _, err := a.Login("1.2.3.4", "correct horse battery", ""); err != ErrBadLogin {
+		t.Fatal("old password still works")
+	}
+	b, err := Load(a.path) // persisted
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Login("1.2.3.4", "new password here", ""); err != nil {
+		t.Fatalf("new password after reload: %v", err)
+	}
+}

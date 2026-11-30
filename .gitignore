@@ -8,3 +8,4 @@
 # Go build cache / module cache used by the container builds
 /work/gocache/
 /work/gomod/
+/.version

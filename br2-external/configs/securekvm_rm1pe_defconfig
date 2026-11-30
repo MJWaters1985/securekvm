@@ -7,7 +7,9 @@ BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_STABLE=y
 BR2_REPRODUCIBLE=y
 BR2_DL_DIR="/src/dl/buildroot"
 
-BR2_TARGET_GENERIC_HOSTNAME="securekvm"
+# Hostname comes from the network settings at run time (S40network);
+# /etc/hostname in the overlay is only the early-boot default.
+BR2_TARGET_GENERIC_HOSTNAME=""
 BR2_TARGET_GENERIC_ISSUE="securekvm"
 BR2_INIT_BUSYBOX=y
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
@@ -16,8 +18,8 @@ BR2_TARGET_GENERIC_GETTY_BAUDRATE_KEEP=y
 # Root password comes from a local, git-ignored hash file (post-build.sh)
 BR2_TARGET_ENABLE_ROOT_LOGIN=y
 # BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW is not set
-BR2_SYSTEM_DHCP="eth0"
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/rootfs-overlay"
+BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/post-fakeroot.sh"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/rm1pe/post-build.sh"
 
 BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/busybox.fragment"

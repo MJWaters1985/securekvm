@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Allow generating a 1024-bit RSA key, to check that such keys are refused.
+//go:debug rsa1024min=0
+
+package settings
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// Test vectors from the SHA-crypt specification.
+func TestSHA512CryptVectors(t *testing.T) {
+	cases := []struct {
+		salt   string
+		rounds int
+		pw     string
+		want   string
+	}{
+		{"saltstring", 5000, "Hello world!",
+			"$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"},
+		{"saltstringsaltstring", 10000, "Hello world!",
+			"$6$rounds=10000$saltstringsaltst$OW1/O6BYHV6BcXZu8QVeXbDWra3Oeqh0sbHbbMCVNSnCM/UrjmM0Dp8vOuZeHBy/YTBmSK6H9qs/y3RnOaw5v."},
+		{"toolongsaltstring", 5000, "This is just a test",
+			"$6$rounds=5000$toolongsaltstrin$lQ8jolhgVRVhY4b5pZKaysCLi0QBxGoNeKQzQ3glMhwllF7oGDZxUhx1yxdYcz/e1JSbq3y6JMxxl8audkUEm0"},
+		{"roundstoolow", 1000, "the minimum number is still observed",
+			"$6$rounds=1000$roundstoolow$kUMsbe306n21p9R.FRkW3IGn.S9NPN0x50YhH1xhLsPuWGsUSklZt58jaTfF4ZEQpyUNGc0dqbpBYYBaHHrsX."},
+	}
+	for _, c := range cases {
+		got := sha512Crypt(c.pw, c.salt, c.rounds)
+		// The spec writes "rounds=5000$" when it was given explicitly; we omit it.
+		want := strings.Replace(c.want, "$rounds=5000$", "$", 1)
+		if got != want {
+			t.Errorf("%q:\n got %s\nwant %s", c.pw, got, want)
+		}
+	}
+}
+
+func sshTestEnv(t *testing.T) *[]string {
+	dir := t.TempDir()
+	rootPasswordFile = filepath.Join(dir, "root-password.hash")
+	sshPasswordFlag = filepath.Join(dir, "ssh-password-auth")
+	sshPubkeyOffFlag = filepath.Join(dir, "ssh-pubkey-disabled")
+	customKeysFile = filepath.Join(dir, "authorized_keys")
+	imageKeysFile = filepath.Join(dir, "authorized_keys.base")
+	var ran []string
+	runScript = func(s string, args ...string) error { ran = append(ran, s+" "+strings.Join(args, " ")); return nil }
+	return &ran
+}
+
+func testKey(t *testing.T, comment string) string {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	pk, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk))) + " " + comment
+}
+
+func TestRootPassword(t *testing.T) {
+	ran := sshTestEnv(t)
+	if err := SetRootPassword("short"); err == nil {
+		t.Fatal("short password accepted")
+	}
+	if err := SetRootPassword("correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(rootPasswordFile)
+	h := strings.TrimSpace(string(b))
+	if !cryptHashRE.MatchString(h) || !strings.HasPrefix(h, "$6$rounds=100000$") {
+		t.Fatalf("hash %q", h)
+	}
+	salt := strings.Split(h, "$")[3]
+	if sha512Crypt("correct horse battery", salt, cryptRounds) != h {
+		t.Fatal("hash does not verify")
+	}
+	st, _ := os.Stat(rootPasswordFile)
+	if st.Mode().Perm() != 0o600 {
+		t.Fatal("mode", st.Mode())
+	}
+	if len(*ran) != 1 {
+		t.Fatalf("scripts run: %v", *ran)
+	}
+}
+
+func weakRSA(t *testing.T) string {
+	k, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, _ := ssh.NewPublicKey(&k.PublicKey)
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk)))
+}
+
+func TestParseKeys(t *testing.T) {
+	k1, k2 := testKey(t, "laptop"), testKey(t, "phone\x01")
+	norm, keys, err := ParseKeys("# comment\n" + k1 + "\n\n" + k2 + "\n")
+	if err != nil || len(keys) != 2 || keys[0].Comment != "laptop" || !strings.HasPrefix(keys[0].Fingerprint, "SHA256:") {
+		t.Fatalf("%v %+v", err, keys)
+	}
+	if strings.Count(norm, "\n") != 2 {
+		t.Fatalf("norm %q", norm)
+	}
+	bad := []string{
+		"command=\"/bin/sh\" " + k1,
+		"from=\"10.0.0.1\" " + k1,
+		"ssh-dss AAAAB3NzaC1kc3MAAACBAP",
+		"not a key",
+		weakRSA(t),
+	}
+	for _, b := range bad {
+		if _, _, err := ParseKeys(b); err == nil {
+			t.Errorf("%q accepted", b)
+		}
+	}
+}
+
+func TestSSHAuthLockout(t *testing.T) {
+	sshTestEnv(t)
+	// No keys anywhere, password off: key-only must be refused.
+	if err := SetSSHAuth(false, true); err == nil {
+		t.Fatal("key-only without keys accepted")
+	}
+	if err := SetSSHAuth(false, false); err == nil {
+		t.Fatal("no login method accepted")
+	}
+	// Password login needs a root password set in the settings.
+	if err := SetSSHAuth(true, false); err == nil {
+		t.Fatal("password login accepted with only the build-time root password")
+	}
+	if err := SetSSHAuth(true, true); err == nil {
+		t.Fatal("password login accepted with only the build-time root password")
+	}
+	if err := SetRootPassword("correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSSHAuth(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if st := SSH(); !st.PasswordAuth || st.PubkeyAuth {
+		t.Fatalf("%+v", st)
+	}
+	// Password-only: clearing keys is fine.
+	if _, err := SetSSHKeys("", false); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(imageKeysFile, []byte(testKey(t, "image")+"\n"), 0o644)
+	if _, err := SetSSHKeys(testKey(t, "web"), false); err != nil {
+		t.Fatal(err)
+	}
+	if st := SSH(); !st.KeysCustom || len(st.Keys) != 1 || st.Keys[0].Comment != "web" {
+		t.Fatalf("%+v", st)
+	}
+	if err := SetSSHAuth(false, true); err != nil {
+		t.Fatal(err)
+	}
+	// Key-only: emptying the key list must be refused.
+	if _, err := SetSSHKeys("", false); err == nil {
+		t.Fatal("emptied keys while key-only")
+	}
+	if _, err := SetSSHKeys("", true); err != nil {
+		t.Fatal(err)
+	}
+	if st := SSH(); st.KeysCustom || st.Keys[0].Comment != "image" {
+		t.Fatalf("reset: %+v", st)
+	}
+}

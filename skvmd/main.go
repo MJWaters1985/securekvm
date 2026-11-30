@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-// skvmd is the securekvm KVM-over-IP service: HTTPS UI, login, and live
-// H.264 video over WebRTC. It contacts no outside services.
+// skvmd is the securekvm KVM-over-IP service: HTTPS UI, login, live H.264
+// video over WebRTC, USB keyboard/mouse, and device settings. It contacts
+// no outside services. Everything is configured from the web settings page;
+// the subcommands below are recovery paths over SSH.
 //
 //	skvmd serve [flags]   run the service
 //	skvmd passwd          set the web password (reads it from stdin)
@@ -27,8 +29,12 @@ import (
 
 	"skvmd/audit"
 	"skvmd/auth"
+	"skvmd/certs"
+	"skvmd/enroll"
 	"skvmd/hid"
 	"skvmd/media"
+	"skvmd/redirect"
+	"skvmd/settings"
 	"skvmd/stream"
 )
 
@@ -57,6 +63,7 @@ func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	data := fs.String("data", "/data/skvmd", "state directory (password, TLS certificate)")
 	listen := fs.String("listen", ":443", "HTTPS listen address")
+	httpListen := fs.String("http-listen", ":80", "address for the optional HTTP-to-HTTPS redirect")
 	udpPort := fs.Int("webrtc-port", 8443, "UDP port for WebRTC media")
 	video := fs.String("video", "/dev/video0", "V4L2 capture device")
 	width := fs.Int("width", 1920, "capture width")
@@ -86,7 +93,7 @@ func serve(args []string) {
 	if !a.PasswordSet() {
 		logger.Print("no web password set: web login disabled until 'skvmd passwd' is run over SSH")
 	}
-	tlsCfg, err := loadTLS(*data, logger)
+	certStore, err := certs.Open(*data, logger)
 	if err != nil {
 		logger.Fatal(err)
 	}
@@ -115,7 +122,19 @@ func serve(args []string) {
 	hub.SetEvents(al.Record)
 	al.Record("service_start", "", "")
 
-	srv := newServer(*listen, tlsCfg, a, hub, al, logger)
+	netMgr := settings.NewNetworkManager(func(reason string) {
+		al.Record("network_reverted", "", reason)
+	})
+	if netMgr.RecoverStaleTrial() {
+		al.Record("network_reverted", "", "unconfirmed change found at start")
+	}
+	redir := redirect.New(*data, *httpListen, logger)
+	redir.Start()
+
+	srv := newServer(*listen, &server{
+		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
+		net: netMgr, redirect: redir, enroll: enroll.New(),
+	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {

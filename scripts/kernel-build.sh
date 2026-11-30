@@ -33,10 +33,9 @@ if [ -s "$B/hardening-missing" ]; then
     exit 1
 fi
 
-$MAKE -j"${JOBS:-$(nproc)}" Image modules "$DTB"
+$MAKE -j"${JOBS:-$(nproc)}" Image "$DTB"
 
 mkdir -p "$O"
-cp "$B/arch/arm64/boot/Image" "$B/arch/arm64/boot/dts/$DTB" "$B/Module.symvers" "$B/.config" "$O/"
+cp "$B/arch/arm64/boot/Image" "$B/arch/arm64/boot/dts/$DTB" "$B/.config" "$O/"
 $MAKE -s kernelrelease > "$O/kernelrelease"
 echo "kernel $(cat "$O/kernelrelease") -> $O"
-test "$(cat "$O/kernelrelease")" = "6.1.141" || { echo "release string must be exactly 6.1.141 for the vendor modules" >&2; exit 1; }

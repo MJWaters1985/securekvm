@@ -1,0 +1,79 @@
+#!/bin/sh
+# Wired network (IPv4) from the settings in /data/network.conf, written by
+# skvmd. The file is parsed, never sourced, and every value is checked again
+# here. No file: DHCP with the default hostname.
+#   S40network start|stop|restart [config-file]|hostname
+# skvmd uses "restart <trial file>" for a change on trial and plain
+# "restart" to go back to the saved settings.
+IF=eth0
+PIDFILE=/run/udhcpc.$IF.pid
+RUNDIR=/run/securekvm
+IP4='([0-9]{1,3}\.){3}[0-9]{1,3}'
+
+load() {
+    HN=securekvm MODE=dhcp ADDRESS= GATEWAY= DNS=
+    [ -f "$1" ] || return 0
+    while IFS='=' read -r k v; do
+        case "$k" in
+        HOSTNAME) echo "$v" | grep -qxE '[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?' && HN=$v ;;
+        MODE) case "$v" in dhcp|static) MODE=$v ;; esac ;;
+        ADDRESS) echo "$v" | grep -qxE "$IP4/[0-9]{1,2}" && ADDRESS=$v ;;
+        GATEWAY) echo "$v" | grep -qxE "$IP4" && GATEWAY=$v ;;
+        DNS) for d in $v; do echo "$d" | grep -qxE "$IP4" && DNS="$DNS $d"; done ;;
+        esac
+    done < "$1"
+    [ "$MODE" = static ] && [ -z "$ADDRESS" ] && MODE=dhcp
+    return 0
+}
+
+set_hostname() {
+    hostname "$HN"
+    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$HN" > /tmp/hosts.new && mv /tmp/hosts.new /tmp/hosts
+}
+
+write_resolv() {
+    : > /tmp/resolv.conf.new
+    for d in "$@"; do echo "nameserver $d" >> /tmp/resolv.conf.new; done
+    mv /tmp/resolv.conf.new /tmp/resolv.conf
+}
+
+stop() {
+    if [ -f "$PIDFILE" ]; then
+        kill "$(cat "$PIDFILE")" 2>/dev/null
+        rm -f "$PIDFILE"
+    fi
+    ip -4 route flush dev $IF 2>/dev/null
+    ip -4 addr flush dev $IF 2>/dev/null
+}
+
+start() {
+    load "${1:-/data/network.conf}"
+    mkdir -p $RUNDIR
+    chmod 700 $RUNDIR
+    set_hostname
+    ip link set lo up
+    ip link set $IF up
+    # DNS servers from settings override the DHCP server's.
+    echo "$DNS" > $RUNDIR/dns-override
+    if [ "$MODE" = static ]; then
+        ip addr add "$ADDRESS" dev $IF || return 1
+        [ -n "$GATEWAY" ] && ip route add default via "$GATEWAY" dev $IF
+        write_resolv $DNS
+        echo "S40network: static $ADDRESS"
+    else
+        udhcpc -t3 -T3 -A5 -b -S -i $IF -p $PIDFILE -x "hostname:$HN" \
+            -s /usr/share/udhcpc/securekvm.script -O search
+    fi
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart)
+    [ -n "$2" ] && [ ! -f "$2" ] && { echo "S40network: no such file $2" >&2; exit 1; }
+    stop
+    start "$2"
+    ;;
+hostname) load /data/network.conf; set_hostname ;;
+*) echo "usage: $0 start|stop|restart [config]|hostname" >&2; exit 1 ;;
+esac
