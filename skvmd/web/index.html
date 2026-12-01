@@ -297,6 +297,12 @@
         <div class="panel" data-panel="system">
           <h1>System</h1>
           <dl id="sys-info" class="kv"></dl>
+          <div id="led-row" hidden>
+            <h2>Status LED</h2>
+            <label class="check"><input type="checkbox" id="led-enabled"> Light the LED (white) once securekvm is running</label>
+            <span id="led-msg" class="muted small" role="status"></span>
+            <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
+          </div>
         </div>
       </div>
     </div>

@@ -35,6 +35,7 @@ import (
 	"skvmd/certs"
 	"skvmd/enroll"
 	"skvmd/hid"
+	"skvmd/led"
 	"skvmd/media"
 	"skvmd/redirect"
 	"skvmd/settings"
@@ -76,6 +77,7 @@ func serve(args []string) {
 	width := fs.Int("width", 1920, "capture width (fixed mode, or before a signal is detected)")
 	height := fs.Int("height", 1080, "capture height (fixed mode, or before a signal is detected)")
 	fps := fs.Int("fps", 60, "frame rate (fixed mode, or before a signal is detected)")
+	ledSpec := fs.String("led", "gpio5:26,27", "status LED GPIO lines chip:blue,white, each lit when low (\"\" for none)")
 	audioCard := fs.Int("audio-card", 0, "ALSA card of the HDMI audio input (-1: no audio)")
 	audioBitrate := fs.Int("audio-bitrate", 128_000, "Opus bitrate (bits/s)")
 	bitrate := fs.Int("bitrate", 6_000_000, "H.264 bitrate (bits/s) at 1080p60; scaled to the input's pixel rate")
@@ -166,6 +168,20 @@ func serve(args []string) {
 	redir := redirect.New(*data, *httpListen, logger)
 	redir.Start()
 
+	// Status LED: blue while starting (as the boot loader left it), white
+	// once serving, or off if turned off in the settings.
+	var statusLED *led.LED
+	if *ledSpec != "" {
+		if sp, err := led.ParseSpec(*ledSpec); err != nil {
+			logger.Print(err)
+		} else if l, err := led.Open(sp, led.Blue); err != nil {
+			logger.Printf("status led: %v", err)
+		} else {
+			statusLED = l
+			defer l.Close()
+		}
+	}
+
 	inputMode := func() string {
 		if *bridge == "" {
 			return ""
@@ -179,7 +195,7 @@ func serve(args []string) {
 	srv := newServer(*listen, &server{
 		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
 		net: netMgr, redirect: redir, enroll: enroll.New(), media: vmStore,
-		inputMode: inputMode,
+		inputMode: inputMode, led: statusLED,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -189,6 +205,15 @@ func serve(args []string) {
 		_ = srv.Shutdown(context.Background())
 	}()
 	logger.Printf("listening on %s (https), webrtc udp %d", *listen, *udpPort)
+	if statusLED != nil {
+		c := led.Off
+		if settings.LEDEnabled() {
+			c = led.White
+		}
+		if err := statusLED.Set(c); err != nil {
+			logger.Printf("status led: %v", err)
+		}
+	}
 	if err := srv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, errServerClosed) {
 		logger.Fatal(err)
 	}

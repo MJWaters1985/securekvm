@@ -65,7 +65,18 @@ async function loadSettings() {
   renderSecurity(current.security);
   renderSystem(current.system);
   renderVideo(current.video);
+  $('led-row').hidden = !current.led.present;
+  $('led-enabled').checked = current.led.enabled;
 }
+
+$('led-enabled').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  if (await call('/api/settings/led', { enabled: on }, $('led-msg'))) {
+    $('led-msg').textContent = on ? 'On.' : 'Off.';
+  } else {
+    e.target.checked = !on;
+  }
+});
 
 // ---- video & audio ----
 

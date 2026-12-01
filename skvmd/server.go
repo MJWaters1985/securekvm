@@ -21,6 +21,7 @@ import (
 	"skvmd/auth"
 	"skvmd/certs"
 	"skvmd/enroll"
+	"skvmd/led"
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
@@ -46,6 +47,7 @@ type server struct {
 	media    *vmedia.Store
 	// inputMode describes the HDMI input ("1920×1080 at 60 Hz"), "" if unknown.
 	inputMode func() string
+	led       *led.LED // nil when the board has none
 }
 
 func newServer(addr string, s *server) *http.Server {
@@ -83,6 +85,7 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/tls/install", s.requireAuth(s.handleTLSInstall))
 	mux.HandleFunc("POST /api/settings/http-redirect", s.requireAuth(s.handleHTTPRedirect))
 	mux.HandleFunc("POST /api/settings/audio", s.requireAuth(s.handleSetAudio))
+	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
 	mux.HandleFunc("POST /api/settings/ssh/auth", s.requireAuth(s.handleSSHAuth))
 	mux.HandleFunc("POST /api/settings/ssh/keys", s.requireAuth(s.handleSSHKeys))
 	mux.HandleFunc("POST /api/settings/ssh/root-password", s.requireAuth(s.handleRootPassword))
@@ -333,6 +336,7 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"viewers":     s.hub.Viewers(),
 		},
 		"system": settings.System(),
+		"led":    map[string]any{"present": s.led != nil, "enabled": settings.LEDEnabled()},
 	})
 }
 
@@ -618,6 +622,33 @@ func (s *server) handleSetAudio(w http.ResponseWriter, r *http.Request) {
 		state = "on"
 	}
 	s.audit.Record("settings_audio", clientAddr(r), state)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleSetLED(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if s.led == nil {
+		writeErr(w, http.StatusNotFound, "this device has no status LED")
+		return
+	}
+	if err := settings.SetLED(req.Enabled); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c, state := led.Off, "off"
+	if req.Enabled {
+		c, state = led.White, "on"
+	}
+	if err := s.led.Set(c); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Record("settings_led", clientAddr(r), state)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

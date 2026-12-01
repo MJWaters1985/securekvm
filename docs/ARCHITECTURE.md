@@ -164,7 +164,7 @@ Sections:
 | Time | NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
-| System | Board, firmware and kernel version, uptime |
+| System | Board, firmware and kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off) |
 
 Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.
