@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-// skvmd is the securekvm KVM-over-IP service: HTTPS UI, login, live H.264
+// skvmd is the SecureKVM KVM-over-IP service: HTTPS UI, login, live H.264
 // video over WebRTC, USB keyboard/mouse, and device settings. It contacts
 // no outside services. Everything is configured from the web settings page;
 // the subcommands below are recovery paths over SSH.
@@ -195,8 +195,10 @@ func serve(args []string) {
 		}
 	}
 	var gadget vmedia.Gadget = noGadget{}
+	var typer *hid.Typer
 	if hidDev != nil {
 		gadget = privGadget{p: p, dev: hidDev}
+		typer = hid.NewTyper(hidDev)
 	}
 	vmStore := vmedia.Open(*mediaDir, gadget)
 	if !vmStore.Available() {
@@ -239,7 +241,7 @@ func serve(args []string) {
 	srv := newServer(*listen, &server{
 		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
 		priv: p, redirect: redir, enroll: enroll.New(), media: vmStore,
-		inputMode: inputMode, legal: legal,
+		inputMode: inputMode, legal: legal, typer: typer,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

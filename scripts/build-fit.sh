@@ -28,7 +28,7 @@ cp "$KERNEL" "$W/kernel"
 cat > "$W/boot.its" <<'ITS'
 /dts-v1/;
 / {
-    description = "securekvm";
+    description = "SecureKVM";
     images {
         fdt {
             data = /incbin/("fdt");

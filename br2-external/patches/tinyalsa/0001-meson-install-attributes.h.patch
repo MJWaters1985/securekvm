@@ -1,4 +1,4 @@
-From: securekvm
+From: SecureKVM
 Subject: [PATCH] meson: install attributes.h
 
 pcm.h and mixer.h include <tinyalsa/attributes.h>, but the meson build

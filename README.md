@@ -1,4 +1,4 @@
-# securekvm
+# SecureKVM
 
 Hardened, auditable firmware for Rockchip RV1126B KVM-over-IP devices.
 First target: GL.iNet Comet PoE (GL-RM1PE). Next: Comet PoE 4-port (GL-RM4PE).
@@ -12,9 +12,13 @@ only to identify compatible hardware.
 
 The stock firmware includes vendor cloud management, a remote terminal
 relay, several tunnel clients and closed-source services. In November 2026
-the vendor's cloud service was used to install malware on devices. securekvm
+the vendor's cloud service was used to install malware on devices. SecureKVM
 removes all of that: nothing phones home, every component is built from
 pinned public source, and releases are signed.
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#stock-features-not-carried-over)
+lists the stock features that are left out and why, and the limits on the
+ones that are kept.
 
 ## Layout
 
@@ -61,7 +65,7 @@ Kernel patches from [macpit/glkvm-rm1pe-kernel](https://github.com/macpit/glkvm-
 
 ## License
 
-Copyright © 2026 Mike Waters. securekvm (build scripts, configuration and
+Copyright © 2026 Mike Waters. SecureKVM (build scripts, configuration and
 skvmd) is licensed under the GNU General Public License, version 2 only; see
 [LICENSE](LICENSE). Each bundled component keeps its own license: the
 firmware's **Settings → About** page lists every component with its license
@@ -69,5 +73,5 @@ text, collected at build time by `scripts/collect-licenses.py`.
 
 ## Support
 
-If securekvm is useful to you, you can
-[buy me a coffee](https://buymeacoffee.com/mjwaters1985).
+If you find SecureKVM useful, please consider
+[buying me a coffee](https://buymeacoffee.com/mjwaters1985).

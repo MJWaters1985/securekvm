@@ -1,5 +1,5 @@
 #!/bin/sh
-# Save the stock boot partition (and the small partitions securekvm may write)
+# Save the stock boot partition (and the small partitions SecureKVM may write)
 # from the owner's device into ./device, verified by sha256 on both ends.
 #   scripts/backup-device.sh root@<kvm-host>
 set -eu

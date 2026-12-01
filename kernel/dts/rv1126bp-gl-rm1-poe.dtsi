@@ -508,7 +508,7 @@
 };
 
 &rknpu {
-	status = "okay";
+	status = "disabled";	/* SecureKVM: the NPU is not used */
 };
 
 &rknpu_mmu {

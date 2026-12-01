@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run a command inside the securekvm build container.
+# Run a command inside the SecureKVM build container.
 #   scripts/in-container.sh scripts/kernel-prepare.sh
 # Uses podman if present, else docker. Work and download caches live in ./work and ./dl.
 set -eu

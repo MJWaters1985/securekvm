@@ -1,5 +1,5 @@
 'use strict';
-// securekvm web client: login, then live video over WebRTC (receive only).
+// SecureKVM web client: login, then live video over WebRTC (receive only).
 const $ = (id) => document.getElementById(id);
 let pc = null;
 let statusTimer = null;
@@ -13,6 +13,8 @@ function show(id) {
   $('logout').hidden = !inApp;
   $('settings-btn').hidden = id !== 'viewer';
   $('media-btn').hidden = id !== 'viewer';
+  $('paste-btn').hidden = id !== 'viewer';
+  $('keys-btn').hidden = id !== 'viewer';
   $('settings-close').hidden = id !== 'settings';
   if (id !== 'viewer') $('sound-btn').hidden = true;
 }

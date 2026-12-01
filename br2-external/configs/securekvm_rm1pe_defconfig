@@ -1,4 +1,4 @@
-# securekvm — GL-RM1PE, phase 1 (base system: boot, network, SSH, capture tools)
+# SecureKVM — GL-RM1PE, phase 1 (base system: boot, network, SSH, capture tools)
 BR2_aarch64=y
 BR2_cortex_a53=y
 BR2_TOOLCHAIN_EXTERNAL=y
@@ -11,7 +11,7 @@ BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_SECUREKVM_PATH)/patches"
 # Hostname comes from the network settings at run time (S40network);
 # /etc/hostname in the overlay is only the early-boot default.
 BR2_TARGET_GENERIC_HOSTNAME=""
-BR2_TARGET_GENERIC_ISSUE="securekvm"
+BR2_TARGET_GENERIC_ISSUE="SecureKVM"
 BR2_INIT_BUSYBOX=y
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
 BR2_TARGET_GENERIC_GETTY_PORT="ttyFIQ0"

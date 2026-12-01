@@ -33,7 +33,7 @@ import (
 	"time"
 )
 
-const selfSignedOrg = "securekvm (self-signed)"
+const selfSignedOrg = "SecureKVM (self-signed)"
 
 const (
 	maxChain   = 6

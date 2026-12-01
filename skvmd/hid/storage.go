@@ -87,7 +87,7 @@ func AttachStorage(path string, cdrom bool) error {
 			{"lun.0/ro", "1"},
 			{"lun.0/cdrom", cd},
 			{"lun.0/nofua", "1"},
-			{"lun.0/inquiry_string", "securekvm Virtual Media 1.0"},
+			{"lun.0/inquiry_string", "SecureKVM Virtual Media 1.0"},
 			{"lun.0/file", path},
 		} {
 			if err := os.WriteFile(filepath.Join(fn, kv[0]), []byte(kv[1]), 0o644); err != nil {

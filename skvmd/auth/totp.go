@@ -48,11 +48,11 @@ func NewTOTPSecret() (string, error) {
 func TOTPURI(secret, account string) string {
 	v := url.Values{}
 	v.Set("secret", secret)
-	v.Set("issuer", "securekvm")
+	v.Set("issuer", "SecureKVM")
 	v.Set("algorithm", "SHA1")
 	v.Set("digits", fmt.Sprint(totpDigits))
 	v.Set("period", fmt.Sprint(totpStep))
-	return "otpauth://totp/" + url.PathEscape("securekvm:"+account) + "?" + v.Encode()
+	return "otpauth://totp/" + url.PathEscape("SecureKVM:"+account) + "?" + v.Encode()
 }
 
 func hotp(key []byte, counter uint64) string {

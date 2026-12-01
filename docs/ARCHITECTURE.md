@@ -1,4 +1,4 @@
-# securekvm — architecture
+# SecureKVM — architecture
 
 Working name. A hardened, auditable replacement userland and kernel for
 Rockchip RV1126B-based KVM-over-IP devices, starting with the GL.iNet Comet
@@ -19,7 +19,7 @@ PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE). Not affiliated with GL.iNet.
 
 ## Non-goals (project policy)
 
-securekvm will **never** include cloud connectivity or remote-access relays.
+SecureKVM will **never** include cloud connectivity or remote-access relays.
 That covers:
 - vendor cloud management (GoodCloud / `gl-cloud` / `eco`, `rtty`, `mptun`, remote-access P2P)
 - mesh VPNs and tunnels: Tailscale, NetBird, ZeroTier, Cloudflare Tunnel (`cloudflared`), ngrok and the like
@@ -129,7 +129,7 @@ the in-tree driver and `kmpp` must not be used together.
 
 ## Userland
 
-- Upstream Buildroot LTS with `BR2_EXTERNAL=securekvm`, built in a container,
+- Upstream Buildroot LTS with `BR2_EXTERNAL=SECUREKVM`, built in a container,
   aiming for reproducible output. BusyBox init, read-only squashfs root,
   persistent settings on `/data` only.
 - KVM server: **skvmd** (`skvmd/`, Go + a small C layer), purpose-built:
@@ -137,6 +137,12 @@ the in-tree driver and `kmpp` must not be used together.
   candidates only, no STUN/TURN/mDNS); USB HID keyboard and absolute mouse
   over configfs; HTTPS UI with a strict CSP; login with bcrypt and optional
   TOTP; audit log. One process, no web server or proxy in front.
+- Keyboard extras: **paste text** (up to 20,000 characters typed on a US
+  layout by the device, with each keystroke waiting until the managed
+  computer has read it; slow mode for BIOS screens) and **special keys** (a
+  fixed menu of combinations such as Ctrl+Alt+Delete that the browser would
+  otherwise keep). Both go through the device, so network delays can't drop
+  or reorder keys.
 - Video modes: capture follows the HDMI input. skvmd reads the bridge's
   DV timings (`VIDIOC_SUBDEV_QUERY_DV_TIMINGS`) when the stream starts and
   once a second, and reopens capture and encoder when the mode changes. The
@@ -184,6 +190,47 @@ Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.
 Every change is recorded in the audit log.
 
+## Stock features not carried over
+
+Features of the stock firmware that SecureKVM leaves out on purpose, and
+why. Each one either opens a path into the device from outside the owner's
+network, gives the managed computer (which we treat as untrusted) a way in,
+or adds a root-level service the KVM doesn't need. The component-level list
+follows in the next section.
+
+| Stock feature | Why it is left out | What to use instead |
+| --- | --- | --- |
+| Cloud remote access and management (GoodCloud, GL remote access, the cloud-linked mobile app) | Keeps a standing connection to a vendor service that can reach the device. In November 2026 the vendor's cloud was used to install malware on devices. | Your own VPN or firewall in front of the KVM; the web page works in any browser |
+| Remote terminal over the cloud (`rtty`) | A root shell reachable through a third party | SSH, key-only and off by default |
+| Built-in tunnel and mesh-VPN clients (Tailscale, ZeroTier, NetBird, Cloudflare Tunnel) | Each holds long-lived credentials on the device and an always-on outbound connection that bypasses the owner's firewall; a compromise of the provider or the account reaches the KVM | Run the VPN on a router or another machine you control |
+| Web terminal (`ttyd`) | A root shell in the browser: anyone with the web session has root | SSH, key-only and off by default |
+| Bluetooth, and Bluetooth "Fingerbot" power-button robots | A radio stack running as root that wakes up for any USB dongle, for a feature that can be done without radios | Wake-on-LAN (planned, see below); ATX power control where the hardware has it |
+| USB network, audio, webcam and MTP functions towards the managed computer | Each is a protocol the managed computer can speak to the KVM's kernel | Keyboard, mouse and read-only virtual media only |
+| VNC, IPMI and Redfish servers | Extra network protocols with weaker or separate authentication | The HTTPS web page only |
+| User scripts run as root at boot, scheduled reboots and cron jobs | Ready-made places for malware to persist and run | None; the root filesystem is read-only |
+| SNMP and network discovery (mDNS) | Unauthenticated listeners that advertise the device | None by default |
+| Rewriting the HDMI bridge's flash (EDID/firmware updater at boot) | Can leave the HDMI input unusable, and runs closed tools against hardware the KVM depends on | The bridge's own EDID is used unchanged |
+| Online firmware update checks | Contacts a vendor server; updates were checked with MD5 (CVE-2026-32290) | Signed update bundles you upload (planned; Phase 2) |
+| Plain HTTP login, password SSH, a serial console without a password | Credentials in the clear, brute force, physical access without a password | HTTPS only (optional redirect from port 80), key-only SSH, password on the serial console |
+
+Features that are kept, with limits chosen for security:
+
+- **Virtual media** is read-only: the managed computer can't write to a
+  stored image, so it can't plant something on an image that is later
+  attached to another computer.
+- **Paste text** types on the managed computer through the USB keyboard,
+  paced by the device. The audit log records that text was typed and its
+  length, never the text, which is often a password.
+- **Special keys** (Ctrl+Alt+Delete, Alt+Tab, the Windows key and others the
+  viewer's browser or computer would keep) are pressed by the device from a
+  fixed menu.
+- **Wake-on-LAN** (planned) will wake one configured computer only, by a
+  broadcast on the KVM's own subnet: no free-form addresses, nothing
+  inbound, one narrow outbound firewall rule, and an audit entry for each
+  wake. Magic packets have no authentication, so anything on that LAN could
+  already send one; the limits keep the KVM from becoming a general network
+  tool.
+
 ## Stock components excluded
 
 Found on stock V1.10.3 (RM1PE and RM4PE). Every row is left out of the image
@@ -203,7 +250,7 @@ or replaced.
 | Rockchip test tools (`mpi_*_test`, `rk_mpi_*`, `vpu_api_test`) | Debug tooling | Removed |
 | `lt6911c_upgrade` + `S23hdmi` | Rewrites the HDMI bridge's flash at boot | Removed; never run |
 | ubus, eco runtime, `gl-route-monitor`, `repeater`, `gl_kvm_monitor`, `gl-hw-info.ko` | Vendor glue, closed source | Removed; board data from DT and `board.yaml` |
-| `led_event_controller`, `input-event-daemon`, `power-key.sh` | Closed or ad-hoc daemons | Small securekvm LED/button service |
+| `led_event_controller`, `input-event-daemon`, `power-key.sh` | Closed or ad-hoc daemons | Small SecureKVM LED/button service |
 | `gl_kvm_gui` (RM4PE screen) | Closed source | Phase 3: own minimal status display |
 | USB gadget extras: RNDIS network, UAC2 audio, UVC, MTP | Each one is attack surface reachable from the **managed host**, which we treat as untrusted | Compiled out of the kernel; HID only, plus read-only mass storage while an image is attached |
 | HTTP on port 80 | Plaintext login exposure | Closed by default; optional redirect-only listener (Settings → Security) |

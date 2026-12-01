@@ -1,11 +1,11 @@
 #!/bin/sh
 # Phase 1 one-shot test install over SSH, from the running stock firmware.
-# For a device still on stock only; once securekvm is installed, use
+# For a device still on stock only; once SecureKVM is installed, use
 # scripts/slot.sh (install-b / test-b / install-a).
 #
 # Writes our kernel FIT to 'recovery' and our root filesystem to the empty
 # 'backup' partition. Stock 'boot' and 'rootfs' are not touched, so normal boots
-# keep starting the stock firmware; scripts/test-boot.sh then boots securekvm
+# keep starting the stock firmware; scripts/test-boot.sh then boots SecureKVM
 # exactly once. Checksums are verified on the device before and after writing.
 #
 #   scripts/ssh-test-flash.sh root@<kvm-host> <boot-b.img> <rootfs.squashfs>
@@ -63,11 +63,11 @@ BOOT=${2:?boot.img}
 ROOTFS=${3:?rootfs.squashfs}
 # Never overwrite anything but stock content: recovery must be GL's recovery
 # image (any version is fine, it is restorable from GL's package) and backup
-# must be empty or a previous securekvm test rootfs (squashfs magic 'hsqs').
+# must be empty or a previous SecureKVM test rootfs (squashfs magic 'hsqs').
 [ "$($SSH 'head -c 4 /dev/block/by-name/recovery | od -An -tx1 | tr -d " "')" = d00dfeed ] || die "recovery partition does not hold a FIT image"
 bk=$($SSH 'head -c 4 /dev/block/by-name/backup | od -An -tx1 | tr -d " "')
 case "$bk" in 00000000|68737173) ;; *) die "backup partition holds unknown data ($bk)" ;; esac
 
 put "$ROOTFS" backup
 put "$BOOT" recovery
-echo "done. scripts/test-boot.sh $HOST boots securekvm once; a power cycle returns to stock."
+echo "done. scripts/test-boot.sh $HOST boots SecureKVM once; a power cycle returns to stock."

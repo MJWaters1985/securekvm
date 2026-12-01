@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Collect the license of every component in a securekvm image.
+"""Collect the license of every component in a SecureKVM image.
 
 Writes OUT/index.json and OUT/texts/<sha>.txt (each distinct text once),
 read by skvmd for the About page. Sources:
-  - securekvm itself (LICENSE)
+  - SecureKVM itself (LICENSE)
   - the Linux kernel (built outside Buildroot)
   - every Buildroot package in the image, from `make legal-info`
     (manifest.csv and legal-info/licenses/)
@@ -56,8 +56,8 @@ def add(name, version, license_, source, texts):
                        "source": source, "texts": texts})
 
 
-# securekvm
-add("securekvm", "", "GPL-2.0-only", "securekvm build scripts, configuration and skvmd",
+# SecureKVM
+add("SecureKVM", "", "GPL-2.0-only", "SecureKVM build scripts, configuration and skvmd",
     [add_text(os.path.join(SRC, "LICENSE"), "LICENSE")])
 
 # Linux kernel
@@ -65,7 +65,7 @@ ktexts = [add_text(os.path.join(KSRC, "COPYING"), "COPYING"),
           add_text(os.path.join(KSRC, "LICENSES/preferred/GPL-2.0"), "GPL-2.0"),
           add_text(os.path.join(KSRC, "LICENSES/exceptions/Linux-syscall-note"), "Linux-syscall-note")]
 add("linux", KREL, "GPL-2.0-only WITH Linux-syscall-note",
-    "rockchip-linux/kernel develop-6.1 with the RM1PE board files from gl-inet/kernel-6.1 and securekvm patches", ktexts)
+    "rockchip-linux/kernel develop-6.1 with the RM1PE board files from gl-inet/kernel-6.1 and SecureKVM patches", ktexts)
 
 # The external (Bootlin) toolchain puts glibc and the GCC runtime libraries
 # in the image, but Buildroot records no license files for it; the texts

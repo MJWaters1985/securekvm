@@ -1,4 +1,4 @@
-# securekvm inittab (busybox init)
+# SecureKVM inittab (busybox init)
 ::sysinit:/bin/mount -t proc -o nosuid,nodev,noexec proc /proc
 ::sysinit:/bin/mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
 ::sysinit:/bin/mkdir -p /dev/pts /dev/shm

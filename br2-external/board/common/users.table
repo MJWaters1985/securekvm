@@ -1,4 +1,4 @@
 # Buildroot users table (see the Buildroot manual, "Makeusers syntax").
 # skvm: the unprivileged web service (skvmd serve). Locked password, no
 # shell; device access through the skvm and audio groups.
-skvm 900 skvm 900 * /data/skvmd /bin/false audio securekvm web service
+skvm 900 skvm 900 * /data/skvmd /bin/false audio SecureKVM web service

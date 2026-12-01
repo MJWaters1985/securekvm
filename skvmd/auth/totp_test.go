@@ -73,7 +73,7 @@ func TestLoginWithTOTP(t *testing.T) {
 
 func TestTOTPURI(t *testing.T) {
 	u := TOTPURI("JBSWY3DPEHPK3PXP", "admin@kvm")
-	want := "otpauth://totp/securekvm:admin@kvm?algorithm=SHA1&digits=6&issuer=securekvm&period=30&secret=JBSWY3DPEHPK3PXP"
+	want := "otpauth://totp/SecureKVM:admin@kvm?algorithm=SHA1&digits=6&issuer=SecureKVM&period=30&secret=JBSWY3DPEHPK3PXP"
 	if u != want {
 		t.Fatalf("got %s", u)
 	}

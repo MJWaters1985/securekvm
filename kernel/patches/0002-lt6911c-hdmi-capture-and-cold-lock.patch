@@ -1,4 +1,4 @@
-From: securekvm
+From: SecureKVM
 Subject: [PATCH] media: i2c: lt6911c: HDMI capture fixes and cold lock
 
 From macpit/glkvm-rm1pe-kernel patches/0004-lt6911c-hdmi-capture-and-cold-lock.patch

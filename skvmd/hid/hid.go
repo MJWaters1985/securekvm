@@ -93,8 +93,8 @@ func Setup() error {
 		w("idProduct", "0x0104"), // Multifunction Composite Gadget
 		w("bcdDevice", "0x0100"),
 		w("bcdUSB", "0x0200"),
-		w("strings/0x409/manufacturer", "securekvm"),
-		w("strings/0x409/product", "securekvm keyboard and mouse"),
+		w("strings/0x409/manufacturer", "SecureKVM"),
+		w("strings/0x409/product", "SecureKVM keyboard and mouse"),
 		w("strings/0x409/serialnumber", "0"),
 		w("configs/c.1/strings/0x409/configuration", "HID"),
 		w("configs/c.1/MaxPower", "100"),

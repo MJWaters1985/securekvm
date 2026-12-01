@@ -24,6 +24,7 @@ import (
 	"skvmd/auth"
 	"skvmd/certs"
 	"skvmd/enroll"
+	"skvmd/hid"
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
@@ -50,6 +51,7 @@ type server struct {
 	// inputMode describes the HDMI input ("1920×1080 at 60 Hz"), "" if unknown.
 	inputMode func() string
 	legal     *about.Legal
+	typer     *hid.Typer // nil without a USB keyboard
 }
 
 // staticHandler serves the embedded page. The files carry no modification
@@ -92,6 +94,10 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/webrtc", s.requireAuth(s.handleWebRTC))
 
 	// Virtual media
+	mux.HandleFunc("GET /api/type", s.requireAuth(s.handleTypeStatus))
+	mux.HandleFunc("POST /api/type", s.requireAuth(s.handleType))
+	mux.HandleFunc("POST /api/type/cancel", s.requireAuth(s.handleTypeCancel))
+	mux.HandleFunc("POST /api/keys", s.requireAuth(s.handleKeys))
 	mux.HandleFunc("GET /api/media", s.requireAuth(s.handleMedia))
 	mux.HandleFunc("PUT /api/media/files/{name}", s.requireAuth(s.handleMediaUpload))
 	mux.HandleFunc("DELETE /api/media/files/{name}", s.requireAuth(s.handleMediaDelete))
@@ -857,6 +863,94 @@ func (s *server) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record("media_deleted", clientAddr(r), name)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- typing pasted text ----
+
+func (s *server) handleTypeStatus(w http.ResponseWriter, r *http.Request) {
+	if s.typer == nil {
+		writeJSON(w, http.StatusOK, map[string]bool{"unavailable": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.typer.Status())
+}
+
+// handleType types text on the managed computer. The audit log records the
+// length only: pasted text is often a password.
+func (s *server) handleType(w http.ResponseWriter, r *http.Request) {
+	if s.typer == nil {
+		writeErr(w, http.StatusServiceUnavailable, "the USB keyboard is not available")
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+		Slow bool   `json:"slow"`
+	}
+	if !readJSON(w, r, 8*hid.MaxTypeLen+1024, &req) {
+		return
+	}
+	addr := clientAddr(r)
+	total, err := s.typer.Start(req.Text, req.Slow, func(st hid.TypeStatus) {
+		switch {
+		case st.Cancelled:
+			s.audit.Record("paste_cancelled", addr, fmt.Sprintf("after %d of %d characters", st.Done, st.Total))
+		case st.Error != "":
+			s.audit.Record("paste_failed", addr, fmt.Sprintf("after %d of %d characters: %s", st.Done, st.Total, st.Error))
+		}
+	})
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, hid.ErrBusy) {
+			code = http.StatusConflict
+		}
+		writeErr(w, code, err.Error())
+		return
+	}
+	s.audit.Record("paste_typed", addr, fmt.Sprintf("%d characters", total))
+	writeJSON(w, http.StatusAccepted, s.typer.Status())
+}
+
+// handleKeys presses a key combination the browser or the viewer's own
+// computer would otherwise keep (Ctrl+Alt+Delete, Alt+Tab, the Windows key).
+// Like live keystrokes, combinations are not audited.
+func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
+	if s.typer == nil {
+		writeErr(w, http.StatusServiceUnavailable, "the USB keyboard is not available")
+		return
+	}
+	var req struct {
+		Keys []int `json:"keys"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	usages := make([]byte, 0, len(req.Keys))
+	for _, k := range req.Keys {
+		if k < 0 || k > 0xff {
+			writeErr(w, http.StatusBadRequest, "bad key")
+			return
+		}
+		usages = append(usages, byte(k))
+	}
+	if err := s.typer.Combo(usages); err != nil {
+		code := http.StatusBadRequest
+		switch {
+		case errors.Is(err, hid.ErrBusy):
+			code = http.StatusConflict
+		case hid.ValidCombo(usages) == nil:
+			code = http.StatusServiceUnavailable // the computer isn't reading input
+		}
+		writeErr(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleTypeCancel(w http.ResponseWriter, r *http.Request) {
+	if s.typer != nil {
+		s.typer.Cancel()
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

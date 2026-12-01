@@ -1,6 +1,6 @@
 #!/bin/sh
-# Boot securekvm once from the 'recovery' partition, from a running stock system
-# (needs stock's python3). On securekvm itself: skvmd boot-test-slot.
+# Boot SecureKVM once from the 'recovery' partition, from a running stock system
+# (needs stock's python3). On SecureKVM itself: skvmd boot-test-slot.
 #   scripts/test-boot.sh root@<kvm-host>
 # Sets the Rockchip reboot reason to "recovery" (kernel reboot syscall with
 # LINUX_REBOOT_CMD_RESTART2), which the stock U-Boot honours for one boot.
@@ -16,4 +16,4 @@ os.sync(); time.sleep(1)
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, ctypes.c_char_p(b\"recovery\"))
 " >/dev/null 2>&1 &'
-echo "rebooting into securekvm (one shot). Power-cycle to return to stock."
+echo "rebooting into SecureKVM (one shot). Power-cycle to return to stock."

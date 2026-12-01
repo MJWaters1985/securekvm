@@ -1,4 +1,4 @@
-# Build environment for securekvm. Works with podman or docker.
+# Build environment for SecureKVM. Works with podman or docker.
 # Pin the base image by digest before the first release (scripts/pin-base.sh).
 FROM docker.io/library/debian:12
 

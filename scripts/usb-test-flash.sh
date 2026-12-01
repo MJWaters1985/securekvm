@@ -54,4 +54,4 @@ write_verify() {  # lba file label
 }
 write_verify $BACKUP_LBA "$ROOTFS" "rootfs -> backup partition"
 write_verify $RECOVERY_LBA "$BOOT" "kernel FIT -> recovery partition"
-echo "done. 'rkdeveloptool rd' reboots to stock; then scripts/test-boot.sh boots securekvm once."
+echo "done. 'rkdeveloptool rd' reboots to stock; then scripts/test-boot.sh boots SecureKVM once."

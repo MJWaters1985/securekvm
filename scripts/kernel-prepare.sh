@@ -3,7 +3,7 @@
 #   1. rockchip-linux/kernel develop-6.1 at the pinned commit (sources.lock)
 #   2. the RM1PE board device tree (kernel/dts) and defconfig
 #      (kernel/rm1pe_defconfig), from GL.iNet's published kernel-6.1
-#   3. securekvm patches from kernel/patches
+#   3. SecureKVM patches from kernel/patches
 # The tree is rebuilt whenever any of these inputs change.
 set -eu
 cd "$(dirname "$0")/.."

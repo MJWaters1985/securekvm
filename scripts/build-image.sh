@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the securekvm root filesystem with Buildroot (run inside the container).
+# Build the SecureKVM root filesystem with Buildroot (run inside the container).
 #   [VARIANT=dev] scripts/in-container.sh scripts/build-image.sh [board]
 # VARIANT=release (default) is what ships; dev adds diagnostic tools
 # (br2-external/configs/dev.fragment) and skvmd's development flags. Each

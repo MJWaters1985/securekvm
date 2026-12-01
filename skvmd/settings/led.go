@@ -2,9 +2,9 @@
 
 package settings
 
-// The status LED is on (white once securekvm is ready) unless
+// The status LED is on (white once SecureKVM is ready) unless
 // /data/led-off exists. It is blue while booting either way: the boot
-// loader sets that before securekvm runs.
+// loader sets that before SecureKVM runs.
 var ledOffFlag = "/data/led-off"
 
 // LEDEnabled reports whether the status LED lights once ready.

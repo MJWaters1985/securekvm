@@ -5,7 +5,7 @@ package enroll
 import "testing"
 
 func TestQR(t *testing.T) {
-	b, err := QRPNG("otpauth://totp/securekvm:admin@kvm?secret=JBSWY3DPEHPK3PXP&issuer=securekvm")
+	b, err := QRPNG("otpauth://totp/SecureKVM:admin@kvm?secret=JBSWY3DPEHPK3PXP&issuer=SecureKVM")
 	if err != nil || len(b) < 100 || string(b[1:4]) != "PNG" {
 		t.Fatalf("%v %d", err, len(b))
 	}

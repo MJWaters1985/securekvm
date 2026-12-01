@@ -9,32 +9,15 @@
 #include "rv1126bp-gl-rm1-poe-cam.dtsi"
 
 / {
-	model = "Rockchip RV1126B-P EVB V14 Board";
-	compatible = "rockchip,rv1126bp-evb-v14", "rockchip,rv1126b";
-
-	gl_hw {
-		compatible = "gl-hw-info";
-		model = "rm1pe";
-		hdmipatch = "1-002b";//对应HDMI的寄存器地址,默认都是i2c1,只是从设备地址不同
-		usb_pid = "2";
-		#address-cells = <1>;
-		#size-cells = <1>;
-		wan = "eth0";
-		flash_size = <8192>;
-		factory_data {
-			device_mac = "/dev/mmcblk0p9", "0x0a";
-			device_ddns = "/dev/mmcblk0p9", "0x10";
-			device_sn_bak = "/dev/mmcblk0p9", "0x20";
-			device_sn = "/dev/mmcblk0p9", "0x30";
-			country_code = "/dev/mmcblk0p9", "0x88";
-			device_token = "/dev/mmcblk0p9", "0x100";
-			dev_token = "/dev/mmcblk0p9", "0x120";
-			test_token = "/dev/mmcblk0p9", "0x140";
-			device_token2 = "/dev/mmcblk0p9", "0x160";
-			custom_token = "/dev/mmcblk0p9", "0x180";
-			device_cert = "/dev/mmcblk0p9", "0x1000";
-		};
-	};
+	model = "GL.iNet GL-RM1PE (SecureKVM)";
+	compatible = "glinet,gl-rm1pe", "rockchip,rv1126b";
+	/*
+	 * SecureKVM: removed from GL's board file: the gl_hw node (it tells
+	 * GL's hardware-info driver where the factory tokens and cloud
+	 * certificate are stored), and the nodes for hardware the RM1PE does
+	 * not have or SecureKVM does not use: Wi-Fi, Bluetooth and its UART,
+	 * touch panel, LT86102SXE, NPU and AI-ISP.
+	 */
 
 	hdmiin_sound: hdmiin-sound {
 		status = "okay";
@@ -61,21 +44,6 @@
 		pinctrl-0 = <&sai2m1_mclk_pins>;
     };
 
-	sdio_pwrseq: sdio-pwrseq {
-		compatible = "mmc-pwrseq-simple";
-		status = "okay";
-		pinctrl-names = "default";
-		pinctrl-0 = <&wifi_enable_h>;
-
-		/*
-		 * On the module itself this is one of these (depending
-		 * on the actual card populated):
-		 * - SDIO_RESET_L_WL_REG_ON
-		 * - PDN (power down when low)
-		 */
-		reset-gpios = <&gpio3 RK_PB3 GPIO_ACTIVE_LOW>;
-		post-power-on-delay-ms = <30>;
-	};
 
 	vcc_1v8: vcc-1v8 {
 		compatible = "regulator-fixed";
@@ -182,7 +150,7 @@
 	};
 
     vcc1v2_lt6911: vcc1v2-lt6911 {
-        /* securekvm: GL described this as a regulator-gpio with no switching
+        /* SecureKVM: GL described this as a regulator-gpio with no switching
          * GPIOs, which current kernels refuse (-ENOMEM); it is a fixed supply
          * with an enable pin. */
         compatible = "regulator-fixed";
@@ -194,7 +162,7 @@
     };
 
     vcc3v3_lt6911: vcc3v3-lt6911 {
-        /* securekvm: GL described this as a regulator-gpio with no switching
+        /* SecureKVM: GL described this as a regulator-gpio with no switching
          * GPIOs, which current kernels refuse (-ENOMEM); it is a fixed supply
          * with an enable pin. */
         compatible = "regulator-fixed";
@@ -226,28 +194,7 @@
 		regulator-max-microvolt = <5000000>;
 	};
 
-	wireless-bluetooth {
-		compatible = "bluetooth-platdata";
-		uart_rts_gpios = <&gpio3 RK_PA6 GPIO_ACTIVE_LOW>;
-		pinctrl-names = "default", "rts_gpio";
-		pinctrl-0 = <&uart2m0_rtsn_pins>;
-		pinctrl-1 = <&uart2m2_rtsn_gpio>;
-		pinctrl-2 = <&bt_wake_host>;
-		BT,wake_gpio = <&gpio3 RK_PB5 GPIO_ACTIVE_HIGH>;
-		BT,wake_host_irq = <&gpio3 RK_PB7 GPIO_ACTIVE_HIGH>;
-		status = "disabled";
-	};
 
-	wireless_wlan: wireless-wlan {
-		compatible = "wlan-platdata";
-		rockchip,grf = <&grf>;
-		pinctrl-names = "default";
-		wifi_chip_type = "aic8800";
-		WIFI,poweren_gpio = <&gpio3 RK_PB3 GPIO_ACTIVE_HIGH>;
-		WIFI,wake_gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_HIGH>;
-		WIFI,host_wake_irq = <&gpio3 RK_PB6 GPIO_ACTIVE_HIGH>;
-		status = "disabled";
-	};
 };
 
 &sai2 {
@@ -327,44 +274,6 @@
 	status = "okay";
 };
 
-&i2c3 {
-	status = "disabled";
-	pinctrl-names = "default";
-	clock-frequency = <100000>;
-	pinctrl-0 = <&i2c3m1_pins>;
-
-	lt86102sxe: lt86102sxe@38 {
-        status = "disabled";
-        compatible = "lontium,lt86102sxe";
-        reg = <0x38>;
-        vcc18-supply = <&vcc_1v8>;
-        vcc33-supply = <&vcc3v3_sys>;
-        //interrupt-parent = <&gpio4>;
-        //interrupts = <RK_PA7 IRQ_TYPE_EDGE_FALLING>;
-        //reset-gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_LOW>;
-        pwdn-gpios = <&gpio7 RK_PA7 GPIO_ACTIVE_HIGH>;
-		hotplug-gpios = <&gpio4 RK_PA6 GPIO_ACTIVE_HIGH>; //检测插拔
-	};
-};
-
-&i2c5 {
-	status = "disabled";
-	pinctrl-names = "default";
-	clock-frequency = <100000>;
-	pinctrl-0 = <&i2c5m3_pins>;
-
-	spd2010: spd2010@53 {
-        status = "disabled";
-        compatible = "solomon,spd2010";
-        reg = <0x53>;
-        reset-gpios = <&gpio6 RK_PA7 GPIO_ACTIVE_LOW>;
-        interrupt-gpios = <&gpio6 RK_PA2 GPIO_ACTIVE_HIGH>;
-        pinctrl-names = "default";
-        pinctrl-0 = <&spd2010_int>;
-        //vcc18-supply = <&vcc_1v8>;
-    };
-};
-
 &mdio {
 	rgmii_phy: phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
@@ -390,28 +299,8 @@
 		};
 	};
 
-	sdio-pwrseq {
-		wifi_enable_h: wifi-enable-h {
-			rockchip,pins = <3 RK_PB3 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
 
-	wireless-bluetooth {
-		uart2m2_rtsn_gpio: uart0-rts-pin {
-			rockchip,pins =
-				<3 RK_PA6 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
 
-		bt_wake_host: bt-wake-host {
-			rockchip,pins = <3 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
-
-	wireless-wlan {
-		wifi_wake_host: wifi-wake-host {
-			rockchip,pins = <3 RK_PB6 RK_FUNC_GPIO &pcfg_pull_up>;
-		};
-	};
 
 	u2phy1-en {
 		/omit-if-no-ref/
@@ -420,12 +309,6 @@
 		};
 	};
 
-	spd2010-int {
-		/omit-if-no-ref/
-		spd2010_int: spd2010-int {
-			rockchip,pins = <6 RK_PA2 RK_FUNC_GPIO &pcfg_pull_up>;
-		};
-	};
 
 };
 
@@ -440,23 +323,6 @@
 &pwm1_4ch_1 {
 	status = "okay";
 	pinctrl-0 = <&pwm1m1_ch1_pins>;
-};
-
-&rkaiisp {
-	status = "okay";
-};
-
-&rkaiisp_mmu {
-	status = "okay";
-};
-
-&rkaiisp_vir0 {
-	status = "okay";
-};
-
-&rknpu {
-	rknpu-supply = <&vdd_logic_npu_vepu>;
-    status = "okay";
 };
 
 &route_dsi {
@@ -495,29 +361,6 @@
 	status = "disabled";
 };
 
-&sdmmc1 {
-	bus-width = <4>;
-	cap-sd-highspeed;
-	no-sd;
-	no-mmc;
-	max-frequency = <200000000>;
-	pinctrl-names = "default";
-	pinctrl-0 = <&sdmmc1_clk_pins &sdmmc1_cmd_pins &sdmmc1_bus4_pins>;
-	keep-power-in-suspend;
-	non-removable;
-	supports-sdio;
-	mmc-pwrseq = <&sdio_pwrseq>;
-	sd-uhs-sdr104;
-	vqmmc-supply = <&vcc_1v8>;
-	status = "disabled";
-};
-
-&uart2 {
-	status = "okay";
-	pinctrl-names = "default";
-	pinctrl-0 = <&uart2m0_xfer_pins &uart2m0_ctsn_pins>;
-};
-
 &usb2phy_host {
 	phy-supply = <&vcc5v0_u2host>;
 };
@@ -534,7 +377,7 @@
 
 
 /*
- * securekvm: GL's older rv1126b.dtsi enabled these; Rockchip's develop-6.1
+ * SecureKVM: GL's older rv1126b.dtsi enabled these; Rockchip's develop-6.1
  * disables the watchdog and drops the ramoops region. U-Boot starts the
  * watchdog, so without a driver to feed it the board resets after its
  * timeout. ramoops keeps the previous boot's kernel log for diagnosis.
@@ -555,11 +398,7 @@
 	};
 };
 
-/* securekvm: as in the stock firmware's device tree (GL's older dtsi) */
-&sdio_pwrseq {
-	status = "disabled";	/* no Wi-Fi module on the RM1PE */
-};
-
+/* SecureKVM: as in the stock firmware's device tree (GL's older dtsi) */
 &usb2phy_otg {
 	rockchip,dis-u2-susphy;
 };

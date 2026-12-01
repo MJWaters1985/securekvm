@@ -1,5 +1,5 @@
 #!/bin/sh
-# A/B slot management over SSH, for a device running securekvm or stock.
+# A/B slot management over SSH, for a device running SecureKVM or stock.
 #
 #   Slot A (installed): FIT on 'boot' (U-Boot's default), root on 'rootfs'.
 #   Slot B (test):      FIT on 'recovery' (booted once with the "recovery"

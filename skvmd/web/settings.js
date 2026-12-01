@@ -549,6 +549,6 @@ async function showLicense(title, id) {
 
 $('about-text-close').addEventListener('click', () => { $('about-text-box').hidden = true; });
 $('about-own-license').addEventListener('click', () => {
-  const own = aboutData && (aboutData.components || []).find((c) => c.name === 'securekvm');
-  if (own && own.texts.length) showLicense('securekvm: ' + own.texts[0].name, own.texts[0].id);
+  const own = aboutData && (aboutData.components || []).find((c) => c.name === 'SecureKVM');
+  if (own && own.texts.length) showLicense('SecureKVM: ' + own.texts[0].name, own.texts[0].id);
 });

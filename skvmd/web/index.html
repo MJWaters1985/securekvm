@@ -3,18 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>securekvm</title>
+<title>SecureKVM</title>
 <link rel="stylesheet" href="/style.css">
 <script src="/input.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/settings.js" defer></script>
 <script src="/media.js" defer></script>
+<script src="/paste.js" defer></script>
+<script src="/keys.js" defer></script>
 </head>
 <body>
 <header>
-  <span class="brand">securekvm</span>
+  <span class="brand">SecureKVM</span>
   <span id="status" class="status" aria-live="polite"></span>
   <button id="sound-btn" type="button" aria-pressed="false" hidden>Sound off</button>
+  <button id="keys-btn" type="button" popovertarget="keys-menu" hidden>Keys</button>
+  <button id="paste-btn" type="button" hidden>Paste text</button>
   <button id="media-btn" type="button" hidden>Virtual media</button>
   <button id="settings-btn" type="button" hidden>Settings</button>
   <button id="settings-close" type="button" hidden>Back to screen</button>
@@ -300,7 +304,7 @@
           <dl id="sys-info" class="kv"></dl>
           <div id="led-row" hidden>
             <h2>Status LED</h2>
-            <label class="check"><input type="checkbox" id="led-enabled"> Light the LED (white) once securekvm is running</label>
+            <label class="check"><input type="checkbox" id="led-enabled"> Light the LED (white) once SecureKVM is running</label>
             <span id="led-msg" class="muted small" role="status"></span>
             <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
           </div>
@@ -308,17 +312,17 @@
 
         <!-- About -->
         <div class="panel" data-panel="about" hidden>
-          <h1>About securekvm</h1>
+          <h1>About SecureKVM</h1>
           <dl id="about-info" class="kv"></dl>
           <p id="about-copyright"></p>
-          <p>securekvm is free software: you can redistribute it and/or modify it under the terms of the
+          <p>SecureKVM is free software: you can redistribute it and/or modify it under the terms of the
             GNU General Public License, version 2 only. It comes with <strong>no warranty</strong>.
             <button type="button" id="about-own-license" class="linklike">Read the license</button></p>
           <p><a id="about-source" target="_blank" rel="noopener noreferrer">Source code</a>
-            for securekvm and the build of every component below.</p>
+            for SecureKVM and the build of every component below.</p>
 
-          <h2>Support securekvm</h2>
-          <p>If securekvm is useful to you, you can support its development.</p>
+          <h2>Support SecureKVM</h2>
+          <p>If you find SecureKVM useful, please consider supporting its development.</p>
           <p><a id="about-support" class="button-link" target="_blank" rel="noopener noreferrer">Buy me a coffee</a></p>
 
           <h2>Credits</h2>
@@ -326,7 +330,7 @@
             with the board files from <a href="https://github.com/gl-inet/kernel-6.1" target="_blank" rel="noopener noreferrer">gl-inet/kernel-6.1</a> (GPL-2.0+ OR MIT)
             and patches from <a href="https://github.com/macpit/glkvm-rm1pe-kernel" target="_blank" rel="noopener noreferrer">macpit/glkvm-rm1pe-kernel</a> (GPL-2.0),
             which documented the gaps in the published vendor kernel. Built with <a href="https://buildroot.org" target="_blank" rel="noopener noreferrer">Buildroot</a>.
-            securekvm is not affiliated with GL.iNet.</p>
+            SecureKVM is not affiliated with GL.iNet.</p>
 
           <h2>Open-source components</h2>
           <p class="small muted">Everything in this firmware image, with its license. Select a license file to read it.</p>
@@ -345,6 +349,35 @@
     <video id="screen" autoplay muted playsinline></video>
     <p id="hint" class="hint" hidden>Click the screen to use keyboard and mouse</p>
   </section>
+
+  <div id="keys-menu" popover aria-label="Send keys">
+    <p class="muted small">Keys your browser or computer would keep for itself, sent to the managed computer.</p>
+    <div id="keys-groups"></div>
+    <p id="keys-msg" class="error" role="status"></p>
+  </div>
+
+  <dialog id="paste-dlg" aria-labelledby="paste-title">
+    <form id="paste-form" method="dialog">
+      <h2 id="paste-title">Paste text</h2>
+      <p class="muted small">The text is typed on the managed computer as on a US keyboard layout, with
+        Caps Lock off. Click where it should go on the screen first.</p>
+      <textarea id="paste-text" rows="8" spellcheck="false" autocomplete="off" aria-label="Text to type"></textarea>
+      <div class="row">
+        <span id="paste-count" class="muted small"></span>
+        <label class="check"><input type="checkbox" id="paste-slow"> Type slowly (BIOS setup, slow computers)</label>
+      </div>
+      <div id="paste-progress-row" hidden>
+        <progress id="paste-progress" max="100" value="0"></progress>
+        <span id="paste-progress-text" class="muted small"></span>
+      </div>
+      <p id="paste-msg" class="muted" role="status"></p>
+      <div class="row dialog-buttons">
+        <button type="button" id="paste-send">Type it</button>
+        <button type="button" id="paste-stop" class="secondary" hidden>Stop typing</button>
+        <button type="button" id="paste-close" class="secondary">Close</button>
+      </div>
+    </form>
+  </dialog>
 </main>
 </body>
 </html>
