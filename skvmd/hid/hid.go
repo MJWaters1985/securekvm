@@ -3,7 +3,8 @@
 // Package hid presents a USB keyboard and absolute-pointer mouse to the
 // managed computer (Linux USB gadget, configfs) and sends input reports.
 //
-// Only HID functions are exposed: no mass storage, network, serial, audio or
+// Only HID functions are exposed, plus a read-only mass-storage function
+// while virtual media is attached (storage.go): no network, serial, audio or
 // video, so the managed computer (treated as untrusted) sees nothing else.
 package hid
 
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // Boot-protocol keyboard (USB HID 1.11, Appendix B.1): modifiers byte,
@@ -134,10 +136,17 @@ func ensureConfigfs() error {
 }
 
 // Device writes reports to the gadget's /dev/hidgN nodes. Safe for concurrent use.
+//
+// The nodes are used through raw, non-blocking file descriptors, not
+// os.File: Go would register an os.File with its epoll poller, and f_hid
+// re-initialises its wait queue when the gadget is re-bound, so removing
+// that registration afterwards corrupts kernel memory (a BUG in
+// list_del, seen on the RM1PE). The descriptors are also closed before
+// every re-bind (Suspend) and opened again afterwards (Resume).
 type Device struct {
 	mu    sync.Mutex
-	kbd   *os.File
-	mouse *os.File
+	kbd   int // -1 while suspended
+	mouse int
 
 	mods    byte
 	keys    []byte // pressed non-modifier usages, max 6, in press order
@@ -148,25 +157,75 @@ type Device struct {
 // Open finds the keyboard and mouse nodes. The gadget creates hidg0 for the
 // first linked function (keyboard) and hidg1 for the second (mouse).
 func Open() (*Device, error) {
-	open := func(p string) (*os.File, error) {
-		return os.OpenFile(p, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-	}
-	k, err := open("/dev/hidg0")
+	k, m, err := openNodes()
 	if err != nil {
-		return nil, err
-	}
-	m, err := open("/dev/hidg1")
-	if err != nil {
-		k.Close()
 		return nil, err
 	}
 	return &Device{kbd: k, mouse: m}, nil
 }
 
-// write sends a report; if the host is not reading (asleep, unplugged) the
-// report is dropped rather than blocking.
-func write(f *os.File, b []byte) error {
-	_, err := f.Write(b)
+func openNodes() (int, int, error) {
+	const flags = syscall.O_WRONLY | syscall.O_NONBLOCK | syscall.O_CLOEXEC | syscall.O_NOCTTY
+	k, err := syscall.Open("/dev/hidg0", flags, 0)
+	if err != nil {
+		return -1, -1, fmt.Errorf("/dev/hidg0: %w", err)
+	}
+	m, err := syscall.Open("/dev/hidg1", flags, 0)
+	if err != nil {
+		syscall.Close(k)
+		return -1, -1, fmt.Errorf("/dev/hidg1: %w", err)
+	}
+	return k, m, nil
+}
+
+// Suspend closes the device nodes before the gadget is re-bound (which
+// deletes and recreates them). Reports sent while suspended are dropped.
+func (d *Device) Suspend() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closeLocked()
+}
+
+func (d *Device) closeLocked() {
+	if d.kbd >= 0 {
+		syscall.Close(d.kbd)
+	}
+	if d.mouse >= 0 {
+		syscall.Close(d.mouse)
+	}
+	d.kbd, d.mouse = -1, -1
+}
+
+// Resume opens the recreated nodes after a re-bind. The host forgets
+// pressed keys when the device re-enumerates, so the local state is
+// cleared too.
+func (d *Device) Resume() error {
+	var k, m int
+	var err error
+	for i := 0; i < 20; i++ { // the nodes reappear as the functions bind
+		if k, m, err = openNodes(); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return fmt.Errorf("reopen keyboard/mouse: %w", err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closeLocked()
+	d.kbd, d.mouse = k, m
+	d.mods, d.keys, d.buttons = 0, nil, 0
+	return nil
+}
+
+// write sends a report; if the host is not reading (asleep, unplugged) or
+// the device is suspended, the report is dropped rather than blocking.
+func write(fd int, b []byte) error {
+	if fd < 0 {
+		return nil
+	}
+	_, err := syscall.Write(fd, b)
 	if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ESHUTDOWN) {
 		return nil
 	}
@@ -240,10 +299,7 @@ func (d *Device) ReleaseAll() {
 }
 
 // Close closes the device nodes.
-func (d *Device) Close() {
-	d.kbd.Close()
-	d.mouse.Close()
-}
+func (d *Device) Close() { d.Suspend() }
 
 func indexOf(b []byte, v byte) int {
 	for i, x := range b {

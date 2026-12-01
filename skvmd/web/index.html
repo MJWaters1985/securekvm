@@ -8,11 +8,13 @@
 <script src="/input.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/settings.js" defer></script>
+<script src="/media.js" defer></script>
 </head>
 <body>
 <header>
   <span class="brand">securekvm</span>
   <span id="status" class="status" aria-live="polite"></span>
+  <button id="media-btn" type="button" hidden>Virtual media</button>
   <button id="settings-btn" type="button" hidden>Settings</button>
   <button id="logout" type="button" hidden>Log out</button>
 </header>
@@ -42,6 +44,7 @@
   <section id="settings" hidden>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
+        <a href="#settings/media" data-sec="media">Virtual media</a>
         <a href="#settings/network" data-sec="network">Network</a>
         <a href="#settings/time" data-sec="time">Time</a>
         <a href="#settings/security" data-sec="security">Security</a>
@@ -57,6 +60,33 @@
             <button type="button" id="net-confirm">Keep these settings</button>
             <button type="button" id="net-revert" class="secondary">Revert now</button>
           </div>
+        </div>
+
+        <!-- Virtual media -->
+        <div class="panel" data-panel="media">
+          <h1>Virtual media</h1>
+          <p id="vm-unavailable" class="warn" hidden>The media storage is not available on this device.</p>
+          <dl id="vm-status" class="kv"></dl>
+          <div class="row"><button type="button" id="vm-detach" class="secondary" hidden>Detach</button>
+            <span id="vm-msg" class="muted" role="status"></span></div>
+          <p class="muted small">Images are presented to the managed computer read-only: .iso files as a CD/DVD drive,
+            .img/.ima/.raw/.dd files as a USB disk. Attaching or detaching reconnects the keyboard and mouse for a moment.</p>
+
+          <h2>Upload</h2>
+          <div class="inline-form">
+            <input type="file" id="vm-file" accept=".iso,.img,.ima,.raw,.dd">
+            <button type="button" id="vm-upload">Upload</button>
+            <button type="button" id="vm-cancel" class="secondary" hidden>Cancel</button>
+          </div>
+          <div id="vm-progress-row" hidden>
+            <progress id="vm-progress" max="100" value="0"></progress>
+            <span id="vm-progress-text" class="muted small"></span>
+          </div>
+          <p id="vm-upload-msg" class="muted" role="status"></p>
+
+          <h2>Stored images</h2>
+          <div class="audit-wrap"><table id="vm-table"><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Uploaded (UTC)</th><th></th></tr></thead><tbody></tbody></table></div>
+          <p id="vm-empty" class="muted" hidden>No images yet.</p>
         </div>
 
         <!-- Network -->

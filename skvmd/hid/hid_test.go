@@ -5,22 +5,25 @@ package hid
 import (
 	"bytes"
 	"os"
+	"syscall"
 	"testing"
 )
 
 // fakeDevice uses pipes in place of /dev/hidgN.
 func fakeDevice(t *testing.T) (*Device, *os.File, *os.File) {
 	t.Helper()
-	kr, kw, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	pipe := func() (*os.File, int) {
+		var p [2]int
+		if err := syscall.Pipe(p[:]); err != nil {
+			t.Fatal(err)
+		}
+		return os.NewFile(uintptr(p[0]), "r"), p[1]
 	}
-	mr, mw, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { kr.Close(); kw.Close(); mr.Close(); mw.Close() })
-	return &Device{kbd: kw, mouse: mw}, kr, mr
+	kr, kw := pipe()
+	mr, mw := pipe()
+	d := &Device{kbd: kw, mouse: mw}
+	t.Cleanup(func() { d.Close(); kr.Close(); mr.Close() })
+	return d, kr, mr
 }
 
 func read(t *testing.T, f *os.File, n int) []byte {

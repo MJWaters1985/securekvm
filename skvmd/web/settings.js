@@ -3,7 +3,7 @@
 // pc, startViewer and stopViewer from app.js. All text from the device is
 // inserted with textContent, never as HTML.
 
-const SECTIONS = ['network', 'time', 'security', 'audit', 'system'];
+const SECTIONS = ['media', 'network', 'time', 'security', 'audit', 'system'];
 let current = null; // last GET /api/settings
 let netTimer = null;
 
@@ -52,6 +52,7 @@ async function openSettings() {
   for (const p of document.querySelectorAll('[data-panel]')) p.hidden = p.dataset.panel !== (SECTIONS.includes(sec) ? sec : 'network');
   await loadSettings();
   if (sec === 'audit') await loadAudit();
+  if (sec === 'media') await loadMedia();
 }
 
 async function loadSettings() {

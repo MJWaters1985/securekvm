@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
+	"skvmd/vmedia"
 )
 
 //go:embed web
@@ -41,6 +43,7 @@ type server struct {
 	net      *settings.NetworkManager
 	redirect *redirect.Redirector
 	enroll   *enroll.Store
+	media    *vmedia.Store
 }
 
 func newServer(addr string, s *server) *http.Server {
@@ -53,6 +56,13 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
 	mux.HandleFunc("GET /api/status", s.requireAuth(s.handleStatus))
 	mux.HandleFunc("POST /api/webrtc", s.requireAuth(s.handleWebRTC))
+
+	// Virtual media
+	mux.HandleFunc("GET /api/media", s.requireAuth(s.handleMedia))
+	mux.HandleFunc("PUT /api/media/files/{name}", s.requireAuth(s.handleMediaUpload))
+	mux.HandleFunc("DELETE /api/media/files/{name}", s.requireAuth(s.handleMediaDelete))
+	mux.HandleFunc("POST /api/media/attach", s.requireAuth(s.handleMediaAttach))
+	mux.HandleFunc("POST /api/media/detach", s.requireAuth(s.handleMediaDetach))
 
 	// Settings, grouped as on the settings page.
 	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleSettings))
@@ -669,5 +679,101 @@ func (s *server) handleRootPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record("root_password_changed", clientAddr(r), "via web (SSH and serial console)")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- virtual media ----
+
+func (s *server) handleMedia(w http.ResponseWriter, r *http.Request) {
+	resp := map[string]any{"available": s.media.Available(), "attached": s.media.Attached(),
+		"uploading": s.media.Uploading()}
+	if list, err := s.media.List(); err == nil {
+		resp["images"] = list
+	} else {
+		resp["images"] = []vmedia.Image{}
+	}
+	if sp, err := s.media.Space(); err == nil {
+		resp["space"] = sp
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func mediaErrCode(err error) int {
+	switch {
+	case errors.Is(err, vmedia.ErrBusy), errors.Is(err, vmedia.ErrExists), errors.Is(err, vmedia.ErrAttached):
+		return http.StatusConflict
+	case errors.Is(err, vmedia.ErrNoSpace):
+		return http.StatusInsufficientStorage
+	case errors.Is(err, vmedia.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, vmedia.ErrUnavailable):
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusBadRequest
+}
+
+func (s *server) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := vmedia.ValidName(name); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if r.ContentLength <= 0 {
+		writeErr(w, http.StatusLengthRequired, "upload size unknown")
+		return
+	}
+	// Large images take a while: lift the server's short timeouts for this
+	// request only.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(12 * time.Hour))
+	_ = rc.SetWriteDeadline(time.Now().Add(12 * time.Hour))
+	start := time.Now()
+	if err := s.media.Upload(name, r.ContentLength, r.Body); err != nil {
+		s.log.Printf("media upload %q from %s: %v", name, clientAddr(r), err)
+		writeErr(w, mediaErrCode(err), err.Error())
+		return
+	}
+	s.audit.Record("media_uploaded", clientAddr(r),
+		fmt.Sprintf("%s (%d bytes, %s)", name, r.ContentLength, time.Since(start).Round(time.Second)))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := s.media.Delete(name); err != nil {
+		writeErr(w, mediaErrCode(err), err.Error())
+		return
+	}
+	s.audit.Record("media_deleted", clientAddr(r), name)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleMediaAttach(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.media.Attach(req.Name); err != nil {
+		s.log.Printf("media attach %q: %v", req.Name, err)
+		writeErr(w, mediaErrCode(err), err.Error())
+		return
+	}
+	kind := "USB disk (read-only)"
+	if vmedia.IsCDROM(req.Name) {
+		kind = "CD-ROM (read-only)"
+	}
+	s.audit.Record("media_attached", clientAddr(r), req.Name+" as "+kind)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleMediaDetach(w http.ResponseWriter, r *http.Request) {
+	name := s.media.Attached()
+	if err := s.media.Detach(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Record("media_detached", clientAddr(r), name)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

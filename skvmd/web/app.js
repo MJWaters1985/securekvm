@@ -11,6 +11,7 @@ function show(id) {
   const inApp = id === 'viewer' || id === 'settings';
   $('logout').hidden = !inApp;
   $('settings-btn').hidden = id !== 'viewer';
+  $('media-btn').hidden = id !== 'viewer';
 }
 
 function api(path, opts = {}) {
@@ -126,5 +127,6 @@ async function pollStatus() {
 
 // Settings live in settings.js.
 $('settings-btn').addEventListener('click', () => { location.hash = '#settings/network'; });
+$('media-btn').addEventListener('click', () => { location.hash = '#settings/media'; });
 
 init().catch((e) => setStatus('error: ' + e));

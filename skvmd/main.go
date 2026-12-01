@@ -36,6 +36,7 @@ import (
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
+	"skvmd/vmedia"
 )
 
 func main() {
@@ -72,6 +73,7 @@ func serve(args []string) {
 	bitrate := fs.Int("bitrate", 6_000_000, "H.264 bitrate (bits/s)")
 	useSyslog := fs.Bool("syslog", false, "log to syslog instead of stderr")
 	enableHID := fs.Bool("hid", true, "present a USB keyboard and mouse to the managed computer")
+	mediaDir := fs.String("media", "/run/vmedia", "mounted storage for virtual-media images")
 	_ = fs.Parse(args)
 
 	logger := log.New(os.Stderr, "skvmd: ", log.LstdFlags)
@@ -105,6 +107,7 @@ func serve(args []string) {
 	if err != nil {
 		logger.Fatal(err)
 	}
+	var hidDev *hid.Device
 	if *enableHID {
 		// Video keeps working if the USB side cannot be set up.
 		if err := hid.Setup(); err != nil {
@@ -115,7 +118,16 @@ func serve(args []string) {
 			defer dev.Close()
 			hub.SetInput(func(m []byte) error { return hid.Dispatch(dev, m) }, dev.ReleaseAll)
 			logger.Print("usb hid: keyboard and mouse ready")
+			hidDev = dev
 		}
+	}
+	var gadget vmedia.Gadget = noGadget{}
+	if hidDev != nil {
+		gadget = usbStorage{hidDev}
+	}
+	media := vmedia.Open(*mediaDir, gadget)
+	if !media.Available() {
+		logger.Printf("virtual media: %s not mounted; uploads disabled", *mediaDir)
 	}
 
 	al := audit.Open(*data, logger)
@@ -133,7 +145,7 @@ func serve(args []string) {
 
 	srv := newServer(*listen, &server{
 		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
-		net: netMgr, redirect: redir, enroll: enroll.New(),
+		net: netMgr, redirect: redir, enroll: enroll.New(), media: media,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -245,3 +257,31 @@ func fatal(err error) {
 	fmt.Fprintln(os.Stderr, "skvmd:", err)
 	os.Exit(1)
 }
+
+// usbStorage attaches virtual media through the USB gadget. Each change
+// re-binds the gadget, which deletes and recreates the keyboard and mouse
+// nodes: they are closed first and reopened after (also when the change
+// failed, since the gadget is bound again either way).
+type usbStorage struct{ dev *hid.Device }
+
+func (u usbStorage) rebind(change func() error) error {
+	u.dev.Suspend()
+	return errors.Join(change(), u.dev.Resume())
+}
+
+func (u usbStorage) Attach(path string, cdrom bool) error {
+	return u.rebind(func() error { return hid.AttachStorage(path, cdrom) })
+}
+
+func (u usbStorage) Detach() error {
+	if !hid.StoragePresent() {
+		return nil // nothing to remove: no re-bind needed
+	}
+	return u.rebind(hid.DetachStorage)
+}
+
+// noGadget is used when the USB gadget could not be set up.
+type noGadget struct{}
+
+func (noGadget) Attach(string, bool) error { return errors.New("the USB gadget is not available") }
+func (noGadget) Detach() error             { return nil }

@@ -123,6 +123,11 @@ the in-tree driver and `kmpp` must not be used together.
   candidates only, no STUN/TURN/mDNS); USB HID keyboard and absolute mouse
   over configfs; HTTPS UI with a strict CSP; login with bcrypt and optional
   TOTP; audit log. One process, no web server or proxy in front.
+- Virtual media: images are uploaded through the web page (with progress)
+  to the `media` partition, listed, deleted, and attached read-only: `.iso`
+  as a CD/DVD drive, other images as a USB disk. The mass-storage function
+  joins the USB gadget only while an image is attached. Uploads always leave
+  10% of the partition (at least 1 GiB) free.
 - Networking: `S40network` (IPv4 DHCP or static, from settings) and udhcpc
   with our own event script; chrony client-only with NTS; dropbear key-only.
 - Not shipped: GL cloud (`eco`/`gl-cloud`), `rtty`, `mptun`, `gl-pion`,
@@ -169,7 +174,7 @@ or replaced.
 | ubus, eco runtime, `gl-route-monitor`, `repeater`, `gl_kvm_monitor`, `gl-hw-info.ko` | Vendor glue, closed source | Removed; board data from DT and `board.yaml` |
 | `led_event_controller`, `input-event-daemon`, `power-key.sh` | Closed or ad-hoc daemons | Small securekvm LED/button service |
 | `gl_kvm_gui` (RM4PE screen) | Closed source | Phase 3: own minimal status display |
-| USB gadget extras: RNDIS network, UAC2 audio, UVC, MTP | Each one is attack surface reachable from the **managed host**, which we treat as untrusted | HID only by default; mass storage only while an image is attached |
+| USB gadget extras: RNDIS network, UAC2 audio, UVC, MTP | Each one is attack surface reachable from the **managed host**, which we treat as untrusted | Compiled out of the kernel; HID only, plus read-only mass storage while an image is attached |
 | HTTP on port 80 | Plaintext login exposure | Closed by default; optional redirect-only listener (Settings → Security) |
 | Unauthenticated serial getty | CVE-2026-32291 class | Login required |
 | dropbear with password auth | Brute force | Key-only, off by default |
@@ -246,8 +251,8 @@ Implications:
 ## Phases
 
 1. **RM1PE base** (in progress): kernel from public source, minimal Buildroot
-   image, skvmd (video, HID, auth, settings), test install over SSH with
-   one-shot boot and revert. Virtual media is still to do.
+   image, skvmd (video, HID, virtual media, auth, settings), test install
+   over SSH with one-shot boot and revert.
    - **1b, kernel hardening** (done, see Kernel above). Remaining: forward
      to the latest 6.1 stable (rebasing the reject resolution in macpit
      0001), GCC plugins (STACKLEAK, RANDSTRUCT) once the container has the

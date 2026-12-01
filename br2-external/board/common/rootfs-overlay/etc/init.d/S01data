@@ -23,8 +23,16 @@ start)
     mkdir -p /data/chrony/nts
     chown -R chrony:chrony /data/chrony
     chmod 700 /data/chrony /data/chrony/nts
+    # Virtual-media images: the 'media' partition (exFAT on GL's layout,
+    # shared with the stock firmware's images). Root-only, nothing executable.
+    if mdev=$(part_by_name media); then
+        mkdir -p /run/vmedia
+        mount -t exfat -o nosuid,nodev,noexec,noatime,uid=0,gid=0,fmask=0177,dmask=0077 "$mdev" /run/vmedia ||
+            mount -t vfat -o nosuid,nodev,noexec,noatime,uid=0,gid=0,fmask=0177,dmask=0077 "$mdev" /run/vmedia ||
+            { echo "S01data: media partition not mountable; virtual media disabled"; rmdir /run/vmedia; }
+    fi
     ;;
 stop)
-    umount /data /run/userdata 2>/dev/null
+    umount /run/vmedia /data /run/userdata 2>/dev/null
     ;;
 esac

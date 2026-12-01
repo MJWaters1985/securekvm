@@ -51,6 +51,7 @@ class RemoteInput {
     video.addEventListener('pointermove', (e) => this.pointer(e));
     video.addEventListener('pointerdown', (e) => { video.focus(); video.setPointerCapture(e.pointerId); this.pointer(e); e.preventDefault(); });
     video.addEventListener('pointerup', (e) => this.pointer(e));
+    video.addEventListener('pointerleave', () => this.setLocalCursor(false));
     video.addEventListener('wheel', (e) => this.scroll(e), { passive: false });
     video.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('blur', () => this.releaseAll());
@@ -62,7 +63,7 @@ class RemoteInput {
     chan.binaryType = 'arraybuffer';
     chan.onopen = () => this.onState();
     // Ignore a stale channel closing after a reconnect replaced it.
-    chan.onclose = () => { if (this.chan === chan) { this.chan = null; this.onState(); } };
+    chan.onclose = () => { if (this.chan === chan) { this.chan = null; this.setLocalCursor(false); this.onState(); } };
   }
 
   ready() { return this.chan && this.chan.readyState === 'open'; }
@@ -103,14 +104,24 @@ class RemoteInput {
     const h = vh * scale;
     const left = r.left + (r.width - w) / 2;
     const top = r.top + (r.height - h) / 2;
-    const fx = Math.min(1, Math.max(0, (e.clientX - left) / w));
-    const fy = Math.min(1, Math.max(0, (e.clientY - top) / h));
-    return [Math.round(fx * MAX_ABS), Math.round(fy * MAX_ABS)];
+    const rx = (e.clientX - left) / w;
+    const ry = (e.clientY - top) / h;
+    const inside = rx >= 0 && rx <= 1 && ry >= 0 && ry <= 1;
+    const fx = Math.min(1, Math.max(0, rx));
+    const fy = Math.min(1, Math.max(0, ry));
+    return [Math.round(fx * MAX_ABS), Math.round(fy * MAX_ABS), inside];
   }
 
+  // Over the picture, only the managed computer's own pointer is shown: the
+  // local one is hidden while it drives the remote one, and comes back over
+  // the black bars or when input is not connected.
+  setLocalCursor(hidden) { this.video.classList.toggle('remote-cursor', hidden); }
+
   pointer(e) {
-    if (!this.ready()) return;
-    [this.x, this.y] = this.toAbs(e);
+    if (!this.ready()) { this.setLocalCursor(false); return; }
+    let inside;
+    [this.x, this.y, inside] = this.toAbs(e);
+    this.setLocalCursor(inside);
     this.buttons = e.buttons & 0x1f; // left 1, right 2, middle 4, back 8, forward 16 = HID bit order
     this.schedule();
   }
