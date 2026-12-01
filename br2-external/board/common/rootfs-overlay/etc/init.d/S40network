@@ -61,7 +61,9 @@ start() {
         write_resolv $DNS
         echo "S40network: static $ADDRESS"
     else
-        udhcpc -t3 -T3 -A5 -b -S -i $IF -p $PIDFILE -x "hostname:$HN" \
+        # -C: no client identifier, so DHCP servers key the lease by MAC
+        # address, as for the stock firmware (same address after installing).
+        udhcpc -t3 -T3 -A5 -b -S -C -i $IF -p $PIDFILE -x "hostname:$HN" \
             -s /usr/share/udhcpc/securekvm.script -O search
     fi
 }

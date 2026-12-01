@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Gather a built image into a folder the installer takes:
+#   scripts/release-dir.sh [board]   -> out/release/<board>-<version>/
+# Needs out/<board>/boot-a.img, boot-b.img and rootfs.squashfs from the same
+# build (build-image.sh, then kernel-build.sh + build-fit.sh for SLOT=a and b).
+# The folder also carries install.sh, uninstall.sh and rkfw-list.py, and a
+# SHA256SUMS over everything. (Signing comes with the update work.)
+set -eu
+cd "$(dirname "$0")/.."
+BOARD=${1:-rm1pe}
+O=out/$BOARD
+for f in boot-a.img boot-b.img rootfs.squashfs; do
+	[ -s "$O/$f" ] || { echo "release-dir: $O/$f missing" >&2; exit 1; }
+done
+v=$(git describe --always --dirty 2>/dev/null || head -n1 .version 2>/dev/null || echo unknown)
+R=out/release/$BOARD-$v
+rm -rf "$R"
+mkdir -p "$R"
+cp "$O/boot-a.img" "$O/boot-b.img" "$O/rootfs.squashfs" "$R/"
+cp scripts/install.sh scripts/uninstall.sh scripts/rkfw-list.py "$R/"
+chmod 755 "$R/install.sh" "$R/uninstall.sh" "$R/rkfw-list.py"
+(cd "$R" && for f in *; do
+	printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"
+done) > "$R.sums"
+mv "$R.sums" "$R/SHA256SUMS"
+echo "$R"

@@ -1,0 +1,159 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Put the stock GL.iNet firmware back on a GL-RM1PE running SecureKVM.
+#
+#   scripts/uninstall.sh [options] root@<kvm-address> <stock-source>
+#
+# <stock-source> is either GL's firmware download for the GL-RM1PE (a
+# Rockchip update image, *.img) or a folder made by install.sh --full-backup.
+# Options:
+#   --keep-settings  leave SecureKVM's settings folder on the device
+#                    (by default it is deleted: it holds password hashes,
+#                    SSH keys and the TLS key)
+#   --yes            don't ask for confirmation
+#
+# Extra ssh options can be given in INSTALL_SSH_OPTS.
+# Needs SSH turned on in SecureKVM (Settings -> Security -> SSH) with your key.
+# Writes stock's boot, rootfs and recovery partitions, and oem when the source
+# has it, from SecureKVM's spare slot, verifying every write. Never writes
+# uboot, misc, factory or media. Stock then starts with its own settings if
+# they were kept at install time, otherwise with factory defaults.
+set -eu
+
+die() {
+	echo "uninstall: $*" >&2
+	case "${STAGE:-}" in
+	check) echo "uninstall: nothing was changed on the device." >&2 ;;
+	writing) echo "uninstall: the device is part-way back to stock and still running SecureKVM from its spare slot;" >&2
+		echo "uninstall: don't power it off. Run the uninstaller again to retry." >&2 ;;
+	esac
+	exit 1
+}
+say() { printf '%s\n' "$*"; }
+sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
+
+KEEP=0 YES=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--keep-settings) KEEP=1 ;;
+	--yes) YES=1 ;;
+	-h|--help) sed -n '3,21p' "$0"; exit 0 ;;
+	-*) die "unknown option $1" ;;
+	*) break ;;
+	esac
+	shift
+done
+[ $# -eq 2 ] || { sed -n '3,15p' "$0" >&2; exit 2; }
+HOST=$1 SRC=$2
+ADDR=${HOST#*@}
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT INT TERM
+SSH="ssh -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=8 ${INSTALL_SSH_OPTS:-} $HOST"
+PARTFN='part() { for u in /sys/class/block/mmcblk0p*/uevent; do grep -qx "PARTNAME=$1" "$u" && { echo /dev/$(sed -n "s/^DEVNAME=//p" "$u"); return 0; }; done; return 1; }'
+
+# ---- stock images ----
+STAGE=check
+if [ -d "$SRC" ]; then
+	(cd "$SRC" && { sha256sum -c --quiet SHA256SUMS 2>/dev/null || shasum -a 256 -c --quiet SHA256SUMS; }) >/dev/null ||
+		die "$SRC: files don't match its SHA256SUMS"
+	D=$SRC
+	say "Stock images from the backup in $SRC"
+elif [ -f "$SRC" ]; then
+	command -v python3 >/dev/null || die "python3 is needed to read GL's firmware file"
+	python3 -I "$HERE/rkfw-list.py" "$SRC" "$TMP/pkg" > "$TMP/pkg.txt" || die "$SRC is not a Rockchip firmware image"
+	sed -n 's/^RKAF model=/GL firmware for /p' "$TMP/pkg.txt"
+	D=$TMP/pkg
+else
+	die "$SRC not found"
+fi
+for f in boot rootfs recovery; do [ -s "$D/$f.img" ] || die "the stock source has no $f image"; done
+[ "$(head -c 4 "$D/rootfs.img")" = hsqs ] || die "the stock rootfs image is not a squashfs image"
+for f in boot recovery; do
+	[ "$(head -c 4 "$D/$f.img" | od -An -tx1 | tr -d ' \n')" = d00dfeed ] || die "the stock $f image is not a boot image"
+done
+# A backup holds whole partitions; write only what the root filesystem uses.
+python3 -c 'import sys' 2>/dev/null && ROOTFS_LEN=$(python3 -I -c '
+import struct, sys
+b = open(sys.argv[1], "rb").read(48)
+print((struct.unpack_from("<Q", b, 40)[0] + 4095) // 4096 * 4096)' "$D/rootfs.img") || ROOTFS_LEN=$(wc -c < "$D/rootfs.img" | tr -d ' ')
+OEM=
+[ -s "$D/oem.img" ] && OEM=$D/oem.img
+
+# ---- the device ----
+info=$($SSH "$PARTFN"'
+	sed -n "s/^SECUREKVM_VERSION=/version=/p" /etc/securekvm-release 2>/dev/null
+	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n "s/^root=//p")"
+	for n in boot recovery backup rootfs oem; do echo "part_$n=$(part $n)"; done
+') || die "can't reach $HOST over SSH (is SSH turned on in SecureKVM, with your key?)"
+get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
+[ -n "$(get version)" ] || die "the device doesn't run SecureKVM"
+for n in boot recovery backup rootfs oem; do [ -n "$(get part_$n)" ] || die "partition $n not found"; done
+
+say ""
+say "This will put the stock firmware back on $ADDR (now SecureKVM $(get version)):"
+say "  - stock's boot, root and recovery partitions$( [ -n "$OEM" ] && echo ", and its oem partition") are written"
+if [ $KEEP = 1 ]; then say "  - SecureKVM's settings stay on the device"
+else say "  - SecureKVM's settings (password hashes, SSH and TLS keys) are deleted"; fi
+say "  - virtual-media images and the factory data are kept"
+if [ $YES = 0 ]; then
+	printf 'Type "uninstall" to go ahead: '
+	read -r answer
+	[ "$answer" = uninstall ] || die "cancelled"
+fi
+
+# ---- into the spare slot ----
+if [ "$(get root)" != "$(get part_backup)" ]; then
+	say "== Starting SecureKVM's spare slot once"
+	$SSH 'nohup skvmd boot-test-slot </dev/null >/dev/null 2>&1 &' || true
+	sleep 20
+	end=$(( $(date +%s) + 300 ))
+	ok=
+	while [ "$(date +%s)" -lt "$end" ]; do
+		r=$($SSH "tr ' ' '\\n' < /proc/cmdline | sed -n 's/^root=//p'" 2>/dev/null) && { ok=1; break; }
+		sleep 5
+	done
+	[ -n "$ok" ] || die "the device didn't come back within 5 minutes"
+	[ "$r" = "$(get part_backup)" ] || die "the spare slot didn't start (running from '$r')"
+fi
+
+put() { # partition-name file [length]
+	n=$1 f=$2 len=${3:-$(wc -c < "$2" | tr -d ' ')}
+	d=$(get "part_$n")
+	[ "$($SSH "grep -c '^$d ' /proc/mounts || true")" = 0 ] || die "$n is in use"
+	head -c "$len" "$f" > "$TMP/part.img"
+	want=$(sha "$TMP/part.img")
+	say "   $n <- $len bytes"
+	$SSH "cat > $d && sync" < "$TMP/part.img"
+	got=$($SSH "echo 3 > /proc/sys/vm/drop_caches; head -c $len $d | sha256sum" | cut -d' ' -f1)
+	rm -f "$TMP/part.img"
+	[ "$got" = "$want" ] || die "$n: what was written doesn't read back correctly"
+}
+
+STAGE=writing
+say "== Writing the stock firmware"
+put rootfs "$D/rootfs.img" "$ROOTFS_LEN"
+[ -n "$OEM" ] && put oem "$OEM"
+put recovery "$D/recovery.img"
+put boot "$D/boot.img"
+STAGE=done
+
+if [ $KEEP = 0 ]; then
+	say "== Deleting SecureKVM's settings"
+	$SSH 'cd /data && rm -rf -- * .[!.]* ..?* 2>/dev/null; sync; [ -z "$(ls -A /data)" ]' ||
+		say "   (some files couldn't be deleted)"
+fi
+say "== Restarting into the stock firmware"
+$SSH 'sync; (sleep 1; reboot) </dev/null >/dev/null 2>&1 &' || true
+sleep 40
+end=$(( $(date +%s) + 300 ))
+while [ "$(date +%s)" -lt "$end" ]; do
+	curl -sk --max-time 5 -o /dev/null "https://$ADDR/" 2>/dev/null && break
+	sleep 5
+done
+say ""
+say "The stock firmware is back on $ADDR. Its SSH host key differs from SecureKVM's,"
+say "so ssh will warn about a changed host key: remove the old entry with ssh-keygen -R $ADDR."
+say "The spare-slot partition (backup) still holds SecureKVM's root filesystem; stock doesn't use it."

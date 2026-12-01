@@ -1,6 +1,6 @@
 #!/bin/sh
 # Give eth0 the factory MAC address: 6 bytes at offset 0x0a of the 'factory'
-# partition (location from the board device tree, /gl_hw/factory_data/device_mac).
+# partition (where GL's firmware keeps it; the device tree no longer lists it).
 [ "$1" = start ] || exit 0
 for u in /sys/class/block/*/uevent; do
     grep -qx "PARTNAME=factory" "$u" && dev=/dev/$(sed -n 's/^DEVNAME=//p' "$u")

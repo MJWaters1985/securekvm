@@ -359,11 +359,42 @@ Implications:
 - **Back to stock:** `slot.sh restore-stock` writes the owner's verified
   stock `boot` and `rootfs` backups to slot A (run from slot B). GL's
   official images are a second source.
-- **First install** (done from a test boot started on stock): back up
-  `uboot`, `misc`, `boot`, `rootfs`, `oem` and `factory` with end-to-end
-  checksums; copy the proven slot-B FIT to `boot` and reboot normally;
-  write slot A to `rootfs` and its FIT to `recovery` and boot it once; only
-  then write the slot-A FIT to `boot`. Every step had a working fallback.
+- **Installing from stock** (`scripts/install.sh root@<kvm> <release-dir>`,
+  run from a Mac or Linux computer; `scripts/release-dir.sh` makes the
+  folder):
+  1. Checks the device: a stock RM1PE (`/etc/version`), the exact partition
+     sizes, a boot image in `recovery` and an empty or SecureKVM `backup`.
+     Shows what will happen and asks for confirmation.
+  2. Writes SecureKVM to slot B (`backup`, `recovery`) and prepares its
+     settings folder on `userdata`: a one-time login key, SSH on for the
+     install, and an SSH host key made with stock's `dropbearkey` and pinned
+     by the installer (so it knows it reaches the system it wrote, not
+     whatever answers at that address). Boots slot B once; stock is
+     untouched and a power cycle returns to it.
+  3. Points the normal boot at slot B's kernel (`boot` ← boot-b, root on
+     `backup`) and proves it with a normal reboot. Then writes slot A
+     (`rootfs` copied from `backup`, `boot` ← boot-a). Each step leaves a
+     default boot that works; a failure says which state the device is in.
+  4. Optionally (`--remove-stock`) zeroes `oem` and deletes stock's files on
+     `userdata`; by default they stay.
+  5. Removes the one-time key and turns SSH off, or leaves it on for
+     `--ssh-key FILE`, reboots, and waits for the first-run setup page.
+  The device may get a new DHCP address (stock and SecureKVM can be seen as
+  different DHCP clients); the installer then finds it by its MAC address
+  on the local /24. SecureKVM's DHCP client sends no client identifier, so
+  most servers keep the stock lease. Every write is read back and compared;
+  `uboot`, `misc`, `factory` and `media` are never written. No backup is
+  made by default, since GL's firmware download restores everything the
+  installer changes; `--full-backup DIR` copies every partition except
+  `media` first.
+- **Back to stock** (`scripts/uninstall.sh root@<kvm> <GL firmware .img |
+  backup dir>`, needs SSH on with your key): reads stock's partitions from
+  GL's Rockchip update image (`rkfw-list.py`) or a `--full-backup` folder,
+  boots slot B once, writes stock's `rootfs`, `oem` (if present),
+  `recovery` and finally `boot`, deletes SecureKVM's settings (unless
+  `--keep-settings`), and reboots into stock. `backup` keeps SecureKVM's
+  root filesystem (stock doesn't use it); stock's SSH host key differs.
+  `slot.sh restore-stock` remains for a developer's own backups.
 - **Remaining risk:** no automatic fallback if slot A itself stops booting
   (U-Boot has no boot counter here). A serial console (3.3 V UART) is the
   dependable recovery path. The vendor's web failsafe and USB Maskrom are

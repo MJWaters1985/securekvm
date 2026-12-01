@@ -52,6 +52,24 @@ The build needs nothing from your device. The only GL.iNet files in the
 repository are the RM1PE board device tree sources in `kernel/dts/`, which GL
 published under GPL-2.0+ OR MIT. No GL.iNet binaries are used.
 
+## Installing
+
+From a computer on the same network as a GL-RM1PE running the stock firmware
+(with SSH on in the stock web page):
+
+```sh
+scripts/release-dir.sh                                   # after building, or use a release download
+scripts/install.sh root@<kvm-address> out/release/rm1pe-<version>
+```
+
+It checks the device, asks before changing anything, and ends at the
+first-run setup page (open it within 15 minutes). Options: `--remove-stock`
+wipes the stock firmware's settings and vendor files, `--ssh-key FILE`
+leaves SSH on for your key, `--full-backup DIR` copies the device first.
+To go back: `scripts/uninstall.sh root@<kvm-address> <GL firmware .img>`
+(needs SSH on in SecureKVM with your key). See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#install-and-recovery).
+
 ## Before you flash anything
 
 Attach a 3.3 V serial console. On these boards the vendor's web failsafe and

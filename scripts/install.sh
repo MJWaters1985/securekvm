@@ -1,0 +1,367 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Install SecureKVM on a GL.iNet GL-RM1PE running the stock firmware, over SSH.
+#
+#   scripts/install.sh [options] root@<kvm-address> <release-dir>
+#
+# <release-dir> holds boot-a.img, boot-b.img, rootfs.squashfs and SHA256SUMS.
+# Options:
+#   --remove-stock     also wipe the stock firmware's settings and vendor files
+#                      (the oem partition and stock's files on userdata)
+#   --full-backup DIR  first copy every partition except media to DIR on this
+#                      computer, checksum-verified (about 2.3 GB)
+#   --ssh-key FILE     leave SSH on, accepting this public key; otherwise SSH
+#                      is off after installing, as on every new device
+#   --reset-settings   a SecureKVM settings folder from an earlier install is
+#                      moved aside (kept as securekvm.old-<time>) instead of
+#                      stopping the install
+#   --yes              don't ask for confirmation
+#
+# What it does:
+#   1. Checks the device: a stock RM1PE with the expected partition layout.
+#   2. Writes SecureKVM to the spare slot (recovery + backup partitions) and
+#      boots it once. Stock is untouched: a power cycle returns to it.
+#   3. Checks SecureKVM came up, then from there writes it over stock (boot +
+#      rootfs). From here on the device starts SecureKVM.
+#   4. With --remove-stock, wipes stock's settings and vendor files.
+#   5. Reboots and waits for the first-run setup page.
+# It never writes uboot, misc, factory or media. Every write is read back and
+# compared. To go back to stock: scripts/uninstall.sh.
+#
+# Extra ssh options for reaching stock (a known_hosts file, a key) can be
+# given in INSTALL_SSH_OPTS. The device is reached as root over SSH. Stock asks for its root password (or
+# uses your key); once SecureKVM runs, a one-time key made for this install
+# is used and removed at the end.
+set -eu
+
+die() {
+	echo "install: $*" >&2
+	case "${STAGE:-}" in
+	stock) echo "install: nothing was changed on the device." >&2 ;;
+	slot-b) echo "install: the stock firmware is untouched; a power cycle starts it." >&2 ;;
+	boot-b|slot-a)
+		echo "install: the device now starts SecureKVM from the spare slot by default; stock is (partly) replaced." >&2
+		echo "install: reach it with: ssh -i $KEYDIR/id root@$ADDR" >&2
+		echo "install: and finish with scripts/slot.sh install-a (see docs), or ask for help with the log above." >&2 ;;
+	esac
+	exit 1
+}
+say() { printf '%s\n' "$*"; }
+sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
+
+REMOVE_STOCK=0 BACKUP_DIR= SSH_KEY= RESET=0 YES=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--remove-stock) REMOVE_STOCK=1 ;;
+	--full-backup) BACKUP_DIR=${2:?--full-backup DIR}; shift ;;
+	--ssh-key) SSH_KEY=${2:?--ssh-key FILE}; shift ;;
+	--reset-settings) RESET=1 ;;
+	--yes) YES=1 ;;
+	-h|--help) sed -n '3,33p' "$0"; exit 0 ;;
+	-*) die "unknown option $1" ;;
+	*) break ;;
+	esac
+	shift
+done
+[ $# -eq 2 ] || { sed -n '3,22p' "$0" >&2; exit 2; }
+HOST=$1 REL=$2
+ADDR=${HOST#*@}
+for c in ssh ssh-keygen curl; do command -v $c >/dev/null || die "$c is needed on this computer"; done
+
+# ---- release files ----
+for f in boot-a.img boot-b.img rootfs.squashfs SHA256SUMS; do
+	[ -f "$REL/$f" ] || die "$REL/$f is missing"
+done
+(cd "$REL" && { sha256sum -c --quiet SHA256SUMS 2>/dev/null || shasum -a 256 -c --quiet SHA256SUMS; }) >/dev/null ||
+	die "$REL: files don't match SHA256SUMS"
+for f in boot-a.img boot-b.img rootfs.squashfs; do
+	grep -q " \*\{0,1\}$f\$" "$REL/SHA256SUMS" || die "SHA256SUMS doesn't list $f"
+done
+[ "$(head -c 4 "$REL/rootfs.squashfs")" = hsqs ] || die "rootfs.squashfs is not a squashfs image"
+if [ -n "$SSH_KEY" ]; then
+	[ -f "$SSH_KEY" ] || die "$SSH_KEY not found"
+	[ "$(grep -c . "$SSH_KEY")" = 1 ] && grep -qE '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com|ssh-rsa) [A-Za-z0-9+/=]+( [^[:cntrl:]]*)?$' "$SSH_KEY" ||
+		die "$SSH_KEY must hold one SSH public key (no options)"
+	ssh-keygen -l -f "$SSH_KEY" >/dev/null 2>&1 || die "$SSH_KEY is not a valid public key"
+fi
+
+TMP=$(mktemp -d)
+CTL="$TMP/stock.ctl"
+# The one-time key is kept until the install finishes, so a failed install
+# can still be reached over SSH: $KEYDIR/id.
+KEYDIR="$HOME/.securekvm-install/$ADDR"
+cleanup() {
+	ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
+	rm -rf "$TMP"
+}
+trap cleanup EXIT INT TERM
+
+# Stock: your own known_hosts, one connection reused (one password prompt).
+STOCK="ssh ${INSTALL_SSH_OPTS:-} -o ControlMaster=auto -o ControlPath=$CTL -o ControlPersist=900 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes $HOST"
+# SecureKVM: a one-time login key, and a host key made on the device before
+# SecureKVM first starts (with stock's dropbearkey) and pinned here, so the
+# installer knows it is talking to the system it just wrote.
+mkdir -p "$KEYDIR" && chmod 700 "$KEYDIR"
+rm -f "$KEYDIR/id" "$KEYDIR/id.pub" "$KEYDIR/known_hosts"
+: > "$KEYDIR/known_hosts"
+ssh-keygen -q -t ed25519 -N '' -C securekvm-install -f "$KEYDIR/id"
+skvm() {
+	ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$KEYDIR/id" -o UserKnownHostsFile="$KEYDIR/known_hosts" \
+		-o StrictHostKeyChecking=yes -o HostKeyAlias=securekvm-install -o HostKeyAlgorithms=ssh-ed25519 -o ForwardAgent=no \
+		-o ClearAllForwardings=yes -o ConnectTimeout=8 "root@$ADDR" "$@"
+}
+SKVM=skvm
+
+# Shell function sent with remote commands: partition name -> /dev node.
+PARTFN='part() { for u in /sys/class/block/mmcblk0p*/uevent; do grep -qx "PARTNAME=$1" "$u" && { echo /dev/$(sed -n "s/^DEVNAME=//p" "$u"); return 0; }; done; return 1; }'
+
+# ---- 1. check the device ----
+STAGE=stock
+say "== Checking the device"
+info=$($STOCK "$PARTFN"'
+	[ -e /etc/securekvm-release ] && echo running=securekvm
+	sed -n "s/^RK_MODEL=/model=/p;s/^RK_VERSION=/version=/p" /etc/version 2>/dev/null
+	command -v python3 >/dev/null && echo python3=yes
+	command -v dropbearkey >/dev/null && echo dropbearkey=yes
+	for n in uboot misc boot recovery backup rootfs oem userdata factory media; do
+		d=$(part $n) || { echo "part_$n=missing"; continue; }
+		echo "part_$n=$d $(( $(cat /sys/class/block/${d#/dev/}/size) / 2048 ))"
+	done
+	echo "recovery_magic=$(head -c 4 $(part recovery) | od -An -tx1 | tr -d " \n")"
+	echo "backup_magic=$(head -c 4 $(part backup) | od -An -tx1 | tr -d " \n")"
+	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n "s/^root=//p")"
+	echo "mac=$(cat /sys/class/net/eth0/address 2>/dev/null)"
+	ud=$(part userdata) && echo "userdata_mnt=$(awk -v d=$ud "\$1 == d { print \$2; exit }" /proc/mounts)"
+') || die "can't reach $HOST over SSH"
+get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
+[ "$(get running)" != securekvm ] || die "the device already runs SecureKVM; update it with scripts/slot.sh instead"
+[ "$(get model)" = RM1PE ] || die "not a GL-RM1PE running the stock firmware (model '$(get model)')"
+[ "$(get python3)" = yes ] || die "the stock firmware has no python3 (needed to start the spare slot once)"
+[ "$(get dropbearkey)" = yes ] || die "the stock firmware has no dropbearkey (needed to make SecureKVM's SSH host key)"
+for want in "uboot 4" "misc 4" "boot 32" "recovery 32" "backup 32" "rootfs 1024" "oem 192" "userdata 1024" "factory 1"; do
+	n=${want% *} mib=${want#* }
+	got=$(get "part_$n")
+	[ "${got#* }" = "$mib" ] || die "unexpected partition layout: $n is '${got:-missing}', expected $mib MiB"
+done
+[ "$(get part_media)" != missing ] || die "no media partition"
+dev() { get "part_$1" | cut -d' ' -f1; }
+case "$(get root)" in "$(dev rootfs)"|/dev/mmcblk0p6|PARTUUID=*) ;; *) die "stock is running from an unexpected root ($(get root))" ;; esac
+[ "$(get recovery_magic)" = d00dfeed ] || die "the recovery partition doesn't hold a boot image; refusing to overwrite unknown data"
+case "$(get backup_magic)" in 00000000|68737173) ;; *) die "the backup partition holds unknown data" ;; esac
+MAC=$(get mac | tr A-F a-f)
+UD=$(get userdata_mnt)
+[ -n "$UD" ] || die "stock's userdata partition is not mounted"
+if $STOCK "[ -e '$UD/securekvm' ]"; then
+	[ $RESET = 1 ] || die "$UD/securekvm holds settings from an earlier SecureKVM install; use --reset-settings to move them aside"
+fi
+say "   GL-RM1PE, stock firmware $(get version), partition layout as expected"
+
+# ---- confirmation ----
+say ""
+say "This will replace the stock firmware on $ADDR with SecureKVM:"
+say "  - SecureKVM is written to the spare slot and started once; stock stays untouched until it checks out"
+say "  - then SecureKVM is written over stock's boot and root partitions"
+if [ $REMOVE_STOCK = 1 ]; then
+	say "  - stock's settings and vendor files are wiped (oem partition, stock files on userdata)"
+else
+	say "  - stock's settings and vendor files are left on the device"
+fi
+[ -n "$BACKUP_DIR" ] && say "  - first, every partition except media is copied to $BACKUP_DIR"
+say "  - virtual-media images and the factory data (MAC address, serial) are kept"
+say "  - SSH will be $( [ -n "$SSH_KEY" ] && echo "on, for the key in $SSH_KEY" || echo off)"
+say "To return to stock later: scripts/uninstall.sh with GL's firmware download."
+if [ $YES = 0 ]; then
+	printf 'Type "install" to go ahead: '
+	read -r answer
+	[ "$answer" = install ] || die "cancelled"
+fi
+
+# ---- optional full backup ----
+if [ -n "$BACKUP_DIR" ]; then
+	say "== Backing up to $BACKUP_DIR"
+	mkdir -p "$BACKUP_DIR"
+	[ -z "$(ls -A "$BACKUP_DIR")" ] || die "$BACKUP_DIR is not empty"
+	$STOCK sync
+	for n in uboot misc boot recovery backup rootfs oem userdata factory; do
+		d=$(dev $n)
+		remote=$($STOCK "sha256sum $d" | cut -d' ' -f1)
+		$STOCK "cat $d" > "$BACKUP_DIR/$n.img"
+		[ "$(sha "$BACKUP_DIR/$n.img")" = "$remote" ] || die "backup of $n doesn't match the device (userdata changes while stock runs; try again)"
+		say "   $n ok"
+	done
+	(cd "$BACKUP_DIR" && for f in *.img; do echo "$(sha "$f")  $f"; done) > "$BACKUP_DIR/SHA256SUMS"
+	chmod 600 "$BACKUP_DIR"/*
+fi
+
+# Write a local file to a partition (not mounted) and verify it, over $1 (ssh).
+put() { # ssh-command partition-name file
+	s=$1 n=$2 f=$3
+	d=$($s "$PARTFN; part $n") || die "partition $n not found"
+	size=$(wc -c < "$f" | tr -d ' ')
+	[ "$size" -le "$($s "echo \$((\$(cat /sys/class/block/${d#/dev/}/size) * 512))")" ] || die "$f is larger than $n"
+	[ "$($s "grep -c '^$d ' /proc/mounts || true")" = 0 ] || die "$n is in use"
+	want=$(sha "$f")
+	say "   $n <- $(basename "$f") ($size bytes)"
+	$s "cat > $d && sync" < "$f"
+	got=$($s "echo 3 > /proc/sys/vm/drop_caches; head -c $size $d | sha256sum" | cut -d' ' -f1)
+	[ "$got" = "$want" ] || die "$n: what was written doesn't read back correctly"
+}
+
+# ---- 2. spare slot ----
+STAGE=slot-b
+say "== Writing SecureKVM to the spare slot"
+put "$STOCK" backup "$REL/rootfs.squashfs"
+put "$STOCK" recovery "$REL/boot-b.img"
+
+say "== Preparing SecureKVM's settings folder (one-time install key, SSH on during the install)"
+pub=$(cat "$KEYDIR/id.pub")
+$STOCK "set -e; umask 077
+	D='$UD/securekvm'
+	if [ -e \"\$D\" ]; then mv \"\$D\" \"\$D.old-\$(date +%Y%m%d%H%M%S)\"; fi
+	mkdir -p \"\$D\"
+	echo '$pub' > \"\$D/authorized_keys\"
+	echo on > \"\$D/ssh-service\"
+	: > \"\$D/install-session\"
+	mkdir -p \"\$D/dropbear\"
+	dropbearkey -t ed25519 -f \"\$D/dropbear/dropbear_ed25519_host_key\" >/dev/null 2>&1
+	sync"
+hostkey=$($STOCK "dropbearkey -y -f '$UD/securekvm/dropbear/dropbear_ed25519_host_key'" | grep '^ssh-ed25519 ' | cut -d' ' -f1,2)
+[ -n "$hostkey" ] || die "couldn't make SecureKVM's SSH host key"
+echo "securekvm-install $hostkey" > "$KEYDIR/known_hosts"
+
+say "== Starting SecureKVM once (a power cycle would return to stock)"
+$STOCK 'sync; nohup python3 -I -c "
+import ctypes, os, time
+os.sync(); time.sleep(1)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, ctypes.c_char_p(b\"recovery\"))
+" >/dev/null 2>&1 &'
+ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
+
+# The device's address after a restart: normally unchanged; if it doesn't
+# answer there, look for its MAC address on the local /24.
+find_by_mac() {
+	case "$ADDR" in *.*.*.*) ;; *) return 1 ;; esac
+	net=${ADDR%.*}
+	if [ "$(uname)" = Darwin ]; then wait1="-t 1"; else wait1="-W 1"; fi
+	i=1
+	while [ $i -le 254 ]; do ping -c 1 $wait1 "$net.$i" >/dev/null 2>&1 & i=$((i + 1)); done
+	wait
+	{ arp -an 2>/dev/null; ip neigh 2>/dev/null; } | awk -v want="$MAC" '
+	function norm(m,  p, n, i, o) {
+		n = split(tolower(m), p, ":"); if (n != 6) return ""
+		o = ""; for (i = 1; i <= 6; i++) o = o (i > 1 ? ":" : "") (length(p[i]) == 1 ? "0" : "") p[i]
+		return o
+	}
+	{
+		ip = ""; mac = ""
+		for (i = 1; i <= NF; i++) {
+			f = tolower($i); gsub(/[()]/, "", f)
+			if (ip == "" && f ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ip = f
+			if (f ~ /^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/) mac = f
+		}
+		if (ip != "" && mac != "" && norm(mac) == norm(want)) { print ip; exit }
+	}' | grep .
+}
+wait_ssh() { # seconds
+	end=$(( $(date +%s) + $1 ))
+	next_scan=$(( $(date +%s) + 90 ))
+	sleep 20
+	while [ "$(date +%s)" -lt "$end" ]; do
+		skvm true 2>/dev/null && return 0
+		if [ -n "$MAC" ] && [ "$(date +%s)" -ge "$next_scan" ]; then
+			next_scan=$(( $(date +%s) + 60 ))
+			if new=$(find_by_mac) && [ "$new" != "$ADDR" ] && ADDR=$new skvm true 2>/dev/null; then
+				say "   the device is now at $new (a new address from DHCP)"
+				ADDR=$new HOST=root@$new
+				return 0
+			fi
+		fi
+		sleep 5
+	done
+	return 1
+}
+wait_ssh 300 || die "SecureKVM didn't come up in the spare slot within 5 minutes"
+b_root=$($SKVM "tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p'")
+[ "$b_root" = "$(dev backup)" ] || die "the device came back on '$b_root', not the spare slot"
+$SKVM 'for i in $(seq 1 30); do [ "$(pidof skvmd | wc -w)" -ge 2 ] && exit 0; sleep 2; done; exit 1' ||
+	die "SecureKVM started, but its services did not"
+say "   SecureKVM is running in the spare slot ($($SKVM 'sed -n s/^SECUREKVM_VERSION=//p /etc/securekvm-release'))"
+
+# ---- 3. over stock ----
+# The normal boot first gets the spare slot's kernel, whose root is the
+# spare slot: after a reboot proves that boots, the main root and its kernel
+# are written. At every step the device starts something that works.
+STAGE=boot-b
+say "== Making the normal boot start SecureKVM from the spare slot"
+put "$SKVM" boot "$REL/boot-b.img"
+$SKVM 'sync; (sleep 1; reboot) </dev/null >/dev/null 2>&1 &' || true
+wait_ssh 300 || die "SecureKVM didn't come back after a normal reboot"
+b_root=$($SKVM "tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p'")
+[ "$b_root" = "$(dev backup)" ] || die "after a normal reboot the device runs from '$b_root', not the spare slot"
+say "   a normal boot now starts SecureKVM"
+
+STAGE=slot-a
+say "== Writing SecureKVM over stock"
+size=$(wc -c < "$REL/rootfs.squashfs" | tr -d ' ')
+want=$(sha "$REL/rootfs.squashfs")
+say "   rootfs <- spare slot ($size bytes)"
+got=$($SKVM "set -e; $PARTFN; f=\$(part backup) t=\$(part rootfs)
+	dd if=\$f of=\$t bs=1M count=$(( (size + 1048575) / 1048576 )) conv=fsync 2>/dev/null; sync
+	echo 3 > /proc/sys/vm/drop_caches; head -c $size \$t | sha256sum" | cut -d' ' -f1)
+[ "$got" = "$want" ] || die "rootfs: what was written doesn't read back correctly"
+put "$SKVM" boot "$REL/boot-a.img"
+STAGE=installed
+
+if [ $REMOVE_STOCK = 1 ]; then
+	say "== Removing stock's settings and vendor files"
+	$SKVM "set -e; $PARTFN; o=\$(part oem)
+		grep -q \"^\$o \" /proc/mounts && { echo oem is mounted; exit 1; }
+		dd if=/dev/zero of=\$o bs=1M conv=fsync 2>/dev/null || true; sync
+		echo 3 > /proc/sys/vm/drop_caches
+		[ \"\$(tr -d '\\000' < \$o | head -c 1 | wc -c)\" = 0 ]
+		cd /run/userdata
+		find . -mindepth 1 -maxdepth 1 ! -name securekvm ! -name lost+found -exec rm -rf {} +
+		sync" || die "wiping stock's files failed (SecureKVM is installed)"
+	say "   oem zeroed; userdata now holds only SecureKVM's settings"
+fi
+
+say "== Finishing"
+if [ -n "$SSH_KEY" ]; then
+	key=$(cat "$SSH_KEY")
+	$SKVM "set -e; umask 077; echo '$key' > /data/authorized_keys; echo on > /data/ssh-service; rm -f /data/install-session; sync"
+else
+	$SKVM "set -e; rm -f /data/authorized_keys /data/install-session; echo off > /data/ssh-service; sync"
+fi
+$SKVM 'sync; (sleep 1; reboot) </dev/null >/dev/null 2>&1 &' || true
+rm -rf "$KEYDIR"
+rmdir "$HOME/.securekvm-install" 2>/dev/null || true
+
+say "== Waiting for SecureKVM to start"
+sleep 30
+end=$(( $(date +%s) + 300 ))
+up=
+next_scan=$(( $(date +%s) + 90 ))
+while [ "$(date +%s)" -lt "$end" ]; do
+	s=$(curl -sk --max-time 5 "https://$ADDR/api/session" 2>/dev/null || true)
+	case "$s" in *'"passwordSet"'*) up=$s; break ;; esac
+	if [ -n "$MAC" ] && [ "$(date +%s)" -ge "$next_scan" ]; then
+		next_scan=$(( $(date +%s) + 60 ))
+		if new=$(find_by_mac) && [ "$new" != "$ADDR" ]; then
+			say "   the device is now at $new (a new address from DHCP)"
+			ADDR=$new
+		fi
+	fi
+	sleep 5
+done
+[ -n "$up" ] || die "SecureKVM is installed but its web page didn't answer at https://$ADDR/ within 5 minutes (its address may have changed; it is now called 'securekvm' on the network)"
+say ""
+say "SecureKVM is installed."
+case "$up" in
+*'"passwordSet":false'*)
+	left=$(echo "$up" | sed -n 's/.*"setupSeconds":\([0-9]*\).*/\1/p')
+	say "Open https://$ADDR/ within $(( ${left:-0} / 60 )) minutes to create the admin password."
+	say "Your browser will warn about the device's self-signed certificate the first time." ;;
+*) say "Open https://$ADDR/ and log in with your existing SecureKVM password." ;;
+esac
