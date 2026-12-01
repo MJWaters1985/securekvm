@@ -89,6 +89,7 @@ func newServer(addr string, s *server) *http.Server {
 	mux.Handle("GET /", staticHandler(static))
 	mux.HandleFunc("GET /api/session", s.handleSession)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
+	mux.HandleFunc("POST /api/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
 	mux.HandleFunc("GET /api/status", s.requireAuth(s.handleStatus))
 	mux.HandleFunc("POST /api/webrtc", s.requireAuth(s.handleWebRTC))
@@ -256,6 +257,9 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"passwordSet":   s.auth.PasswordSet(),
 		"totp":          s.auth.TOTPEnabled(),
 	}
+	if left := s.auth.SetupRemaining(); left > 0 {
+		resp["setupSeconds"] = int(left.Seconds())
+	}
 	// A pending network change must be visible right after logging in at
 	// the new address, so it can be confirmed there.
 	if resp["authenticated"] == true {
@@ -299,6 +303,39 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "login unavailable")
 		return
 	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: tok, Path: "/",
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleSetup creates the admin password during the setup window (see
+// auth.Setup). It is the only state-changing request that needs no login.
+func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	addr := clientAddr(r)
+	tok, err := s.auth.Setup(req.Password)
+	switch {
+	case err == nil:
+	case errors.Is(err, auth.ErrAlreadySet), errors.Is(err, auth.ErrSetupClosed):
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	default:
+		if auth.ValidatePassword(req.Password) != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.log.Printf("setup: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not save the password")
+		return
+	}
+	s.audit.Record("setup_completed", addr, "admin password created in the setup window")
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: tok, Path: "/",
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,

@@ -27,10 +27,26 @@
 
 <main>
   <section id="setup" hidden>
-    <h1>Set a password first</h1>
-    <p>Web login is disabled until a password is set. Connect over SSH and run:</p>
-    <pre>skvmd passwd</pre>
-    <p>Then reload this page.</p>
+    <form id="setup-form" autocomplete="off">
+      <h1>Set up SecureKVM</h1>
+      <p><strong>Step 1 of 2:</strong> create the admin password. You'll use it to log in to this page.</p>
+      <label for="setup-pw">Password</label>
+      <input id="setup-pw" type="password" autocomplete="new-password" required minlength="12" maxlength="72">
+      <label for="setup-pw2">Password again</label>
+      <input id="setup-pw2" type="password" autocomplete="new-password" required minlength="12" maxlength="72">
+      <p class="muted small">At least 12 characters. A passphrase of several words works well.</p>
+      <button type="submit">Create password</button>
+      <p id="setup-error" class="error" role="alert"></p>
+      <p class="muted small">Setup closes in <span id="setup-left"></span>. Until then, whoever opens this page
+        first can set the password, so do it on a network you trust.</p>
+    </form>
+    <div id="setup-closed" hidden>
+      <h1>Setup has closed</h1>
+      <p>No admin password has been set, and setup only stays open for 15 minutes after the device starts.</p>
+      <p>To open it again, restart the device: unplug its power (or PoE cable) and plug it back in, then
+        reload this page within 15 minutes.</p>
+      <p class="muted small">With the serial console you can also set it directly: <code>skvmd passwd</code>.</p>
+    </div>
   </section>
 
   <section id="login" hidden>
@@ -61,6 +77,11 @@
       </nav>
 
       <div class="settings-body">
+        <div id="setup-banner" class="banner info" hidden>
+          <p><strong>Step 2 of 2: network.</strong> SecureKVM is using the settings shown below. Change them if
+            needed (a new address is tried first and must be confirmed from it), then finish.</p>
+          <div class="row"><button type="button" id="setup-finish">Finish setup</button></div>
+        </div>
         <div id="net-banner" class="banner" role="alert" hidden>
           <p id="net-banner-text"></p>
           <div class="row">

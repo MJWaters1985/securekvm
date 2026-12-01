@@ -44,7 +44,7 @@ function renderStatus() {
 
 async function init() {
   const s = await (await api('/api/session')).json();
-  if (!s.passwordSet) return show('setup');
+  if (!s.passwordSet) return showSetup(s.setupSeconds || 0);
   if (s.authenticated) {
     // After logging in at a new address, show the pending network change.
     if (s.networkPending && !location.hash.startsWith('#settings/network')) {
@@ -58,6 +58,60 @@ async function init() {
   show('login');
   $('password').focus();
 }
+
+// ---- first-run setup (no password yet) ----
+
+let setupTimer = null;
+
+function showSetup(seconds) {
+  show('setup');
+  clearInterval(setupTimer);
+  const end = Date.now() + seconds * 1000;
+  const tick = () => {
+    const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+    const open = left > 0;
+    $('setup-form').hidden = !open;
+    $('setup-closed').hidden = open;
+    $('setup-left').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    if (!open) clearInterval(setupTimer);
+  };
+  tick();
+  if (seconds > 0) {
+    setupTimer = setInterval(tick, 1000);
+    $('setup-pw').focus();
+  }
+}
+
+$('setup-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('setup-error');
+  err.textContent = '';
+  if ($('setup-pw').value !== $('setup-pw2').value) {
+    err.textContent = "The two passwords don't match.";
+    return;
+  }
+  const r = await api('/api/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: $('setup-pw').value }),
+  });
+  if (r.ok) {
+    $('setup-pw').value = '';
+    $('setup-pw2').value = '';
+    clearInterval(setupTimer);
+    sessionStorage.setItem('skvm-setup', 'network');
+    history.replaceState(null, '', '#settings/network');
+    return init();
+  }
+  const body = await r.json().catch(() => ({}));
+  if (r.status === 409) { // closed, or someone else finished setup
+    $('setup-pw').value = '';
+    $('setup-pw2').value = '';
+    await init();
+    if (!$('login').hidden) { $('login-error').textContent = body.error || ''; return; }
+  }
+  err.textContent = body.error || 'Setup failed';
+});
 
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();

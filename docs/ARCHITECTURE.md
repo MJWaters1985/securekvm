@@ -268,6 +268,18 @@ or replaced.
 - **Updates:** RAUC bundles signed with the project key, installed to A/B slots
   with automatic fallback. Nothing installs an unsigned image, and MD5 is
   never used (cf. CVE-2026-32290).
+- **First run:** no password ships with the image. While no admin password
+  exists, and only for the first 15 minutes after the device starts
+  (measured on the boot clock, so restarting the service does not reopen
+  it), the web page offers to create one. The first browser to do so wins
+  (the password file is created exclusively, so a password set over SSH
+  meanwhile is never replaced), is logged in, and is taken to the network
+  settings as step 2. The audit log records it. After that, or once the
+  window has passed, the password can only be set over SSH or the serial
+  console (`skvmd passwd`), or the window reopened by restarting the
+  device. The trade-off: anyone on the network during those 15 minutes
+  could claim the device first, so set it up on a network you trust. The
+  RM1PE has no screen or button that could prove physical presence instead.
 - **Access:**
   - Web: password + TOTP, rate limiting, and an audit log.
   - SSH: key login with the image's keys or keys set in the settings

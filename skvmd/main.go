@@ -147,7 +147,11 @@ func serve(args []string) {
 		logger.Fatal(err)
 	}
 	if !a.PasswordSet() {
-		logger.Print("no web password set: web login disabled until 'skvmd passwd' is run over SSH")
+		if left := a.SetupRemaining(); left > 0 {
+			logger.Printf("no web password set: the web page offers setup for %s", left.Round(time.Second))
+		} else {
+			logger.Print("no web password set and the setup window has passed: restart the device, or run 'skvmd passwd'")
+		}
 	}
 	certStore, err := certs.Open(*data, logger)
 	if err != nil {

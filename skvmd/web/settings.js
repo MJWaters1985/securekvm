@@ -50,6 +50,7 @@ async function openSettings() {
   show('settings');
   for (const a of document.querySelectorAll('.settings-nav a')) a.classList.toggle('active', a.dataset.sec === sec);
   for (const p of document.querySelectorAll('[data-panel]')) p.hidden = p.dataset.panel !== (SECTIONS.includes(sec) ? sec : 'network');
+  $('setup-banner').hidden = !(sessionStorage.getItem('skvm-setup') && sec === 'network');
   await loadSettings();
   if (sec === 'audit') await loadAudit();
   if (sec === 'media') await loadMedia();
@@ -477,6 +478,10 @@ function renderSystem(s) {
 // ---- navigation ----
 
 $('settings-close').addEventListener('click', () => { location.hash = ''; });
+$('setup-finish').addEventListener('click', () => {
+  sessionStorage.removeItem('skvm-setup');
+  location.hash = '';
+});
 window.addEventListener('hashchange', () => {
   if ($('login').hidden === false || $('setup').hidden === false) return;
   if (location.hash.startsWith('#settings')) { openSettings(); return; }

@@ -2,8 +2,10 @@
 
 // Package auth handles the single admin password and browser sessions.
 //
-// There is no default password: until one is set with `skvmd passwd` (over
-// SSH), web login is disabled. Passwords are stored as bcrypt hashes. Failed
+// There is no default password. For SetupWindow after the device starts,
+// while no password exists, the web page lets the first visitor create it
+// (Setup); after that, or once the window has passed, it can only be set
+// over SSH or the serial console (`skvmd passwd`). Passwords are stored as bcrypt hashes. Failed
 // logins are throttled per client address and globally.
 package auth
 
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -36,10 +39,16 @@ const (
 	failureMemory = time.Hour
 )
 
+// SetupWindow is how long after the device starts the web page offers to
+// create the admin password, while none exists.
+const SetupWindow = 15 * time.Minute
+
 var (
-	ErrNoPassword = errors.New("no password set; run 'skvmd passwd' over SSH")
-	ErrBadLogin   = errors.New("wrong password")
-	ErrThrottled  = errors.New("too many failed attempts; try again later")
+	ErrSetupClosed = errors.New("the setup window has closed; restart the device to reopen it for 15 minutes")
+	ErrAlreadySet  = errors.New("the admin password has already been set")
+	ErrNoPassword  = errors.New("no password set; run 'skvmd passwd' over SSH")
+	ErrBadLogin    = errors.New("wrong password")
+	ErrThrottled   = errors.New("too many failed attempts; try again later")
 )
 
 type session struct {
@@ -63,11 +72,12 @@ type Auth struct {
 	globalFail []time.Time
 	lastStep   int64 // last accepted TOTP time step (codes cannot be reused)
 	now        func() time.Time
+	uptime     func() time.Duration // time since the device started
 }
 
 // Load reads the password hash (if any) from path.
 func Load(path string) (*Auth, error) {
-	a := &Auth{path: path, sessions: map[string]*session{}, fails: map[string]*failState{}, now: time.Now}
+	a := &Auth{path: path, sessions: map[string]*session{}, fails: map[string]*failState{}, now: time.Now, uptime: bootUptime}
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -84,6 +94,69 @@ func (a *Auth) PasswordSet() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.hash) > 0
+}
+
+// bootUptime is the time since the device started, including any time
+// suspended (CLOCK_BOOTTIME), so restarting skvmd does not reopen setup.
+func bootUptime() time.Duration {
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
+		return SetupWindow // unknown: treat setup as closed
+	}
+	return time.Duration(ts.Nano())
+}
+
+// SetupRemaining is how much of the setup window is left: zero once a
+// password exists or the window has passed.
+func (a *Auth) SetupRemaining() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.hash) > 0 {
+		return 0
+	}
+	if left := SetupWindow - a.uptime(); left > 0 {
+		return left
+	}
+	return 0
+}
+
+// Setup creates the first admin password during the setup window and
+// returns a session for the browser that did it. Only the first caller
+// succeeds: the password file is created exclusively, so a password set
+// over SSH meanwhile is never overwritten.
+func (a *Auth) Setup(pw string) (string, error) {
+	if err := ValidatePassword(pw); err != nil {
+		return "", err
+	}
+	if a.SetupRemaining() == 0 {
+		if a.PasswordSet() {
+			return "", ErrAlreadySet
+		}
+		return "", ErrSetupClosed
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcryptCost)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.hash) > 0 {
+		return "", ErrAlreadySet
+	}
+	if err := createSecretFile(a.path, append(h, '\n')); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", ErrAlreadySet
+		}
+		return "", err
+	}
+	a.hash = h
+	tok, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	now := a.now()
+	a.sessions[tok] = &session{created: now, seen: now}
+	return tok, nil
 }
 
 // ValidatePassword enforces length limits for new passwords.
@@ -111,6 +184,16 @@ func SetPassword(path, pw string) error {
 
 // writeSecretFile replaces path atomically with a 0600 file.
 func writeSecretFile(path string, b []byte) error {
+	return putSecretFile(path, b, false)
+}
+
+// createSecretFile writes a 0600 file at path, failing with os.ErrExist if
+// one is already there.
+func createSecretFile(path string, b []byte) error {
+	return putSecretFile(path, b, true)
+}
+
+func putSecretFile(path string, b []byte, exclusive bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -133,6 +216,9 @@ func writeSecretFile(path string, b []byte) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if exclusive {
+		return os.Link(tmp.Name(), path) // atomic, and never replaces
 	}
 	return os.Rename(tmp.Name(), path)
 }
