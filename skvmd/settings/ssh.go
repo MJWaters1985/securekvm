@@ -24,6 +24,8 @@ import (
 //	/data/ssh-pubkey-disabled  present: no key is accepted
 //	/data/authorized_keys      keys replacing the ones built into the image
 //	/data/root-password.hash   SHA-512 crypt hash replacing the build-time one
+//	/data/ssh-service          "on" or "off"; else the image's default in
+//	                           /etc/securekvm/ssh.default (release images: off)
 //
 // Read by S03accounts (live /etc/shadow and /root/.ssh/authorized_keys in
 // /run) and S50dropbear (via /etc/default/dropbear). At least one login
@@ -34,6 +36,9 @@ var (
 	customKeysFile   = "/data/authorized_keys"
 	imageKeysFile    = "/etc/securekvm/authorized_keys.base"
 	rootPasswordFile = "/data/root-password.hash"
+	sshServiceFile   = "/data/ssh-service"
+	sshDefaultFile   = "/etc/securekvm/ssh.default"
+	shadowBaseFile   = "/etc/securekvm/shadow.base"
 	accountsScript   = "/etc/init.d/S03accounts"
 	dropbearScript   = "/etc/init.d/S50dropbear"
 	runScript        = runInit
@@ -72,6 +77,11 @@ type SSHKey struct {
 
 // SSHStatus is shown in Security → SSH.
 type SSHStatus struct {
+	Enabled   bool `json:"enabled"`   // dropbear runs and port 22 is open
+	ImageKeys int  `json:"imageKeys"` // keys built into the image (none in release images)
+	// BuildRootPassword: the image has a build-time root password (dev
+	// images); release images lock root until one is set in the settings.
+	BuildRootPassword  bool     `json:"buildRootPassword"`
 	PasswordAuth       bool     `json:"passwordAuth"`
 	PubkeyAuth         bool     `json:"pubkeyAuth"`
 	RootPasswordCustom bool     `json:"rootPasswordCustom"` // set from the web, not the build default
@@ -89,10 +99,68 @@ func SSH() SSHStatus {
 		PubkeyAuth:         !exists(sshPubkeyOffFlag) || !(exists(sshPasswordFlag) && exists(rootPasswordFile)),
 		RootPasswordCustom: exists(rootPasswordFile),
 		KeysCustom:         exists(customKeysFile),
+		Enabled:            sshEnabled(),
 	}
 	text, keys := currentKeys()
 	st.Keys, st.KeysText = keys, text
+	b, _ := os.ReadFile(imageKeysFile)
+	_, ik, _ := ParseKeys(string(b))
+	st.ImageKeys = len(ik)
+	st.BuildRootPassword = buildRootPassword()
 	return st
+}
+
+// buildRootPassword reports whether the image's root entry has a usable
+// password hash (not locked with "*" or "!").
+func buildRootPassword() bool {
+	b, err := os.ReadFile(shadowBaseFile)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Split(line, ":"); len(f) > 1 && f[0] == "root" {
+			return strings.HasPrefix(f[1], "$")
+		}
+	}
+	return false
+}
+
+func firstLine(p string) string {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	return strings.TrimSpace(line)
+}
+
+// sshEnabled reports whether SSH is on: the setting, else the image default.
+func sshEnabled() bool {
+	v := firstLine(sshServiceFile)
+	if v == "" {
+		v = firstLine(sshDefaultFile)
+	}
+	return v == "on"
+}
+
+// SetSSHEnabled turns SSH (dropbear and port 22) on or off. Turning it on
+// needs a working login method: a key with key login on, or password login.
+func SetSSHEnabled(on bool) error {
+	if on {
+		st := SSH()
+		if !(st.PubkeyAuth && len(st.Keys) > 0) && !st.PasswordAuth {
+			return errors.New("add an SSH key (or turn on password login) before turning SSH on")
+		}
+		if err := writeAtomic(sshServiceFile, []byte("on\n"), 0o600); err != nil {
+			return err
+		}
+		return runScript(dropbearScript, "restart")
+	}
+	// Stop first, so a failure to stop is reported before the setting says off.
+	if err := runScript(dropbearScript, "stop"); err != nil {
+		return err
+	}
+	return writeAtomic(sshServiceFile, []byte("off\n"), 0o600)
 }
 
 // currentKeys returns the configured keys (custom, else the image's).

@@ -1,0 +1,49 @@
+#!/bin/sh
+# SSH (dropbear), only while it is turned on in Settings -> Security -> SSH.
+# Replaces Buildroot's script. On or off: /data/ssh-service ("on"/"off"),
+# else the image's default in /etc/securekvm/ssh.default (release images:
+# off). Port 22 is opened in the firewall only while dropbear runs.
+test -r /etc/default/dropbear && . /etc/default/dropbear
+
+enabled() {
+	v=$(head -n1 /data/ssh-service 2>/dev/null)
+	[ -n "$v" ] || v=$(head -n1 /etc/securekvm/ssh.default 2>/dev/null)
+	[ "$v" = on ]
+}
+
+port() { # open|close
+	nft flush chain inet filter ssh 2>/dev/null
+	[ "$1" = open ] && nft add rule inet filter ssh tcp dport 22 ct state new limit rate 10/minute accept
+	return 0
+}
+
+start() {
+	if ! enabled; then
+		echo "dropbear: SSH is off"
+		port close
+		return 0
+	fi
+	umask 077
+	mkdir -p /data/dropbear
+	port open
+	printf "Starting dropbear sshd: "
+	start-stop-daemon -S -q -p /var/run/dropbear.pid \
+		--exec /usr/sbin/dropbear -- $DROPBEAR_ARGS -R
+	[ $? = 0 ] && echo "OK" || echo "FAIL"
+}
+
+stop() {
+	port close
+	printf "Stopping dropbear sshd: "
+	start-stop-daemon -K -q -p /var/run/dropbear.pid
+	[ $? = 0 ] && echo "OK" || echo "not running"
+	rm -f /var/run/dropbear.pid
+	return 0
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

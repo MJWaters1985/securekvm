@@ -45,7 +45,8 @@
       <p>No admin password has been set, and setup only stays open for 15 minutes after the device starts.</p>
       <p>To open it again, restart the device: unplug its power (or PoE cable) and plug it back in, then
         reload this page within 15 minutes.</p>
-      <p class="muted small">With the serial console you can also set it directly: <code>skvmd passwd</code>.</p>
+      <p class="muted small">If a root password was set in the settings earlier, you can also log in on the
+        serial console and run <code>skvmd passwd</code>.</p>
     </div>
   </section>
 
@@ -252,10 +253,13 @@
           <p id="totp-msg" class="muted" role="status"></p>
 
           <h2>SSH</h2>
-          <p class="muted small">Password login uses the root password set below (also the serial-console password),
-            and can only be turned on once one is set. At least one method always stays on. Changes need your web password; open sessions are not affected.</p>
+          <p class="muted small">SSH is off until you turn it on here, and only listens while it is on. Add a key
+            below first (or set a root password and use password login). Password login uses the root password set
+            below (also the serial-console password). At least one method always stays on. Changes need your web
+            password; open sessions are not affected.</p>
           <dl id="ssh-info" class="kv"></dl>
           <form id="ssh-auth-form">
+            <label class="check"><input type="checkbox" id="ssh-enabled"> SSH on (port 22)</label>
             <label class="check"><input type="checkbox" id="ssh-key-login"> Public key login</label>
             <label class="check"><input type="checkbox" id="ssh-pw-login"> Password login (root password)</label>
             <div class="inline-form">

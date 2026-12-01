@@ -41,9 +41,12 @@ SLOT=a scripts/in-container.sh scripts/kernel-build.sh   # also SLOT=b
 SLOT=a scripts/in-container.sh scripts/build-fit.sh rm1pe
 ```
 
-`build-image.sh` builds a release image. Set `VARIANT=dev` for a
-development image with diagnostic tools (`v4l2-ctl`, MPP tests, i2c tools)
-and skvmd's development flags. Don't ship development images.
+`build-image.sh` builds a release image: SSH off, no SSH keys and the root
+account locked until the owner sets them up in the web settings. Set
+`VARIANT=dev` for a development image with diagnostic tools (`v4l2-ctl`,
+MPP tests, i2c tools), skvmd's development flags, SSH on, and your own SSH
+keys and root password hash from the git-ignored `device/authorized_keys`
+and `device/root-password.hash`. Don't ship development images.
 
 The build needs nothing from your device. The only GL.iNet files in the
 repository are the RM1PE board device tree sources in `kernel/dts/`, which GL

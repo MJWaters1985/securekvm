@@ -748,6 +748,7 @@ func (s *server) handleAboutText(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Enabled       bool   `json:"enabled"`
 		PasswordLogin bool   `json:"passwordLogin"`
 		KeyLogin      bool   `json:"keyLogin"`
 		WebPassword   string `json:"webPassword"`
@@ -760,9 +761,23 @@ func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 		s.credentialError(w, r, err, "ssh_auth")
 		return
 	}
+	// Turning off: stop SSH first. Turning on: set the methods first, so
+	// SSH only starts with a way to log in.
+	if !req.Enabled {
+		if err := s.priv.SetSSHEnabled(false); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if err := s.priv.SetSSHAuth(req.PasswordLogin, req.KeyLogin); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if req.Enabled {
+		if err := s.priv.SetSSHEnabled(true); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	onOff := func(b bool) string {
 		if b {
@@ -770,7 +785,7 @@ func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 		}
 		return "off"
 	}
-	s.audit.Record("settings_ssh_auth", clientAddr(r), "password "+onOff(req.PasswordLogin)+", keys "+onOff(req.KeyLogin))
+	s.audit.Record("settings_ssh_auth", clientAddr(r), "SSH "+onOff(req.Enabled)+"; password "+onOff(req.PasswordLogin)+", keys "+onOff(req.KeyLogin))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

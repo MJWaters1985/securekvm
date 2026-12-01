@@ -141,6 +141,13 @@ func privd(args []string) {
 
 		// SSH and the root account
 		"ssh.get": none(func() any { return settings.SSH() }),
+		"ssh.enable": func(raw json.RawMessage) (any, error) {
+			var a onOff
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			return nil, settings.SetSSHEnabled(a.On)
+		},
 		"ssh.auth": func(raw json.RawMessage) (any, error) {
 			var a struct {
 				Password bool `json:"password"`

@@ -57,6 +57,9 @@ func (p *privAPI) TimeSync() (s settings.SyncStatus) { p.get("time.sync", &s); r
 func (p *privAPI) System() (s settings.SystemInfo)   { p.get("system", &s); return }
 
 func (p *privAPI) SSH() (s settings.SSHStatus) { p.get("ssh.get", &s); return }
+func (p *privAPI) SetSSHEnabled(on bool) error {
+	return p.c.Call("ssh.enable", map[string]bool{"on": on}, nil)
+}
 func (p *privAPI) SetSSHAuth(password, pubkey bool) error {
 	return p.c.Call("ssh.auth", map[string]bool{"password": password, "pubkey": pubkey}, nil)
 }

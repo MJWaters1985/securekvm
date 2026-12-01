@@ -282,11 +282,20 @@ or replaced.
   RM1PE has no screen or button that could prove physical presence instead.
 - **Access:**
   - Web: password + TOTP, rate limiting, and an audit log.
-  - SSH: key login with the image's keys or keys set in the settings
-    (plain keys only, no options); password login only if the owner turns it
-    on, and only with a root password set in the settings; key login can be turned off. No forwarding of any kind; new connections are
+  - SSH: **off by default**; turned on in Settings → Security, and only
+    once a way to log in exists. Port 22 is opened in the firewall only
+    while dropbear runs. Key login with keys set in the settings (plain
+    keys only, no options); password login only if the owner turns it on,
+    and only with a root password set in the settings; key login can be
+    turned off. No forwarding of any kind; new connections are
     rate-limited by the firewall.
   - Serial console: password required (cf. CVE-2026-32291).
+  - Release images carry **no credentials**: no SSH keys, and the root
+    account is locked (no SSH or serial-console root login) until the owner
+    sets a root password in the settings. Development images
+    (`VARIANT=dev`) take the developer's keys and root password from the
+    git-ignored `device/` directory and have SSH on; post-build refuses a
+    release image with a root password or keys.
 - **Network:** default-deny nftables. Inbound allows 443 (HTTPS), UDP 8443
   (WebRTC media), 80 only answered when the redirect is enabled, and 22 when
   SSH is enabled. Outbound allows only DNS, NTP, NTS key exchange (TCP 4460),

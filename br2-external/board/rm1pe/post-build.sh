@@ -1,8 +1,11 @@
 #!/bin/sh
 # Buildroot post-build hook for the RM1PE. $1 = target rootfs directory.
-# Owner-specific inputs come from the git-ignored ./device directory:
+# Development images (SECUREKVM_VARIANT=dev) take owner-specific inputs from
+# the git-ignored ./device directory, and have SSH on by default:
 #   device/authorized_keys     SSH public keys allowed to log in as root
 #   device/root-password.hash  crypt(3) hash for serial-console login
+# Release images contain no keys or passwords: SSH is off and root is locked
+# until the owner adds keys and a root password in the web settings.
 set -eu
 TARGET=$1
 SRC=/src
@@ -30,32 +33,39 @@ ln -sfn /data/dropbear "$TARGET/etc/dropbear"
 ln -sf ../tmp/hosts "$TARGET/etc/hosts"
 rm -f "$TARGET/etc/network/interfaces"
 
-# SSH keys
-[ -s "$DEV/authorized_keys" ] || { echo "post-build: device/authorized_keys missing" >&2; exit 1; }
-# The image's keys are the default; the live file is generated in /run at
-# boot (S03accounts) so keys and key login can be changed in the settings.
+# SSH keys, root password and SSH default. The image's keys are the default;
+# the live files are generated in /run at boot (S03accounts) so keys, key
+# login and the root password can be changed in the settings.
+variant=${SECUREKVM_VARIANT:-release}
 install -d -m 0755 "$TARGET/etc/securekvm"
-install -m 0600 "$DEV/authorized_keys" "$TARGET/etc/securekvm/authorized_keys.base"
 install -d -m 0700 "$TARGET/root/.ssh"
 rm -f "$TARGET/root/.ssh/authorized_keys"
 ln -s /run/ssh/authorized_keys "$TARGET/root/.ssh/authorized_keys"
-
-# Serial-console password (never an empty password)
-if [ -s "$DEV/root-password.hash" ]; then
+if [ "$variant" = release ]; then
+    : > "$TARGET/etc/securekvm/authorized_keys.base"
+    chmod 0600 "$TARGET/etc/securekvm/authorized_keys.base"
+    sed -i 's|^root:[^:]*:|root:*:|' "$TARGET/etc/shadow"
+    echo off > "$TARGET/etc/securekvm/ssh.default"
+else
+    [ -s "$DEV/authorized_keys" ] || { echo "post-build: device/authorized_keys missing" >&2; exit 1; }
+    install -m 0600 "$DEV/authorized_keys" "$TARGET/etc/securekvm/authorized_keys.base"
+    [ -s "$DEV/root-password.hash" ] || { echo "post-build: device/root-password.hash missing" >&2; exit 1; }
     hash=$(cat "$DEV/root-password.hash")
     sed -i "s|^root:[^:]*:|root:$hash:|" "$TARGET/etc/shadow"
-else
-    echo "post-build: device/root-password.hash missing; refusing to build a root account without a password" >&2
-    exit 1
+    echo on > "$TARGET/etc/securekvm/ssh.default"
 fi
+chmod 0644 "$TARGET/etc/securekvm/ssh.default"
 grep -q '^root::' "$TARGET/etc/shadow" && { echo "post-build: empty root password" >&2; exit 1; }
+if [ "$variant" = release ]; then
+    grep -q '^root:\*:' "$TARGET/etc/shadow" || { echo "post-build: release image has a root password" >&2; exit 1; }
+    [ ! -s "$TARGET/etc/securekvm/authorized_keys.base" ] || { echo "post-build: release image has SSH keys" >&2; exit 1; }
+fi
 
 # Build identification
 {
     echo "SECUREKVM_BOARD=rm1pe"
     # git describe, or .version written by whoever synced a tree without .git
     v=$(git -C "$SRC" describe --always --dirty 2>/dev/null || head -n1 "$SRC/.version" 2>/dev/null || echo unknown)
-    variant=${SECUREKVM_VARIANT:-release}
     [ "$variant" = release ] || v="$v-$variant"
     echo "SECUREKVM_VERSION=$v"
     echo "SECUREKVM_VARIANT=$variant"

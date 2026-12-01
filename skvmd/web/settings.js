@@ -274,16 +274,21 @@ function renderSecurity(s) {
 
   const ssh = s.ssh;
   kv($('ssh-info'), [
+    ['SSH', ssh.enabled ? 'on (port 22 open)' : 'off'],
     ['Public key login', ssh.pubkeyAuth ? `on (${ssh.keys.length} key${ssh.keys.length === 1 ? '' : 's'})` : 'off'],
     ['Password login', ssh.passwordAuth ? 'on' : 'off'],
-    ['Keys', ssh.keysCustom ? 'set in these settings' : 'built into the image'],
+    ['Keys', ssh.keysCustom ? 'set in these settings' : (ssh.imageKeys ? 'built into the image' : 'none yet: add one below')],
     ['Root password', ssh.rootPasswordCustom
       ? 'set in these settings'
-      : 'not set here (serial console uses the build-time password); set one below to allow password login'],
+      : (ssh.buildRootPassword
+        ? 'not set here (the serial console uses the build-time password); set one below to allow password login'
+        : 'not set: there is no root login, on SSH or the serial console, until you set one below')],
   ]);
+  $('ssh-keys-reset').hidden = !ssh.imageKeys;
   $('ssh-pw-login').disabled = !ssh.rootPasswordCustom;
   $('ssh-pw-login').title = $('ssh-pw-login').disabled ? 'Set a root password first' : '';
   if (!$('ssh-auth-form').dataset.dirty) {
+    $('ssh-enabled').checked = ssh.enabled;
     $('ssh-key-login').checked = ssh.pubkeyAuth;
     $('ssh-pw-login').checked = ssh.passwordAuth;
   }
@@ -398,12 +403,13 @@ $('pw-form').addEventListener('submit', async (e) => {
   if (res) $('pw-msg').textContent = 'Password changed; other sessions were logged out.';
 });
 
-for (const id of ['ssh-key-login', 'ssh-pw-login']) {
+for (const id of ['ssh-enabled', 'ssh-key-login', 'ssh-pw-login']) {
   $(id).addEventListener('change', () => { $('ssh-auth-form').dataset.dirty = '1'; });
 }
 $('ssh-auth-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const body = {
+    enabled: $('ssh-enabled').checked,
     keyLogin: $('ssh-key-login').checked,
     passwordLogin: $('ssh-pw-login').checked,
     webPassword: $('ssh-auth-pw').value,
@@ -414,7 +420,7 @@ $('ssh-auth-form').addEventListener('submit', async (e) => {
   $('ssh-auth-code').value = '';
   if (!res) return;
   delete $('ssh-auth-form').dataset.dirty;
-  $('ssh-auth-msg').textContent = 'SSH now accepts: ' +
+  $('ssh-auth-msg').textContent = !body.enabled ? 'SSH is off.' : 'SSH is on and accepts: ' +
     [body.keyLogin && 'public keys', body.passwordLogin && 'the root password'].filter(Boolean).join(' and ') + '.';
   loadSettings();
 });

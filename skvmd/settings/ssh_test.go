@@ -51,6 +51,9 @@ func sshTestEnv(t *testing.T) *[]string {
 	sshPubkeyOffFlag = filepath.Join(dir, "ssh-pubkey-disabled")
 	customKeysFile = filepath.Join(dir, "authorized_keys")
 	imageKeysFile = filepath.Join(dir, "authorized_keys.base")
+	sshServiceFile = filepath.Join(dir, "ssh-service")
+	sshDefaultFile = filepath.Join(dir, "ssh.default")
+	shadowBaseFile = filepath.Join(dir, "shadow.base")
 	var ran []string
 	runScript = func(s string, args ...string) error { ran = append(ran, s+" "+strings.Join(args, " ")); return nil }
 	return &ran
@@ -171,5 +174,48 @@ func TestSSHAuthLockout(t *testing.T) {
 	}
 	if st := SSH(); st.KeysCustom || st.Keys[0].Comment != "image" {
 		t.Fatalf("reset: %+v", st)
+	}
+}
+
+func TestSSHOnOff(t *testing.T) {
+	ran := sshTestEnv(t)
+	// Release image: default off, no keys built in.
+	os.WriteFile(sshDefaultFile, []byte("off\n"), 0o644)
+	os.WriteFile(imageKeysFile, nil, 0o600)
+	os.WriteFile(shadowBaseFile, []byte("root:*:19000:0:99999:7:::\nskvm:!:19000::::::\n"), 0o600)
+	if st := SSH(); st.Enabled || st.ImageKeys != 0 || st.BuildRootPassword {
+		t.Fatalf("release default: %+v", st)
+	}
+	if err := SetSSHEnabled(true); err == nil {
+		t.Fatal("SSH turned on with no way to log in")
+	}
+	if SSH().Enabled {
+		t.Fatal("refused change still turned SSH on")
+	}
+	if _, err := SetSSHKeys(testKey(t, "owner"), false); err != nil {
+		t.Fatal(err)
+	}
+	*ran = nil
+	if err := SetSSHEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if !SSH().Enabled || len(*ran) != 1 || !strings.HasSuffix((*ran)[0], "S50dropbear restart") {
+		t.Fatalf("on: %+v %q", SSH(), *ran)
+	}
+	*ran = nil
+	if err := SetSSHEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	if SSH().Enabled || len(*ran) != 1 || !strings.HasSuffix((*ran)[0], "S50dropbear stop") {
+		t.Fatalf("off: %+v %q", SSH(), *ran)
+	}
+	// The setting wins over a dev image's "on" default.
+	os.WriteFile(sshDefaultFile, []byte("on\n"), 0o644)
+	if SSH().Enabled {
+		t.Fatal("image default overrode the setting")
+	}
+	os.Remove(sshServiceFile)
+	if !SSH().Enabled {
+		t.Fatal("dev image default ignored")
 	}
 }
