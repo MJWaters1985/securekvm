@@ -255,15 +255,40 @@ Implications:
 
 ## Install and recovery
 
-- **Before installing:** the installer refuses unknown models and firmware
-  versions. It also checks that `uboot` and `backup` match known GL hashes and
-  that the board is untouched, and it backs up `boot` before writing.
-- **Phase 1 install:** runs over SSH from stock firmware. It writes `boot`,
-  `rootfs` and `oem`, and leaves the boot chain alone.
-- **Recovery:** a serial console (3.3 V UART) is the dependable path. The
-  vendor's web failsafe and USB Maskrom are unreliable on these boards while
-  the boot chain is intact (see `macpit/glkvm-rm1pe-kernel` docs/recovery.md).
-  Maskrom needs to be forced through hardware.
+- **Slots (RM1PE, eMMC GPT, boot chain untouched):**
+
+  | Slot | Kernel FIT | Root filesystem | Booted |
+  | --- | --- | --- | --- |
+  | A (installed) | `boot` | `rootfs` (p6) | by default |
+  | B (test) | `recovery` | `backup` (p5) | once, with the Rockchip reboot reason `recovery` |
+
+  The kernel command line is built in (`CMDLINE_FORCE`), so the two slots
+  are separate kernel builds that differ only in `root=`
+  (`kernel/slot-a.config`, `kernel/slot-b.config`; `SLOT=a|b` for
+  `kernel-build.sh` and `build-fit.sh`). Settings (`userdata`) and
+  virtual-media images (`media`) are shared and survive both.
+- **Updating:** `scripts/slot.sh install-b` writes a new build to slot B,
+  `slot.sh test-b` (or `skvmd boot-test-slot` on the device) boots it once.
+  Any reboot or power cycle returns to slot A, so a build that does not come
+  up costs nothing. Only a build that worked in B is written to A
+  (`slot.sh install-a` with the slot-A FIT of the same build). `slot.sh`
+  only ever writes `boot`, `recovery`, `backup` and `rootfs`, never the slot
+  it is running from, and verifies every write by reading it back.
+- **Back to stock:** `slot.sh restore-stock` writes the owner's verified
+  stock `boot` and `rootfs` backups to slot A (run from slot B). GL's
+  official images are a second source.
+- **First install** (done from a test boot started on stock): back up
+  `uboot`, `misc`, `boot`, `rootfs`, `oem` and `factory` with end-to-end
+  checksums; copy the proven slot-B FIT to `boot` and reboot normally;
+  write slot A to `rootfs` and its FIT to `recovery` and boot it once; only
+  then write the slot-A FIT to `boot`. Every step had a working fallback.
+- **Remaining risk:** no automatic fallback if slot A itself stops booting
+  (U-Boot has no boot counter here). A serial console (3.3 V UART) is the
+  dependable recovery path. The vendor's web failsafe and USB Maskrom are
+  unreliable on these boards while the boot chain is intact (see
+  `macpit/glkvm-rm1pe-kernel` docs/recovery.md); Maskrom must be forced in
+  hardware. Phase 2 replaces this with signed bundles, dm-verity and a
+  boot-success check.
 
 ## Phases
 
@@ -287,11 +312,12 @@ Implications:
 Goal: a device that only runs images we built and signed, updates without
 SSH, and can never be bricked by an update.
 
-1. **Permanent A/B layout.** Two slots on the existing GPT: `boot`+`rootfs`
-   (A) and `recovery`+`backup` (B); settings on `userdata`. First task:
-   find which slot-selection mechanism the stock U-Boot honours persistently
-   (Rockchip A/B metadata in `misc`, or the `boot-recovery` bootloader
-   message), since the boot chain stays untouched.
+1. **Permanent A/B layout.** Done for the RM1PE (see Install and recovery):
+   A on `boot`+`rootfs`, B on `recovery`+`backup`, settings on `userdata`.
+   Remaining: a persistent slot switch and a boot-success fallback; find
+   which mechanism the stock U-Boot honours (Rockchip A/B metadata in
+   `misc`, or the `boot-recovery` bootloader message), since the boot chain
+   stays untouched.
 2. **dm-verity root.** The squashfs gets a verity hash tree; its root hash
    goes on the built-in kernel command line (`dm-mod.create=`, no initramfs),
    so kernel and root filesystem are bound together inside one FIT. Any

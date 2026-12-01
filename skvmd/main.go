@@ -9,6 +9,8 @@
 //	skvmd passwd          set the web password (reads it from stdin)
 //	skvmd totp enable     require an authenticator code at login
 //	skvmd totp disable    stop requiring it
+//	skvmd boot-test-slot  restart into the test slot (B) once; the next
+//	                      reboot or power cycle returns to the installed slot
 package main
 
 import (
@@ -24,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/term"
 
@@ -50,13 +53,15 @@ func main() {
 		passwd(os.Args[2:])
 	case "totp":
 		totp(os.Args[2:])
+	case "boot-test-slot":
+		bootTestSlot(os.Args[2:])
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir]")
+	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir] | skvmd boot-test-slot")
 	os.Exit(2)
 }
 
@@ -314,3 +319,27 @@ type noGadget struct{}
 
 func (noGadget) Attach(string, bool) error { return errors.New("the USB gadget is not available") }
 func (noGadget) Detach() error             { return nil }
+
+// bootTestSlot restarts with the Rockchip reboot reason "recovery", which the
+// stock U-Boot honours for one boot: it loads the FIT on 'recovery' (slot B,
+// root on 'backup'). The reason lives in the PMU and is lost on power-off,
+// so any later reboot or power cycle starts the installed slot (A) again.
+func bootTestSlot(args []string) {
+	fs := flag.NewFlagSet("boot-test-slot", flag.ExitOnError)
+	data := fs.String("data", "/data/skvmd", "state directory (audit log)")
+	_ = fs.Parse(args)
+	audit.Open(*data, nil).Record("boot_test_slot", "", "via ssh")
+	fmt.Println("restarting into the test slot once; a reboot or power cycle returns to the installed slot")
+	syscall.Sync()
+	// Best effort: leave the writable filesystems clean.
+	for _, m := range []string{"/run/vmedia", "/data"} {
+		_ = syscall.Mount("", m, "", syscall.MS_REMOUNT|syscall.MS_RDONLY, "")
+	}
+	syscall.Sync()
+	arg := []byte("recovery\x00")
+	_, _, errno := syscall.Syscall6(syscall.SYS_REBOOT,
+		syscall.LINUX_REBOOT_MAGIC1, syscall.LINUX_REBOOT_MAGIC2,
+		syscall.LINUX_REBOOT_CMD_RESTART2, uintptr(unsafe.Pointer(&arg[0])), 0, 0)
+	fmt.Fprintf(os.Stderr, "reboot: %v\n", errno)
+	os.Exit(1)
+}

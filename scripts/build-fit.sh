@@ -4,13 +4,15 @@
 # saved by scripts/backup-device.sh). Nothing proprietary is redistributed.
 # Layout and mkimage flags follow macpit/glkvm-rm1pe-kernel scripts/build-fit.sh
 # (GPL-2.0): external payloads at 0x800, header aligned to 0x200.
-#   scripts/in-container.sh scripts/build-fit.sh [board]
+#   SLOT=a|b scripts/in-container.sh scripts/build-fit.sh [board]
+# Output: out/<board>/boot-<slot>.img
 set -eu
 cd "$(dirname "$0")/.."
 BOARD=${1:-rm1pe}
 STOCK=device/boot-stock.img
-KERNEL=out/kernel/Image
-OUT=out/$BOARD/boot.img
+SLOT=${SLOT:-b}
+KERNEL=out/kernel-$SLOT/Image
+OUT=out/$BOARD/boot-$SLOT.img
 
 [ -f "$STOCK" ] || { echo "missing $STOCK (run scripts/backup-device.sh)" >&2; exit 1; }
 [ -f "$KERNEL" ] || { echo "missing $KERNEL (run scripts/kernel-build.sh)" >&2; exit 1; }

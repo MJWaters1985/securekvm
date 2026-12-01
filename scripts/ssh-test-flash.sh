@@ -1,12 +1,14 @@
 #!/bin/sh
 # Phase 1 one-shot test install over SSH, from the running stock firmware.
+# For a device still on stock only; once securekvm is installed, use
+# scripts/slot.sh (install-b / test-b / install-a).
 #
 # Writes our kernel FIT to 'recovery' and our root filesystem to the empty
 # 'backup' partition. Stock 'boot' and 'rootfs' are not touched, so normal boots
 # keep starting the stock firmware; scripts/test-boot.sh then boots securekvm
 # exactly once. Checksums are verified on the device before and after writing.
 #
-#   scripts/ssh-test-flash.sh root@<kvm-host> <boot.img> <rootfs.squashfs>
+#   scripts/ssh-test-flash.sh root@<kvm-host> <boot-b.img> <rootfs.squashfs>
 #
 # Undo: scripts/ssh-test-flash.sh --restore root@<kvm-host> <stock recovery.img>
 # (GL's official recovery.img for the installed firmware version; 'backup' is
