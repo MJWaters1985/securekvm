@@ -12,11 +12,17 @@ SLOT=${SLOT:-b}
 case "$SLOT" in a|b) ;; *) echo "SLOT must be a or b" >&2; exit 2 ;; esac
 O=out/kernel-$SLOT
 SLOTCFG=kernel/slot-$SLOT.config
-DEFCONFIG=rv1126bp_gl_rm1_poe_defconfig
-DTB=rockchip/rv1126bp-evb-v14.dtb
+DEFCONFIG=securekvm_rm1pe_defconfig
+DTB=rockchip/rv1126bp-gl-rm1-poe.dtb
 MAKE="make -C $K O=$PWD/$B ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=securekvm KBUILD_BUILD_HOST=securekvm"
 
-[ -e "$K/.securekvm-prepared" ] || { echo "run scripts/kernel-prepare.sh first" >&2; exit 1; }
+scripts/kernel-prepare.sh   # no-op when the tree is current
+# Start the build directory over when the source tree was re-prepared.
+if ! cmp -s "$K/.securekvm-prepared" "$B/.securekvm-prepared"; then
+    rm -rf "$B"
+    mkdir -p "$B"
+    cp "$K/.securekvm-prepared" "$B/"
+fi
 
 $MAKE $DEFCONFIG
 "$K/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" kernel/hardening.config kernel/rm1pe.config "$SLOTCFG" ${KERNEL_EXTRA:-}
@@ -42,6 +48,7 @@ fi
 $MAKE -j"${JOBS:-$(nproc)}" Image "$DTB"
 
 mkdir -p "$O"
-cp "$B/arch/arm64/boot/Image" "$B/arch/arm64/boot/dts/$DTB" "$B/.config" "$O/"
+cp "$B/arch/arm64/boot/Image" "$B/.config" "$O/"
+cp "$B/arch/arm64/boot/dts/$DTB" "$O/board.dtb"
 $MAKE -s kernelrelease > "$O/kernelrelease"
 echo "kernel $(cat "$O/kernelrelease") (slot $SLOT) -> $O"

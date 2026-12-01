@@ -1,0 +1,6 @@
+# Development images (VARIANT=dev scripts/build-image.sh): the release
+# defconfig plus diagnostic tools. Never ship these.
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/busybox.fragment"
+BR2_PACKAGE_LIBV4L=y
+BR2_PACKAGE_LIBV4L_UTILS=y
+BR2_PACKAGE_ROCKCHIP_MPP_TESTS=y

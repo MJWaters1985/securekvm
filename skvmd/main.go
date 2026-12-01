@@ -89,7 +89,10 @@ func serve(args []string) {
 	useSyslog := fs.Bool("syslog", false, "log to syslog instead of stderr")
 	enableHID := fs.Bool("hid", true, "present a USB keyboard and mouse to the managed computer")
 	mediaDir := fs.String("media", "/run/vmedia", "mounted storage for virtual-media images")
-	noSandbox := fs.Bool("no-sandbox", false, "development only: skip Landlock and seccomp")
+	noSandbox := new(bool)
+	if devBuild {
+		noSandbox = fs.Bool("no-sandbox", false, "development only: skip Landlock and seccomp")
+	}
 	_ = fs.Parse(args)
 
 	logger := log.New(os.Stderr, "skvmd: ", log.LstdFlags)

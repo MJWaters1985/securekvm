@@ -55,7 +55,10 @@ grep -q '^root::' "$TARGET/etc/shadow" && { echo "post-build: empty root passwor
     echo "SECUREKVM_BOARD=rm1pe"
     # git describe, or .version written by whoever synced a tree without .git
     v=$(git -C "$SRC" describe --always --dirty 2>/dev/null || head -n1 "$SRC/.version" 2>/dev/null || echo unknown)
+    variant=${SECUREKVM_VARIANT:-release}
+    [ "$variant" = release ] || v="$v-$variant"
     echo "SECUREKVM_VERSION=$v"
+    echo "SECUREKVM_VARIANT=$variant"
 } > "$TARGET/etc/securekvm-release"
 
 # Component licenses for the About page (scripts/collect-licenses.py; the
@@ -65,6 +68,13 @@ if [ -s "$SRC/out/rm1pe/legal/index.json" ]; then
     install -d -m 0755 "$TARGET/usr/share/securekvm"
     cp -r "$SRC/out/rm1pe/legal" "$TARGET/usr/share/securekvm/legal"
     chmod -R u=rwX,go=rX "$TARGET/usr/share/securekvm/legal"
+fi
+
+# Release images carry no diagnostic tools (see configs/dev.fragment)
+if [ "${SECUREKVM_VARIANT:-release}" = release ]; then
+    for f in usr/bin/v4l2-ctl usr/bin/mpi_enc_test usr/sbin/i2cget bin/devmem sbin/devmem; do
+        [ ! -e "$TARGET/$f" ] || { echo "post-build: release image contains $f" >&2; exit 1; }
+    done
 fi
 
 # Policy: no cloud, relay or tunnel components

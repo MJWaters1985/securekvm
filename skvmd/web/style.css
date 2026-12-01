@@ -67,6 +67,7 @@ details label { margin-top: .75rem; }
 details input[type=file] { border: 0; padding: .25rem 0; }
 .inline-form { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .inline-form input { width: 14rem; }
+.inline-form input[type=file] { width: auto; flex: 1 1 16rem; min-width: 0; }
 .inline-form button { margin-top: 0; }
 #totp-qr { display: block; image-rendering: pixelated; background: #fff; padding: 6px; border-radius: 6px; }
 button.danger { background: var(--err); }
@@ -94,3 +95,4 @@ td.actions button { margin: 0 0 0 .4rem; padding: .25rem .7rem; }
 #about-table td { vertical-align: top; white-space: normal; }
 #about-table td.comp, #about-table td.lic { overflow-wrap: break-word; }
 #about-table td.texts .linklike { display: block; width: 100%; text-align: left; overflow-wrap: break-word; margin-bottom: .15rem; }
+#about-table td.lic .nowrap { white-space: nowrap; }

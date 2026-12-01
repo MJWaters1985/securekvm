@@ -23,14 +23,12 @@ BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/rootfs-overlay"
 BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/post-fakeroot.sh"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/rm1pe/post-build.sh"
 
-BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/busybox.fragment"
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/busybox.fragment $(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/busybox-release.fragment"
 BR2_PACKAGE_DROPBEAR=y
 BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
 # BR2_PACKAGE_DROPBEAR_CLIENT is not set
 BR2_PACKAGE_NFTABLES=y
 BR2_PACKAGE_CHRONY=y
-BR2_PACKAGE_LIBV4L=y
-BR2_PACKAGE_LIBV4L_UTILS=y
 
 # Kernel is built separately (scripts/kernel-build.sh) and packed into the FIT
 # BR2_LINUX_KERNEL is not set
@@ -45,7 +43,6 @@ BR2_PACKAGE_CA_CERTIFICATES=y
 # Hardware video encoder (userspace). Test tools are for bring-up only.
 BR2_INSTALL_LIBSTDCPP=y
 BR2_PACKAGE_ROCKCHIP_MPP=y
-BR2_PACKAGE_ROCKCHIP_MPP_TESTS=y
 # HDMI audio: PCM capture (tinyalsa) and Opus encoding for WebRTC
 BR2_PACKAGE_TINYALSA=y
 BR2_PACKAGE_OPUS=y

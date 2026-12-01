@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright (c) 2025 Rockchip Electronics Co., Ltd.
+ */
+
+#include <dt-bindings/display/drm_mipi_dsi.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	chosen {
+		bootargs = "earlycon=uart8250,mmio32,0x20810000 console=ttyFIQ0 root=PARTUUID=614e0000-0000 rw rootwait snd_soc_core.prealloc_buffer_size_kbytes=16 coherent_pool=32K";
+	};
+
+	acodec_sound: acodec-sound {
+		status = "disabled";
+		compatible = "rockchip,multicodecs-card";
+		rockchip,card-name = "rockchip,rv1126b-acodec";
+		rockchip,format = "i2s";
+		rockchip,mclk-fs-mapping = <256 1024>;
+		rockchip,cpu = <&sai2>;
+		rockchip,codec = <&audio_codec>, <&acdcdig_dsm>;
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		status = "okay";
+		pwms = <&pwm1_4ch_1 0 25000 0>;
+		brightness-levels = <
+			  0  20  20  21  21  22  22  23
+			 23  24  24  25  25  26  26  27
+			 27  28  28  29  29  30  30  31
+			 31  32  32  33  33  34  34  35
+			 35  36  36  37  37  38  38  39
+			 40  41  42  43  44  45  46  47
+			 48  49  50  51  52  53  54  55
+			 56  57  58  59  60  61  62  63
+			 64  65  66  67  68  69  70  71
+			 72  73  74  75  76  77  78  79
+			 80  81  82  83  84  85  86  87
+			 88  89  90  91  92  93  94  95
+			 96  97  98  99 100 101 102 103
+			104 105 106 107 108 109 110 111
+			112 113 114 115 116 117 118 119
+			120 121 122 123 124 125 126 127
+			128 129 130 131 132 133 134 135
+			136 137 138 139 140 141 142 143
+			144 145 146 147 148 149 150 151
+			152 153 154 155 156 157 158 159
+			160 161 162 163 164 165 166 167
+			168 169 170 171 172 173 174 175
+			176 177 178 179 180 181 182 183
+			184 185 186 187 188 189 190 191
+			192 193 194 195 196 197 198 199
+			200 201 202 203 204 205 206 207
+			208 209 210 211 212 213 214 215
+			216 217 218 219 220 221 222 223
+			224 225 226 227 228 229 230 231
+			232 233 234 235 236 237 238 239
+			240 241 242 243 244 245 246 247
+			248 249 250 251 252 253 254 255
+		>;
+		default-brightness-level = <200>;
+	};
+
+	keys {
+        compatible = "gpio-keys";
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        key1 {
+            status = "okay";
+            label = "KEY_RST";
+            // gpios = <&gpio5 RK_PD4 GPIO_ACTIVE_LOW>;
+            linux,code = <KEY_RESTART>;
+            interrupt-parent = <&gpio5>;
+            interrupts = <RK_PD4 IRQ_TYPE_EDGE_BOTH>;
+        };
+    };
+
+	pdm_codec: dummy-codec {
+		status = "okay";
+		compatible = "rockchip,dummy-codec";
+		#sound-dai-cells = <0>;
+	};
+
+	pdm_mic_array: pdm-mic-array {
+		status = "disabled";
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "rockchip,pdm-mic-array";
+		simple-audio-card,cpu {
+			sound-dai = <&pdm>;
+		};
+		simple-audio-card,codec {
+			sound-dai = <&pdm_codec>;
+		};
+	};
+};
+
+&dsi {
+	status = "disabled";
+
+	rockchip,lane-rate = <450>;
+	dsi_panel: panel@0 {
+		status = "disabled";
+		compatible = "simple-panel-dsi";
+		reg = <0>;
+		backlight = <&backlight>;
+		prepare-delay-ms = <5>;
+        reset-delay-ms = <1>;
+        init-delay-ms = <80>;
+        disable-delay-ms = <10>;
+        unprepare-delay-ms = <5>;
+
+		width-mm = <20>;
+        height-mm = <51>;
+		//这里rv1126b修改了MIPI_DSI_MODE_NO_EOT_PACKET加了NO但是其实偏移一样
+		dsi,flags = <(MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET)>;
+        dsi,format = <MIPI_DSI_FMT_RGB888>;
+        dsi,lanes = <1>;
+
+		panel-init-sequence = [
+			39 00 04 FF 20 10 10
+            15 00 02 62 00
+            15 00 02 61 00
+            15 00 02 5C 00
+            15 00 02 58 00
+            15 00 02 55 55
+            15 00 02 54 44
+            15 00 02 51 11
+            15 00 02 4B 00
+            15 00 02 4A 00
+            15 00 02 49 00
+            15 00 02 47 77
+            15 00 02 46 66
+            15 00 02 45 55
+            15 00 02 44 44
+            15 00 02 43 33
+            15 00 02 42 22
+            15 00 02 41 11
+            15 00 02 37 12
+            15 00 02 36 12
+            15 00 02 35 11
+            15 00 02 34 11
+            15 00 02 33 20
+            15 00 02 32 00
+            15 00 02 31 00
+            15 00 02 30 00
+            15 00 02 27 12
+            15 00 02 26 12
+            15 00 02 25 11
+            15 00 02 24 11
+            15 00 02 23 20
+            15 00 02 22 72
+            15 00 02 21 82
+            15 00 02 20 81
+            15 00 02 1B 00
+            15 00 02 1A 00
+            15 00 02 16 00
+            15 00 02 15 00
+            15 00 02 11 12
+            15 00 02 10 01
+            15 00 02 0C 12
+            15 00 02 0B 43
+            39 00 04 FF 20 10 11
+            15 00 02 6A 00
+            15 00 02 69 03
+            15 00 02 68 34
+            15 00 02 67 04
+            15 00 02 66 38
+            15 00 02 65 03
+            15 00 02 64 34
+            15 00 02 63 04
+            15 00 02 62 38
+            15 00 02 61 03
+            15 00 02 60 01
+            15 00 02 55 06
+            15 00 02 50 01
+            15 00 02 30 11
+            15 00 02 1E 88
+            15 00 02 1D 88
+            15 00 02 1C 88
+            15 00 02 16 99
+            15 00 02 15 99
+            15 00 02 14 34
+            15 00 02 13 f0
+            15 00 02 0c de
+            15 00 02 0B de
+            15 00 02 0A 00
+            15 00 02 09 00
+            15 00 02 08 60
+            39 00 04 FF 20 10 12
+            15 00 02 2E 1e
+            15 00 02 2D 28
+            15 00 02 2C 26
+            15 00 02 2B 1e
+            15 00 02 2A 28
+            15 00 02 21 52
+            15 00 02 1F DC
+            15 00 02 15 0F
+            15 00 02 12 89
+            15 00 02 10 0F
+            15 00 02 0D 66
+            15 00 02 06 06
+            15 00 02 00 99
+            39 00 04 FF 20 10 15
+            15 00 02 2F 01
+            15 00 02 2E 01
+            15 00 02 2D 35
+            15 00 02 2C 34
+            15 00 02 2B 32
+            15 00 02 2A 33
+            15 00 02 29 19
+            15 00 02 28 17
+            15 00 02 27 1D
+            15 00 02 26 1B
+            15 00 02 25 09
+            15 00 02 24 05
+            15 00 02 23 00
+            15 00 02 22 00
+            15 00 02 21 00
+            15 00 02 20 00
+            15 00 02 0F 01
+            15 00 02 0E 01
+            15 00 02 0D 35
+            15 00 02 0C 34
+            15 00 02 0B 32
+            15 00 02 0A 33
+            15 00 02 09 16
+            15 00 02 08 18
+            15 00 02 07 1A
+            15 00 02 06 1C
+            15 00 02 05 04
+            15 00 02 04 08
+            15 00 02 03 00
+            15 00 02 02 00
+            15 00 02 01 00
+            15 00 02 00 00
+            39 00 04 FF 20 10 16
+            15 00 02 2F 01
+            15 00 02 2E 01
+            15 00 02 2D 35
+            15 00 02 2C 34
+            15 00 02 2B 32
+            15 00 02 2A 33
+            15 00 02 29 18
+            15 00 02 28 16
+            15 00 02 27 1C
+            15 00 02 26 1A
+            15 00 02 25 08
+            15 00 02 24 04
+            15 00 02 23 00
+            15 00 02 22 00
+            15 00 02 21 00
+            15 00 02 20 00
+            15 00 02 0F 01
+            15 00 02 0E 01
+            15 00 02 0D 35
+            15 00 02 0C 34
+            15 00 02 0B 32
+            15 00 02 0A 33
+            15 00 02 09 17
+            15 00 02 08 19
+            15 00 02 07 1B
+            15 00 02 06 1D
+            15 00 02 05 05
+            15 00 02 04 09
+            15 00 02 03 00
+            15 00 02 02 00
+            15 00 02 01 00
+            15 00 02 00 00
+            39 00 04 FF 20 10 17
+            15 00 02 39 3c
+            15 00 02 37 00
+            15 00 02 1F 80
+            15 00 02 1A 80
+            15 00 02 18 A0
+            15 00 02 16 12
+            15 00 02 14 AA
+            15 00 02 11 AA
+            15 00 02 10 0E
+            15 00 02 0B C3
+            39 00 04 FF 20 10 18
+            15 00 02 3A 01
+            15 00 02 1F 02
+            15 00 02 01 01
+            15 00 02 00 1E
+            39 00 04 ff 20 10 2D
+            15 00 02 01 3E
+            15 00 02 02 00
+            39 00 04 ff 20 10 31
+            15 00 02 39 f0
+            15 00 02 38 03
+            15 00 02 37 e8
+            15 00 02 36 03
+            15 00 02 35 CF
+            15 00 02 34 03
+            15 00 02 33 BA
+            15 00 02 32 03
+            15 00 02 31 A2
+            15 00 02 30 03
+            15 00 02 2f 8E
+            15 00 02 2e 03
+            15 00 02 2d 7e
+            15 00 02 2c 03
+            15 00 02 2b 62
+            15 00 02 2a 03
+            15 00 02 29 38
+            15 00 02 28 03
+            15 00 02 27 00
+            15 00 02 26 03
+            15 00 02 25 d8
+            15 00 02 24 02
+            15 00 02 23 a2
+            15 00 02 22 02
+            15 00 02 21 78
+            15 00 02 20 02
+            15 00 02 1f 34
+            15 00 02 1e 02
+            15 00 02 1d fa
+            15 00 02 1c 01
+            15 00 02 1b bb
+            15 00 02 1a 01
+            15 00 02 19 70
+            15 00 02 18 01
+            15 00 02 17 3e
+            15 00 02 16 01
+            15 00 02 15 f4
+            15 00 02 14 00
+            15 00 02 13 d0
+            15 00 02 12 00
+            15 00 02 11 a0
+            15 00 02 10 00
+            15 00 02 0f 90
+            15 00 02 0e 00
+            15 00 02 0d 7c
+            15 00 02 0c 00
+            15 00 02 0b 6a
+            15 00 02 0a 00
+            15 00 02 09 58
+            15 00 02 08 00
+            15 00 02 07 4c
+            15 00 02 06 00
+            15 00 02 05 2f
+            15 00 02 04 00
+            15 00 02 03 14
+            15 00 02 02 00
+            39 00 04 ff 20 10 32
+            15 00 02 39 f0
+            15 00 02 38 03
+            15 00 02 37 e8
+            15 00 02 36 03
+            15 00 02 35 CF
+            15 00 02 34 03
+            15 00 02 33 BA
+            15 00 02 32 03
+            15 00 02 31 A2
+            15 00 02 30 03
+            15 00 02 2f 8E
+            15 00 02 2e 03
+            15 00 02 2d 7E
+            15 00 02 2c 03
+            15 00 02 2b 62
+            15 00 02 2a 03
+            15 00 02 29 38
+            15 00 02 28 03
+            15 00 02 27 00
+            15 00 02 26 03
+            15 00 02 25 d8
+            15 00 02 24 02
+            15 00 02 23 a2
+            15 00 02 22 02
+            15 00 02 21 78
+            15 00 02 20 02
+            15 00 02 1f 34
+            15 00 02 1e 02
+            15 00 02 1d fa
+            15 00 02 1c 01
+            15 00 02 1b bb
+            15 00 02 1a 01
+            15 00 02 19 70
+            15 00 02 18 01
+            15 00 02 17 3e
+            15 00 02 16 01
+            15 00 02 15 f4
+            15 00 02 14 00
+            15 00 02 13 d0
+            15 00 02 12 00
+            15 00 02 11 a0
+            15 00 02 10 00
+            15 00 02 0f 90
+            15 00 02 0e 00
+            15 00 02 0d 7c
+            15 00 02 0c 00
+            15 00 02 0b 6a
+            15 00 02 0a 00
+            15 00 02 09 58
+            15 00 02 08 00
+            15 00 02 07 4c
+            15 00 02 06 00
+            15 00 02 05 2F
+            15 00 02 04 00
+            15 00 02 03 14
+            15 00 02 02 00
+            39 00 04 ff 20 10 40
+            15 00 02 86 00
+            15 00 02 83 C4
+            39 00 04 FF 20 10 42
+            15 00 02 06 03
+            15 00 02 05 3D
+            39 00 04 FF 20 10 43
+            15 00 02 03 04
+            39 00 04 FF 20 10 45
+            15 00 02 03 B4
+            15 00 02 02 00
+            15 00 02 01 C6
+            39 00 04 FF 20 10 50
+            15 00 02 08 55
+            15 00 02 05 08
+            15 00 02 01 A6
+            15 00 02 00 A6
+            39 00 04 FF 20 10 A0
+            15 00 02 08 dc
+            39 00 04 FF 20 10 00
+            39 00 05 2A 00 00 00 B3
+            39 00 05 2B 00 00 01 C7
+            15 00 02 3A 07
+            15 00 02 35 00
+            05 64 01 11
+            05 64 01 29
+		];
+
+		display-timings {
+			native-mode = <&timing0>;
+
+			timing0: timing0 {
+				clock-frequency = <6500000>;
+				hactive = <180>;
+                vactive = <456>;
+                hfront-porch = <24>;
+                hsync-len = <8>;
+                hback-porch = <24>;
+                vfront-porch = <8>;
+                vsync-len = <4>;
+                vback-porch = <8>;
+                hsync-active = <0>;
+                vsync-active = <0>;
+                de-active = <0>;
+                pixelclk-active = <0>;
+			};
+		};
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				panel_in_dsi: endpoint {
+					remote-endpoint = <&dsi_out_panel>;
+				};
+			};
+		};
+	};
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+			dsi_out_panel: endpoint {
+				remote-endpoint = <&panel_in_dsi>;
+			};
+		};
+	};
+};
+
+&fiq_debugger {
+	status = "okay";
+};
+
+&jpegd {
+	status = "okay";
+};
+
+&jpeg_mmu {
+	status = "okay";
+};
+
+&mpp_srv {
+	status = "okay";
+};
+
+&mpp_vcodec {
+	status = "okay";
+};
+
+&rga2_core0 {
+	status = "okay";
+};
+
+&rga2_core0_mmu {
+	status = "okay";
+};
+
+&rkdvbm {
+	status = "okay";
+};
+
+&rknpu {
+	status = "okay";
+};
+
+&rknpu_mmu {
+	status = "disabled";
+};
+
+&rkvdec {
+	status = "okay";
+};
+
+&rkvdec_mmu {
+	status = "okay";
+};
+
+
+&rkvenc {
+    venc-supply = <&vdd_logic_npu_vepu>;
+	status = "okay";
+};
+
+
+&rkvenc_mmu {
+	status = "okay";
+};
+
+&rkvpss {
+	status = "okay";
+	dvbm = <&rkdvbm>;
+};
+
+&rkvpss_mmu {
+	status = "okay";
+};
+
+&rng {
+	status = "okay";
+};
+
+&saradc0 {
+	status = "okay";
+};
+
+&tsadc {
+	status = "okay";
+};
+
+&usb2phy {
+	status = "okay";
+};
+
+&usb2phy_host {
+	status = "okay";
+};
+
+&usb2phy_otg {
+	status = "okay";
+};
+
+&usb3phy {
+	status = "okay";
+};
+
+&usb_drd_dwc3 {
+	status = "okay";
+};
+
+&usb_host_ehci {
+	status = "okay";
+};
+
+&usb_host_ohci {
+	status = "okay";
+};
+
+&vop {
+	status = "okay";
+};
+
+&vop_mmu {
+	status = "okay";
+};
+
+&dfi {
+    status = "okay";
+};
+
+&dmc {
+	center-supply = <&vdd_logic_npu_vepu>;
+	status = "okay";
+};
+

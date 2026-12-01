@@ -1,51 +1,38 @@
 #!/bin/sh
 # Prepare the RM1PE kernel tree in work/kernel:
-#   1. gl-inet/kernel-6.1 at the pinned commit (6.1.118 base)
-#   2. upstream stable incremental patches up to 6.1.141 (must match the vendor
-#      encoder modules' vermagic), applied with -F0
-#   3. macpit/glkvm-rm1pe-kernel patches 0001-0004 (reject resolution, build fix,
-#      missing defconfig options, LT6911C driver with the `version` attribute)
-#   4. securekvm patches from kernel/patches
-# Every download is checked against a recorded sha256.
+#   1. rockchip-linux/kernel develop-6.1 at the pinned commit (sources.lock)
+#   2. the RM1PE board device tree (kernel/dts) and defconfig
+#      (kernel/rm1pe_defconfig), from GL.iNet's published kernel-6.1
+#   3. securekvm patches from kernel/patches
+# The tree is rebuilt whenever any of these inputs change.
 set -eu
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
 
 K=work/kernel
-STABLE_FROM=118
-STABLE_TO=141
+DTS_DIR=arch/arm64/boot/dts/rockchip
+STAMP=$(cat sources.lock kernel/dts/* kernel/rm1pe_defconfig kernel/patches/*.patch | sha256sum | cut -d' ' -f1)
 
-if [ -e "$K/.securekvm-prepared" ]; then
-    echo "kernel tree already prepared in $K (rm -rf it to start over)"
+if [ "$(cat "$K/.securekvm-prepared" 2>/dev/null)" = "$STAMP" ]; then
+    echo "kernel tree already prepared in $K"
     exit 0
 fi
 
 rm -rf "$K"
-git_fetch_pinned gl_kernel "$K"
-git_fetch_pinned macpit_patches work/macpit
+git_fetch_pinned rockchip_kernel "$K"
 
-# Upstream stable incrementals, verified against kernel/stable-incr.sha256.
-mkdir -p dl/stable
-for v in $(seq $((STABLE_FROM + 1)) $STABLE_TO); do
-    f="patch-6.1.$((v - 1))-$v.xz"
-    [ -f "dl/stable/$f" ] || curl -fsSL -o "dl/stable/$f" "https://cdn.kernel.org/pub/linux/kernel/v6.x/incr/$f"
+cp kernel/dts/*.dts kernel/dts/*.dtsi "$K/$DTS_DIR/"
+for d in kernel/dts/*.dts; do
+    echo "dtb-\$(CONFIG_ARCH_ROCKCHIP) += $(basename "$d" .dts).dtb" >> "$K/$DTS_DIR/Makefile"
 done
-verify_or_record kernel/stable-incr.sha256 dl/stable
+cp kernel/rm1pe_defconfig "$K/arch/arm64/configs/securekvm_rm1pe_defconfig"
 
 cd "$K"
-for v in $(seq $((STABLE_FROM + 1)) $STABLE_TO); do
-    # Rejects here are expected; macpit 0001 resolves all of them.
-    xz -dc "../../dl/stable/patch-6.1.$((v - 1))-$v.xz" | patch -p1 -F0 -s --no-backup-if-mismatch -r - || true
-done
-for p in ../macpit/patches/000[1-4]-*.patch; do
-    echo "applying $(basename "$p")"
-    git apply --whitespace=nowarn "$p"
-done
 for p in ../../kernel/patches/*.patch; do
     [ -e "$p" ] || continue
     echo "applying $(basename "$p")"
     git apply "$p"
 done
-touch .scmversion          # keep the release string exactly 6.1.141 (no '+')
-touch .securekvm-prepared
+touch .scmversion          # no '+' in the release string
+echo "$STAMP" > .securekvm-prepared
 grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' Makefile

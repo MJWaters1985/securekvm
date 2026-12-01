@@ -511,7 +511,14 @@ async function loadAbout() {
     }
     const lic = document.createElement('td');
     lic.className = 'lic';
-    lic.textContent = c.license || '—';
+    // One span per word so identifiers like GCC-exception-3.1 wrap only at spaces
+    (c.license || '—').split(' ').forEach((w, i) => {
+      if (i) lic.append(' ');
+      const s = document.createElement('span');
+      s.className = 'nowrap';
+      s.textContent = w;
+      lic.append(s);
+    });
     const texts = document.createElement('td');
     texts.className = 'texts';
     for (const t of c.texts || []) {

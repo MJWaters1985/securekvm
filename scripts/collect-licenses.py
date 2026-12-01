@@ -65,7 +65,7 @@ ktexts = [add_text(os.path.join(KSRC, "COPYING"), "COPYING"),
           add_text(os.path.join(KSRC, "LICENSES/preferred/GPL-2.0"), "GPL-2.0"),
           add_text(os.path.join(KSRC, "LICENSES/exceptions/Linux-syscall-note"), "Linux-syscall-note")]
 add("linux", KREL, "GPL-2.0-only WITH Linux-syscall-note",
-    "gl-inet/kernel-6.1 with macpit/glkvm-rm1pe-kernel patches and 6.1 stable updates", ktexts)
+    "rockchip-linux/kernel develop-6.1 with the RM1PE board files from gl-inet/kernel-6.1 and securekvm patches", ktexts)
 
 # The external (Bootlin) toolchain puts glibc and the GCC runtime libraries
 # in the image, but Buildroot records no license files for it; the texts

@@ -23,7 +23,7 @@ pinned public source, and releases are signed.
 | `docs/ARCHITECTURE.md` | Design, licensing, security model, phases |
 | `sources.lock` | Every upstream source, pinned to a commit or tag |
 | `container/` | Build environment (podman or docker) |
-| `kernel/` | Kernel hardening config and patches |
+| `kernel/` | Kernel config, board device tree and patches |
 | `br2-external/` | Buildroot external tree: board layers, packages, rootfs overlay |
 | `scripts/` | Build, verification and device helper scripts |
 
@@ -32,15 +32,18 @@ pinned public source, and releases are signed.
 Needs Linux with podman or docker and about 30 GB free.
 
 ```sh
-scripts/backup-device.sh root@<your-kvm>         # stock boot partition (DTB + resource blob), kept in ./device
-scripts/in-container.sh scripts/kernel-prepare.sh
-scripts/in-container.sh scripts/kernel-build.sh
 scripts/in-container.sh scripts/build-image.sh rm1pe
-scripts/in-container.sh scripts/build-fit.sh rm1pe
+SLOT=a scripts/in-container.sh scripts/kernel-build.sh   # also SLOT=b
+SLOT=a scripts/in-container.sh scripts/build-fit.sh rm1pe
 ```
 
-Nothing from GL.iNet is redistributed. Files that can't be redistributed
-are read from your own device and stay in the git-ignored `device/` directory.
+`build-image.sh` builds a release image. Set `VARIANT=dev` for a
+development image with diagnostic tools (`v4l2-ctl`, MPP tests, i2c tools)
+and skvmd's development flags. Don't ship development images.
+
+The build needs nothing from your device. The only GL.iNet files in the
+repository are the RM1PE board device tree sources in `kernel/dts/`, which GL
+published under GPL-2.0+ OR MIT. No GL.iNet binaries are used.
 
 ## Before you flash anything
 
@@ -50,9 +53,11 @@ is how you recover.
 
 ## Credits
 
+Kernel source: [rockchip-linux/kernel](https://github.com/rockchip-linux/kernel)
+(GPL-2.0), with the RM1PE board files from
+[gl-inet/kernel-6.1](https://github.com/gl-inet/kernel-6.1) (GPL-2.0+ OR MIT).
 Kernel patches from [macpit/glkvm-rm1pe-kernel](https://github.com/macpit/glkvm-rm1pe-kernel)
-(GPL-2.0), which documented the gaps in the published vendor kernel. Kernel
-source: [gl-inet/kernel-6.1](https://github.com/gl-inet/kernel-6.1) (GPL-2.0).
+(GPL-2.0), which documented the gaps in the published vendor kernel.
 
 ## License
 

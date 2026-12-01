@@ -1,7 +1,8 @@
 #!/bin/sh
-# Pack our kernel into a FIT boot image, taking the device tree and the Rockchip
-# resource blob from the owner's own stock boot partition (device/boot-stock.img,
-# saved by scripts/backup-device.sh). Nothing proprietary is redistributed.
+# Pack our kernel and the board device tree we build (kernel/dts) into a FIT
+# boot image. U-Boot reads the device tree both from the FIT and from the
+# Rockchip resource image inside it (rk-kernel.dtb), so it goes in both; no
+# boot logos (the KVM has no display). Nothing comes from the stock firmware.
 # Layout and mkimage flags follow macpit/glkvm-rm1pe-kernel scripts/build-fit.sh
 # (GPL-2.0): external payloads at 0x800, header aligned to 0x200.
 #   SLOT=a|b scripts/in-container.sh scripts/build-fit.sh [board]
@@ -9,23 +10,19 @@
 set -eu
 cd "$(dirname "$0")/.."
 BOARD=${1:-rm1pe}
-STOCK=device/boot-stock.img
 SLOT=${SLOT:-b}
 KERNEL=out/kernel-$SLOT/Image
+DTB=out/kernel-$SLOT/board.dtb
 OUT=out/$BOARD/boot-$SLOT.img
 
-[ -f "$STOCK" ] || { echo "missing $STOCK (run scripts/backup-device.sh)" >&2; exit 1; }
-[ -f "$KERNEL" ] || { echo "missing $KERNEL (run scripts/kernel-build.sh)" >&2; exit 1; }
+for f in "$KERNEL" "$DTB"; do
+    [ -f "$f" ] || { echo "missing $f (run SLOT=$SLOT scripts/kernel-build.sh)" >&2; exit 1; }
+done
 
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-get() { fdtget -t x "$STOCK" "/images/$1" "$2" | tr -d ' \n'; }
-for part in fdt resource; do
-    pos=$((0x$(get "$part" data-position)))
-    len=$((0x$(get "$part" data-size)))
-    [ "$len" -gt 0 ] || { echo "$part: empty" >&2; exit 1; }
-    dd if="$STOCK" of="$W/$part" bs=1 skip="$pos" count="$len" status=none
-done
+cp "$DTB" "$W/fdt"
+python3 scripts/mkresource.py "$W/resource" rk-kernel.dtb="$DTB"
 cp "$KERNEL" "$W/kernel"
 
 cat > "$W/boot.its" <<'ITS'

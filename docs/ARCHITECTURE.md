@@ -64,16 +64,28 @@ The shared code talks to hardware only through standard Linux interfaces:
 | --- | --- | --- |
 | SoC | RV1126B-P | RV1126B-P |
 | HDMI front end | LT6911C → MIPI CSI-2 → rkcif | GSV2705 (4-port switch) + GSV1127x → rkcif |
-| Kernel source | `gl-inet/kernel-6.1` (incomplete; see below) | driver for GSV1127x present, board defconfig/DTS **not published** |
+| Kernel source | `rockchip-linux/kernel` develop-6.1 + GL's board DTS (see below) | driver for GSV1127x present, board defconfig/DTS **not published** |
 | Status | phase 1 | phase 2, blocked on source |
 
 ### Kernel
 
-- Base: `gl-inet/kernel-6.1` (GPL-2.0), forwarded to upstream 6.1 stable.
-- Known gaps in the published tree (gl-inet/glkvm#152): the shipped LT6911C
+- Base: Rockchip's `rockchip-linux/kernel` develop-6.1 (GPL-2.0), pinned in
+  `sources.lock` (6.1.172 at the time of writing). Rockchip's develop-6.12
+  has no RV1126B support yet; a mainline board layer is a later phase.
+- Board files from `gl-inet/kernel-6.1` (pinned commit in `sources.lock`):
+  the RM1PE device tree (`kernel/dts/`, GPL-2.0+ OR MIT) and its defconfig
+  (`kernel/rm1pe_defconfig`). `kernel-prepare.sh` adds them to the Rockchip
+  tree. Changes against GL's DTS, each needed on the newer kernel:
+  the LT6911C supplies are `regulator-fixed` (a `gpio-regulator` with no
+  switching GPIOs fails to probe), and the watchdog and the ramoops crash log
+  are enabled again (Rockchip's newer SoC file disables them, but U-Boot
+  starts the watchdog, so the board reset after its timeout).
+- Known gaps in GL's published tree (gl-inet/glkvm#152): the shipped LT6911C
   driver is newer than the published one, and the published defconfig is
   missing options. The community project `macpit/glkvm-rm1pe-kernel` (GPL-2.0)
-  documents and patches these gaps. We start from its patches, with credit.
+  documents and patches these gaps; its LT6911C and defconfig patches are
+  carried, rebased and with credit, in `kernel/patches/` and
+  `kernel/rm1pe_defconfig`.
 - **Hazard:** the stock init script `S23hdmi` reflashes the LT6911C's SPI
   firmware when the driver doesn't report a `version` attribute. We don't ship
   that script, and the installer must never run it.
@@ -92,8 +104,9 @@ The shared code talks to hardware only through standard Linux interfaces:
 - Kernel fixes we carry are in `kernel/patches/` (e.g. a NULL dereference in
   `rkcif` reachable with `VIDIOC_REQBUFS` before `S_FMT`, which panicked the
   board).
-- Device tree: phase 1 reads the DTB from the user's own device at install
-  time and doesn't redistribute it. Phase 2 writes our own DTS under GPL-2.0.
+- Device tree and boot image: the DTB is built from `kernel/dts/`, and
+  `mkresource.py` writes the Rockchip resource image U-Boot reads it from.
+  Nothing is taken from the owner's device.
 
 ### Hardware encoder
 
@@ -296,11 +309,10 @@ Implications:
 1. **RM1PE base** (in progress): kernel from public source, minimal Buildroot
    image, skvmd (video, HID, virtual media, auth, settings), test install
    over SSH with one-shot boot and revert.
-   - **1b, kernel hardening** (done, see Kernel above). Remaining: forward
-     to the latest 6.1 stable (rebasing the reject resolution in macpit
-     0001), GCC plugins (STACKLEAK, RANDSTRUCT) once the container has the
-     plugin headers, and sandboxing skvmd (unprivileged user, seccomp and
-     Landlock, now that the kernel supports them).
+   - **1b, kernel hardening** (done, see Kernel above). Moved to Rockchip's
+     latest develop-6.1 kernel, and skvmd is sandboxed (unprivileged user,
+     seccomp and Landlock, with a root helper). Remaining: GCC plugins
+     (STACKLEAK, RANDSTRUCT) once the container has the plugin headers.
 2. **Trustworthy installs and updates** (outline below).
 3. RMQ1: userland on the stock kernel with an Axera media backend; kernel
    rebuild once GL publishes the source.
@@ -336,16 +348,21 @@ SSH, and can never be bricked by an update.
    hashes, backs up every partition it changes (with checksums verified on
    the device), installs slot A, keeps stock bootable until the owner
    confirms. A matching uninstaller restores stock.
-5. **Own device tree.** A GPL DTS for the RM1PE in the board layer, so
-   release images no longer need the owner's stock boot partition and can be
-   published ready to install.
+5. **Own device tree.** Done: the RM1PE DTS is built from source (see
+   Kernel), so release images need nothing from the owner's device. Still
+   to do: remove nodes for hardware the RM1PE doesn't use (Wi-Fi, Bluetooth,
+   touch, NPU) and GL's factory-data node, and set our own model string.
 6. **Reproducible builds and CI.** Container-pinned toolchain,
    `SOURCE_DATE_EPOCH`, two independent builders producing identical images,
    published hashes and an SBOM per release. CI also runs the Go tests,
    `check-forbidden.sh` and a config check that every hardening option stuck.
-7. **Release images vs. development images.** Release images drop bring-up
-   tools (`v4l2-ctl`, MPP test programs); development images keep them and
-   say so in the System section.
+7. **Release images vs. development images.** Done: `build-image.sh`
+   builds the release variant by default. It leaves out v4l-utils, the MPP
+   test programs and busybox's hardware, module, swap, account and console
+   applets (`board/common/busybox-release.fragment`), and skvmd's
+   development flags such as `-no-sandbox`. `VARIANT=dev` adds them back
+   (`configs/dev.fragment`, Go build tag `dev`), and its version string
+   ends in `-dev`, shown on the About page.
 8. **Recovery.** A settings reset (from the UI, and by a held button at boot)
    and a documented serial-console recovery path. Optional, owner-only
    instructions for Rockchip secure boot (OTP fuses: irreversible, never done
