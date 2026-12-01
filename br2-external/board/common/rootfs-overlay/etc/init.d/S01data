@@ -23,12 +23,18 @@ start)
     mkdir -p /data/chrony/nts
     chown -R chrony:chrony /data/chrony
     chmod 700 /data/chrony /data/chrony/nts
+    # The web service runs as skvm (see skvmd privd for what stays root).
+    mkdir -p /data/skvmd
+    chown -R skvm:skvm /data/skvmd
+    chmod 700 /data/skvmd
     # Virtual-media images: the 'media' partition (exFAT on GL's layout,
-    # shared with the stock firmware's images). Root-only, nothing executable.
+    # shared with the stock firmware's images). Owned by the web service
+    # (uploads), nothing executable; privd presents them over USB.
     if mdev=$(part_by_name media); then
         mkdir -p /run/vmedia
-        mount -t exfat -o nosuid,nodev,noexec,noatime,uid=0,gid=0,fmask=0177,dmask=0077 "$mdev" /run/vmedia ||
-            mount -t vfat -o nosuid,nodev,noexec,noatime,uid=0,gid=0,fmask=0177,dmask=0077 "$mdev" /run/vmedia ||
+        o="nosuid,nodev,noexec,noatime,uid=$(id -u skvm),gid=$(id -g skvm),fmask=0177,dmask=0077"
+        mount -t exfat -o "$o" "$mdev" /run/vmedia ||
+            mount -t vfat -o "$o" "$mdev" /run/vmedia ||
             { echo "S01data: media partition not mountable; virtual media disabled"; rmdir /run/vmedia; }
     fi
     ;;

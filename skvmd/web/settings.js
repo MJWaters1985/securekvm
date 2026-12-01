@@ -3,7 +3,7 @@
 // pc, startViewer and stopViewer from app.js. All text from the device is
 // inserted with textContent, never as HTML.
 
-const SECTIONS = ['video', 'media', 'network', 'time', 'security', 'audit', 'system'];
+const SECTIONS = ['video', 'media', 'network', 'time', 'security', 'audit', 'system', 'about'];
 let current = null; // last GET /api/settings
 let netTimer = null;
 
@@ -53,6 +53,7 @@ async function openSettings() {
   await loadSettings();
   if (sec === 'audit') await loadAudit();
   if (sec === 'media') await loadMedia();
+  if (sec === 'about') await loadAbout();
 }
 
 async function loadSettings() {
@@ -468,7 +469,6 @@ $('audit-refresh').addEventListener('click', loadAudit);
 function renderSystem(s) {
   kv($('sys-info'), [
     ['Board', s.board],
-    ['Firmware', s.version],
     ['Kernel', s.kernel],
     ['Uptime', fmtDuration(s.uptime)],
   ]);
@@ -481,4 +481,67 @@ window.addEventListener('hashchange', () => {
   if ($('login').hidden === false || $('setup').hidden === false) return;
   if (location.hash.startsWith('#settings')) { openSettings(); return; }
   if (pc) show('viewer'); else startViewer();
+});
+
+// ---- about ----
+
+let aboutData = null;
+
+async function loadAbout() {
+  const r = await api('/api/about');
+  if (!r.ok) return;
+  aboutData = await r.json();
+  const a = aboutData;
+  kv($('about-info'), [['Version', a.version], ['License', a.license]]);
+  $('about-copyright').textContent = a.copyright + '.';
+  $('about-source').href = a.sourceURL;
+  $('about-support').href = a.supportURL;
+  const tb = $('about-table').tBodies[0];
+  tb.replaceChildren();
+  for (const c of a.components || []) {
+    const tr = document.createElement('tr');
+    const name = document.createElement('td');
+    name.className = 'comp';
+    name.textContent = c.name;
+    if (c.version) {
+      const v = document.createElement('div');
+      v.className = 'muted small';
+      v.textContent = c.version;
+      name.append(v);
+    }
+    const lic = document.createElement('td');
+    lic.className = 'lic';
+    lic.textContent = c.license || '—';
+    const texts = document.createElement('td');
+    texts.className = 'texts';
+    for (const t of c.texts || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'linklike';
+      // Paths wrap after each "/" rather than mid-name.
+      t.name.split('/').forEach((part, i, all) => {
+        b.append(part + (i < all.length - 1 ? '/' : ''));
+        if (i < all.length - 1) b.append(document.createElement('wbr'));
+      });
+      b.addEventListener('click', () => showLicense(c.name + ': ' + t.name, t.id));
+      texts.append(b);
+    }
+    if (!texts.childElementCount) texts.textContent = '—';
+    tr.append(name, lic, texts);
+    tb.append(tr);
+  }
+}
+
+async function showLicense(title, id) {
+  const r = await api('/api/about/text/' + encodeURIComponent(id));
+  $('about-text-title').textContent = title;
+  $('about-text').textContent = r.ok ? await r.text() : 'Could not load this license text.';
+  $('about-text-box').hidden = false;
+  $('about-text-box').scrollIntoView({ block: 'start' });
+}
+
+$('about-text-close').addEventListener('click', () => { $('about-text-box').hidden = true; });
+$('about-own-license').addEventListener('click', () => {
+  const own = aboutData && (aboutData.components || []).find((c) => c.name === 'securekvm');
+  if (own && own.texts.length) showLicense('securekvm: ' + own.texts[0].name, own.texts[0].id);
 });

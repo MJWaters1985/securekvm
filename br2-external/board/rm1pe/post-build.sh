@@ -58,5 +58,14 @@ grep -q '^root::' "$TARGET/etc/shadow" && { echo "post-build: empty root passwor
     echo "SECUREKVM_VERSION=$v"
 } > "$TARGET/etc/securekvm-release"
 
+# Component licenses for the About page (scripts/collect-licenses.py; the
+# first pass of build-image.sh runs before they are collected)
+rm -rf "$TARGET/usr/share/securekvm/legal"
+if [ -s "$SRC/out/rm1pe/legal/index.json" ]; then
+    install -d -m 0755 "$TARGET/usr/share/securekvm"
+    cp -r "$SRC/out/rm1pe/legal" "$TARGET/usr/share/securekvm/legal"
+    chmod -R u=rwX,go=rX "$TARGET/usr/share/securekvm/legal"
+fi
+
 # Policy: no cloud, relay or tunnel components
 "$SRC/scripts/check-forbidden.sh" "$TARGET"

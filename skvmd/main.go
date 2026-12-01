@@ -5,7 +5,8 @@
 // no outside services. Everything is configured from the web settings page;
 // the subcommands below are recovery paths over SSH.
 //
-//	skvmd serve [flags]   run the service
+//	skvmd serve [flags]   run the service (as the unprivileged skvm user)
+//	skvmd privd [flags]   run the root helper the service relies on
 //	skvmd passwd          set the web password (reads it from stdin)
 //	skvmd totp enable     require an authenticator code at login
 //	skvmd totp disable    stop requiring it
@@ -26,19 +27,21 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/term"
 
+	"skvmd/about"
 	"skvmd/audit"
 	"skvmd/auth"
 	"skvmd/certs"
 	"skvmd/enroll"
 	"skvmd/hid"
-	"skvmd/led"
 	"skvmd/media"
+	"skvmd/priv"
 	"skvmd/redirect"
-	"skvmd/settings"
+	"skvmd/sandbox"
 	"skvmd/stream"
 	"skvmd/vmedia"
 )
@@ -50,6 +53,8 @@ func main() {
 	switch os.Args[1] {
 	case "serve":
 		serve(os.Args[2:])
+	case "privd":
+		privd(os.Args[2:])
 	case "passwd":
 		passwd(os.Args[2:])
 	case "totp":
@@ -62,7 +67,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir] | skvmd boot-test-slot")
+	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd privd [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir] | skvmd boot-test-slot")
 	os.Exit(2)
 }
 
@@ -77,13 +82,14 @@ func serve(args []string) {
 	width := fs.Int("width", 1920, "capture width (fixed mode, or before a signal is detected)")
 	height := fs.Int("height", 1080, "capture height (fixed mode, or before a signal is detected)")
 	fps := fs.Int("fps", 60, "frame rate (fixed mode, or before a signal is detected)")
-	ledSpec := fs.String("led", "gpio5:26,27", "status LED GPIO lines chip:blue,white, each lit when low (\"\" for none)")
+	legalDir := fs.String("legal", "/usr/share/securekvm/legal", "component license index (About page)")
 	audioCard := fs.Int("audio-card", 0, "ALSA card of the HDMI audio input (-1: no audio)")
 	audioBitrate := fs.Int("audio-bitrate", 128_000, "Opus bitrate (bits/s)")
 	bitrate := fs.Int("bitrate", 6_000_000, "H.264 bitrate (bits/s) at 1080p60; scaled to the input's pixel rate")
 	useSyslog := fs.Bool("syslog", false, "log to syslog instead of stderr")
 	enableHID := fs.Bool("hid", true, "present a USB keyboard and mouse to the managed computer")
 	mediaDir := fs.String("media", "/run/vmedia", "mounted storage for virtual-media images")
+	noSandbox := fs.Bool("no-sandbox", false, "development only: skip Landlock and seccomp")
 	_ = fs.Parse(args)
 
 	logger := log.New(os.Stderr, "skvmd: ", log.LstdFlags)
@@ -94,6 +100,41 @@ func serve(args []string) {
 		}
 		logger = log.New(w, "", 0)
 	}
+
+	// The web service never runs as root: privileged work goes to privd.
+	if os.Geteuid() == 0 {
+		if err := sandbox.DropTo(priv.User); err != nil {
+			logger.Fatalf("dropping privileges: %v", err)
+		}
+	}
+	if err := sandbox.NoNewPrivs(); err != nil {
+		logger.Fatalf("no_new_privs: %v", err)
+	}
+	if !*noSandbox {
+		rules := []sandbox.Rule{
+			{Path: *data, Write: true},
+			{Path: *mediaDir, Write: true},
+			{Path: "/dev", Write: true}, // device nodes; access is limited by their owner and mode
+			{Path: *legalDir},
+			{Path: "/etc"},
+			{Path: "/proc"},
+			{Path: "/sys"},
+			{Path: "/usr/lib"},
+			{Path: "/lib"},
+		}
+		if err := sandbox.Landlock(rules); err != nil {
+			logger.Fatalf("landlock: %v", err)
+		}
+		if err := sandbox.Seccomp(sandbox.Denied); err != nil {
+			logger.Fatalf("seccomp: %v", err)
+		}
+		logger.Print("sandbox: running as " + priv.User + " with no-new-privs, Landlock and seccomp")
+	}
+	pc := &priv.Client{Path: priv.Socket}
+	if err := pc.Wait(20 * time.Second); err != nil {
+		logger.Fatalf("privileged helper: %v", err)
+	}
+	p := &privAPI{c: pc, log: logger}
 
 	if err := os.MkdirAll(*data, 0o700); err != nil {
 		logger.Fatal(err)
@@ -127,17 +168,21 @@ func serve(args []string) {
 	if err == nil && *audioCard >= 0 {
 		hub.SetAudio(func() (stream.AudioSource, error) {
 			return media.OpenAudio(*audioCard, 0, *audioBitrate)
-		}, settings.AudioEnabled)
+		}, p.AudioEnabled)
 	}
 	if err != nil {
 		logger.Fatal(err)
 	}
 	var hidDev *hid.Device
 	if *enableHID {
-		// Video keeps working if the USB side cannot be set up.
-		if err := hid.Setup(); err != nil {
-			logger.Printf("usb hid: %v (keyboard/mouse disabled)", err)
-		} else if dev, err := hid.Open(); err != nil {
+		// privd sets up the gadget and mdev then gives the nodes to group
+		// skvm, so allow a moment; video keeps working without them.
+		dev, err := hid.Open()
+		for i := 0; err != nil && i < 25; i++ {
+			time.Sleep(200 * time.Millisecond)
+			dev, err = hid.Open()
+		}
+		if err != nil {
 			logger.Printf("usb hid: %v (keyboard/mouse disabled)", err)
 		} else {
 			defer dev.Close()
@@ -148,7 +193,7 @@ func serve(args []string) {
 	}
 	var gadget vmedia.Gadget = noGadget{}
 	if hidDev != nil {
-		gadget = usbStorage{hidDev}
+		gadget = privGadget{p: p, dev: hidDev}
 	}
 	vmStore := vmedia.Open(*mediaDir, gadget)
 	if !vmStore.Available() {
@@ -159,27 +204,23 @@ func serve(args []string) {
 	hub.SetEvents(al.Record)
 	al.Record("service_start", "", "")
 
-	netMgr := settings.NewNetworkManager(func(reason string) {
-		al.Record("network_reverted", "", reason)
-	})
-	if netMgr.RecoverStaleTrial() {
-		al.Record("network_reverted", "", "unconfirmed change found at start")
-	}
+	// Things privd did on its own (a network change that timed out) go to
+	// the audit log.
+	go func() {
+		for {
+			for _, e := range p.Events() {
+				al.Record(e.Event, "", e.Detail)
+			}
+			time.Sleep(2 * time.Second)
+		}
+	}()
 	redir := redirect.New(*data, *httpListen, logger)
 	redir.Start()
 
-	// Status LED: blue while starting (as the boot loader left it), white
-	// once serving, or off if turned off in the settings.
-	var statusLED *led.LED
-	if *ledSpec != "" {
-		if sp, err := led.ParseSpec(*ledSpec); err != nil {
-			logger.Print(err)
-		} else if l, err := led.Open(sp, led.Blue); err != nil {
-			logger.Printf("status led: %v", err)
-		} else {
-			statusLED = l
-			defer l.Close()
-		}
+	legal, err := about.Load(*legalDir)
+	if err != nil {
+		logger.Printf("about: %v", err)
+		legal, _ = about.Load("/nonexistent")
 	}
 
 	inputMode := func() string {
@@ -194,8 +235,8 @@ func serve(args []string) {
 	}
 	srv := newServer(*listen, &server{
 		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
-		net: netMgr, redirect: redir, enroll: enroll.New(), media: vmStore,
-		inputMode: inputMode, led: statusLED,
+		priv: p, redirect: redir, enroll: enroll.New(), media: vmStore,
+		inputMode: inputMode, legal: legal,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -205,14 +246,8 @@ func serve(args []string) {
 		_ = srv.Shutdown(context.Background())
 	}()
 	logger.Printf("listening on %s (https), webrtc udp %d", *listen, *udpPort)
-	if statusLED != nil {
-		c := led.Off
-		if settings.LEDEnabled() {
-			c = led.White
-		}
-		if err := statusLED.Set(c); err != nil {
-			logger.Printf("status led: %v", err)
-		}
+	if err := p.LEDReady(); err != nil {
+		logger.Printf("status led: %v", err)
 	}
 	if err := srv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, errServerClosed) {
 		logger.Fatal(err)
@@ -223,6 +258,7 @@ func passwd(args []string) {
 	fs := flag.NewFlagSet("passwd", flag.ExitOnError)
 	data := fs.String("data", "/data/skvmd", "state directory")
 	_ = fs.Parse(args)
+	asServiceUser()
 
 	read := func(prompt string) string {
 		if term.IsTerminal(int(os.Stdin.Fd())) {
@@ -261,6 +297,7 @@ func totp(args []string) {
 	fs := flag.NewFlagSet("totp", flag.ExitOnError)
 	data := fs.String("data", "/data/skvmd", "state directory")
 	_ = fs.Parse(args[1:])
+	asServiceUser()
 	a, err := auth.Load(filepath.Join(*data, "password"))
 	if err != nil {
 		fatal(err)
@@ -317,28 +354,6 @@ func fatal(err error) {
 	os.Exit(1)
 }
 
-// usbStorage attaches virtual media through the USB gadget. Each change
-// re-binds the gadget, which deletes and recreates the keyboard and mouse
-// nodes: they are closed first and reopened after (also when the change
-// failed, since the gadget is bound again either way).
-type usbStorage struct{ dev *hid.Device }
-
-func (u usbStorage) rebind(change func() error) error {
-	u.dev.Suspend()
-	return errors.Join(change(), u.dev.Resume())
-}
-
-func (u usbStorage) Attach(path string, cdrom bool) error {
-	return u.rebind(func() error { return hid.AttachStorage(path, cdrom) })
-}
-
-func (u usbStorage) Detach() error {
-	if !hid.StoragePresent() {
-		return nil // nothing to remove: no re-bind needed
-	}
-	return u.rebind(hid.DetachStorage)
-}
-
 // noGadget is used when the USB gadget could not be set up.
 type noGadget struct{}
 
@@ -354,6 +369,11 @@ func bootTestSlot(args []string) {
 	data := fs.String("data", "/data/skvmd", "state directory (audit log)")
 	_ = fs.Parse(args)
 	audit.Open(*data, nil).Record("boot_test_slot", "", "via ssh")
+	if uid, gid, err := sandbox.Lookup(priv.User); err == nil { // keep the log the service's
+		for _, f := range []string{"audit.log", "audit.log.1"} {
+			_ = os.Chown(filepath.Join(*data, f), uid, gid)
+		}
+	}
 	fmt.Println("restarting into the test slot once; a reboot or power cycle returns to the installed slot")
 	syscall.Sync()
 	// Best effort: leave the writable filesystems clean.
@@ -367,4 +387,15 @@ func bootTestSlot(args []string) {
 		syscall.LINUX_REBOOT_CMD_RESTART2, uintptr(unsafe.Pointer(&arg[0])), 0, 0)
 	fmt.Fprintf(os.Stderr, "reboot: %v\n", errno)
 	os.Exit(1)
+}
+
+// asServiceUser makes the SSH recovery commands write /data/skvmd as the
+// service's own user, so the files stay readable by skvmd.
+func asServiceUser() {
+	if os.Geteuid() != 0 {
+		return
+	}
+	if err := sandbox.DropTo(priv.User); err != nil {
+		fatal(fmt.Errorf("switching to user %s: %w", priv.User, err))
+	}
 }

@@ -17,11 +17,11 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"skvmd/about"
 	"skvmd/audit"
 	"skvmd/auth"
 	"skvmd/certs"
 	"skvmd/enroll"
-	"skvmd/led"
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
@@ -41,13 +41,13 @@ type server struct {
 	audit    *audit.Log
 	log      *log.Logger
 	certs    *certs.Store
-	net      *settings.NetworkManager
+	priv     *privAPI // root helper: device settings, USB gadget, LED
 	redirect *redirect.Redirector
 	enroll   *enroll.Store
 	media    *vmedia.Store
 	// inputMode describes the HDMI input ("1920×1080 at 60 Hz"), "" if unknown.
 	inputMode func() string
-	led       *led.LED // nil when the board has none
+	legal     *about.Legal
 }
 
 func newServer(addr string, s *server) *http.Server {
@@ -86,6 +86,8 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/http-redirect", s.requireAuth(s.handleHTTPRedirect))
 	mux.HandleFunc("POST /api/settings/audio", s.requireAuth(s.handleSetAudio))
 	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
+	mux.HandleFunc("GET /api/about", s.requireAuth(s.handleAbout))
+	mux.HandleFunc("GET /api/about/text/{id}", s.requireAuth(s.handleAboutText))
 	mux.HandleFunc("POST /api/settings/ssh/auth", s.requireAuth(s.handleSSHAuth))
 	mux.HandleFunc("POST /api/settings/ssh/keys", s.requireAuth(s.handleSSHKeys))
 	mux.HandleFunc("POST /api/settings/ssh/root-password", s.requireAuth(s.handleRootPassword))
@@ -221,7 +223,7 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 	// A pending network change must be visible right after logging in at
 	// the new address, so it can be confirmed there.
 	if resp["authenticated"] == true {
-		if p, dl := s.net.Pending(); p != nil {
+		if p, dl := s.priv.NetPending(); p != nil {
 			resp["networkPending"] = map[string]any{"deadline": dl}
 		}
 	}
@@ -307,9 +309,9 @@ func (s *server) handleAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	custom, servers, defaults := settings.NTP()
-	netw := map[string]any{"saved": s.net.Saved(), "status": settings.CurrentStatus()}
-	if p, dl := s.net.Pending(); p != nil {
+	custom, servers, defaults := s.priv.NTP()
+	netw := map[string]any{"saved": s.priv.NetSaved(), "status": s.priv.CurrentStatus()}
+	if p, dl := s.priv.NetPending(); p != nil {
 		netw["pending"] = p
 		netw["deadline"] = dl
 	}
@@ -318,7 +320,7 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"network": netw,
 		"time": map[string]any{
 			"ntp":  map[string]any{"custom": custom, "servers": servers, "defaults": defaults},
-			"sync": settings.TimeSync(),
+			"sync": s.priv.TimeSync(),
 			"now":  time.Now().UTC(),
 		},
 		"security": map[string]any{
@@ -326,17 +328,17 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"certificate":  ci,
 			"uncovered":    s.certs.Missing(certs.DefaultNames()),
 			"httpRedirect": s.redirect.Enabled(),
-			"ssh":          settings.SSH(),
+			"ssh":          s.priv.SSH(),
 		},
 		"video": map[string]any{
 			"input":       s.inputMode(),
 			"stream":      s.hub.Status(),
-			"audio":       settings.AudioEnabled(),
+			"audio":       s.priv.AudioEnabled(),
 			"audioStatus": s.hub.AudioStatus(),
 			"viewers":     s.hub.Viewers(),
 		},
-		"system": settings.System(),
-		"led":    map[string]any{"present": s.led != nil, "enabled": settings.LEDEnabled()},
+		"system": s.priv.System(),
+		"led":    s.priv.LED(),
 	})
 }
 
@@ -347,7 +349,7 @@ func (s *server) handleSetNetwork(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 4<<10, &n) {
 		return
 	}
-	trial, err := s.net.Apply(n)
+	trial, err := s.priv.NetApply(n)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -365,7 +367,7 @@ func (s *server) handleSetNetwork(w http.ResponseWriter, r *http.Request) {
 	s.audit.Record("settings_network", clientAddr(r), detail)
 	resp := map[string]any{"trial": trial}
 	if trial {
-		_, dl := s.net.Pending()
+		_, dl := s.priv.NetPending()
 		resp["deadline"] = dl
 		resp["timeout"] = int(settings.TrialTimeout.Seconds())
 	}
@@ -373,7 +375,7 @@ func (s *server) handleSetNetwork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleNetworkConfirm(w http.ResponseWriter, r *http.Request) {
-	if err := s.net.Confirm(); err != nil {
+	if err := s.priv.NetConfirm(); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -382,7 +384,7 @@ func (s *server) handleNetworkConfirm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleNetworkRevert(w http.ResponseWriter, r *http.Request) {
-	if err := s.net.Revert(); err != nil {
+	if err := s.priv.NetRevert(); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -398,7 +400,7 @@ func (s *server) handleSetNTP(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 4<<10, &req) {
 		return
 	}
-	if err := settings.SetNTP(req.Servers); err != nil {
+	if err := s.priv.SetNTP(req.Servers); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -458,7 +460,7 @@ func (s *server) handleTOTPBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.enroll.Put(s.token(r), secret)
-	host := settings.CurrentStatus().Hostname
+	host := s.priv.CurrentStatus().Hostname
 	writeJSON(w, http.StatusOK, map[string]string{"secret": secret, "uri": auth.TOTPURI(secret, "admin@"+host)})
 }
 
@@ -468,7 +470,7 @@ func (s *server) handleTOTPQR(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	png, err := enroll.QRPNG(auth.TOTPURI(secret, "admin@"+settings.CurrentStatus().Hostname))
+	png, err := enroll.QRPNG(auth.TOTPURI(secret, "admin@"+s.priv.CurrentStatus().Hostname))
 	if err != nil {
 		http.Error(w, "qr", http.StatusInternalServerError)
 		return
@@ -613,7 +615,7 @@ func (s *server) handleSetAudio(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<10, &req) {
 		return
 	}
-	if err := settings.SetAudio(req.Enabled); err != nil {
+	if err := s.priv.SetAudio(req.Enabled); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -632,24 +634,41 @@ func (s *server) handleSetLED(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<10, &req) {
 		return
 	}
-	if s.led == nil {
-		writeErr(w, http.StatusNotFound, "this device has no status LED")
-		return
-	}
-	if err := settings.SetLED(req.Enabled); err != nil {
+	if err := s.priv.SetLED(req.Enabled); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c, state := led.Off, "off"
+	state := "off"
 	if req.Enabled {
-		c, state = led.White, "on"
-	}
-	if err := s.led.Set(c); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+		state = "on"
 	}
 	s.audit.Record("settings_led", clientAddr(r), state)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- about ----
+
+func (s *server) handleAbout(w http.ResponseWriter, r *http.Request) {
+	sys := s.priv.System()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":    sys.Version,
+		"copyright":  about.Copyright,
+		"license":    about.License,
+		"sourceURL":  about.SourceURL,
+		"supportURL": about.SupportURL,
+		"components": s.legal.Items,
+	})
+}
+
+func (s *server) handleAboutText(w http.ResponseWriter, r *http.Request) {
+	b, err := s.legal.Text(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no such license text")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	_, _ = w.Write(b)
 }
 
 // ---- security: SSH ----
@@ -668,7 +687,7 @@ func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 		s.credentialError(w, r, err, "ssh_auth")
 		return
 	}
-	if err := settings.SetSSHAuth(req.PasswordLogin, req.KeyLogin); err != nil {
+	if err := s.priv.SetSSHAuth(req.PasswordLogin, req.KeyLogin); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -702,7 +721,7 @@ func (s *server) handleSSHKeys(w http.ResponseWriter, r *http.Request) {
 		s.credentialError(w, r, err, "ssh_keys")
 		return
 	}
-	keys, err := settings.SetSSHKeys(req.Keys, req.Reset)
+	keys, err := s.priv.SetSSHKeys(req.Keys, req.Reset)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -736,7 +755,7 @@ func (s *server) handleRootPassword(w http.ResponseWriter, r *http.Request) {
 		s.credentialError(w, r, err, "root_password_change")
 		return
 	}
-	if err := settings.SetRootPassword(req.New); err != nil {
+	if err := s.priv.SetRootPassword(req.New); err != nil {
 		s.log.Printf("root password: %v", err)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

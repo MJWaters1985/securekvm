@@ -7,6 +7,9 @@
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/rcS
 # KVM service, restarted by init if it exits
+# Root helper first (device settings, USB gadget, LED), then the web service,
+# which drops to user skvm and sandboxes itself at once.
+::respawn:/usr/bin/skvmd privd -syslog
 ::respawn:/usr/bin/skvmd serve -syslog
 # Serial console: login required (no unauthenticated shell)
 ttyFIQ0::respawn:/sbin/getty -L ttyFIQ0 0 vt100

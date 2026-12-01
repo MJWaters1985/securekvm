@@ -53,6 +53,7 @@
         <a href="#settings/security" data-sec="security">Security</a>
         <a href="#settings/audit" data-sec="audit">Audit log</a>
         <a href="#settings/system" data-sec="system">System</a>
+        <a href="#settings/about" data-sec="about">About</a>
       </nav>
 
       <div class="settings-body">
@@ -302,6 +303,37 @@
             <label class="check"><input type="checkbox" id="led-enabled"> Light the LED (white) once securekvm is running</label>
             <span id="led-msg" class="muted small" role="status"></span>
             <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
+          </div>
+        </div>
+
+        <!-- About -->
+        <div class="panel" data-panel="about" hidden>
+          <h1>About securekvm</h1>
+          <dl id="about-info" class="kv"></dl>
+          <p id="about-copyright"></p>
+          <p>securekvm is free software: you can redistribute it and/or modify it under the terms of the
+            GNU General Public License, version 2 only. It comes with <strong>no warranty</strong>.
+            <button type="button" id="about-own-license" class="linklike">Read the license</button></p>
+          <p><a id="about-source" target="_blank" rel="noopener noreferrer">Source code</a>
+            for securekvm and the build of every component below.</p>
+
+          <h2>Support securekvm</h2>
+          <p>If securekvm is useful to you, you can support its development.</p>
+          <p><a id="about-support" class="button-link" target="_blank" rel="noopener noreferrer">Buy me a coffee</a></p>
+
+          <h2>Credits</h2>
+          <p class="small">Kernel from <a href="https://github.com/gl-inet/kernel-6.1" target="_blank" rel="noopener noreferrer">gl-inet/kernel-6.1</a> (GPL-2.0),
+            with patches from <a href="https://github.com/macpit/glkvm-rm1pe-kernel" target="_blank" rel="noopener noreferrer">macpit/glkvm-rm1pe-kernel</a> (GPL-2.0),
+            which documented the gaps in the published vendor kernel. Built with <a href="https://buildroot.org" target="_blank" rel="noopener noreferrer">Buildroot</a>.
+            securekvm is not affiliated with GL.iNet.</p>
+
+          <h2>Open-source components</h2>
+          <p class="small muted">Everything in this firmware image, with its license. Select a license file to read it.</p>
+          <div class="audit-wrap"><table id="about-table"><thead><tr><th>Component</th><th>License</th><th>License texts</th></tr></thead><tbody></tbody></table></div>
+          <div id="about-text-box" hidden>
+            <div class="row"><strong id="about-text-title"></strong>
+              <button type="button" id="about-text-close" class="secondary">Close</button></div>
+            <pre id="about-text"></pre>
           </div>
         </div>
       </div>

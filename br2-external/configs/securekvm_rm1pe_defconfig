@@ -49,3 +49,5 @@ BR2_PACKAGE_ROCKCHIP_MPP_TESTS=y
 # HDMI audio: PCM capture (tinyalsa) and Opus encoding for WebRTC
 BR2_PACKAGE_TINYALSA=y
 BR2_PACKAGE_OPUS=y
+# Unprivileged user for the web service (privilege split, see skvmd/priv)
+BR2_ROOTFS_USERS_TABLES="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/users.table"

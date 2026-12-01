@@ -16,6 +16,15 @@ make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}" toolchain rockchip-mpp tinyalsa opus
 scripts/build-skvmd.sh "$BOARD"
 make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
 
+# Licenses of everything in the image (shown on the About page): collect
+# them from Buildroot's legal-info, the kernel and the Go modules, then let
+# the post-build hook install them and rebuild the root filesystem.
+make -C "$BR" O="$O" legal-info >/dev/null
+KREL=$(cat out/kernel-a/kernelrelease 2>/dev/null || cat out/kernel-b/kernelrelease)
+python3 scripts/collect-licenses.py "$O/legal-info" work/kernel "$KREL" "$(go env GOROOT)" "$O/host/opt/ext-toolchain" "out/$BOARD/legal"
+make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
+[ -s "$O/target/usr/share/securekvm/legal/index.json" ] || { echo "license index missing from the image" >&2; exit 1; }
+
 mkdir -p out/$BOARD
 cp "$O/images/rootfs.squashfs" out/$BOARD/
 size=$(stat -c%s out/$BOARD/rootfs.squashfs)

@@ -56,5 +56,13 @@ source: [gl-inet/kernel-6.1](https://github.com/gl-inet/kernel-6.1) (GPL-2.0).
 
 ## License
 
-Build scripts and configuration: GPL-2.0-only. Each component keeps its own
-license; see `docs/ARCHITECTURE.md`.
+Copyright © 2026 Mike Waters. securekvm (build scripts, configuration and
+skvmd) is licensed under the GNU General Public License, version 2 only; see
+[LICENSE](LICENSE). Each bundled component keeps its own license: the
+firmware's **Settings → About** page lists every component with its license
+text, collected at build time by `scripts/collect-licenses.py`.
+
+## Support
+
+If securekvm is useful to you, you can
+[buy me a coffee](https://buymeacoffee.com/mjwaters1985).
