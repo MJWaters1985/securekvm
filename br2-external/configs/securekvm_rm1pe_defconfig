@@ -6,6 +6,7 @@ BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
 BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_STABLE=y
 BR2_REPRODUCIBLE=y
 BR2_DL_DIR="/src/dl/buildroot"
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_SECUREKVM_PATH)/patches"
 
 # Hostname comes from the network settings at run time (S40network);
 # /etc/hostname in the overlay is only the early-boot default.
@@ -45,3 +46,6 @@ BR2_PACKAGE_CA_CERTIFICATES=y
 BR2_INSTALL_LIBSTDCPP=y
 BR2_PACKAGE_ROCKCHIP_MPP=y
 BR2_PACKAGE_ROCKCHIP_MPP_TESTS=y
+# HDMI audio: PCM capture (tinyalsa) and Opus encoding for WebRTC
+BR2_PACKAGE_TINYALSA=y
+BR2_PACKAGE_OPUS=y

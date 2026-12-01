@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-// Package stream fans one H.264 source out to WebRTC viewers.
+// Package stream fans one H.264 source (and optionally one Opus audio
+// source) out to WebRTC viewers.
 //
 // The server is ICE-lite on a single fixed UDP port, offers only host
 // candidates, and never contacts STUN/TURN or any other outside service.
@@ -33,8 +34,29 @@ type Source interface {
 	Close()
 }
 
+// A source error with Restart() true (e.g. the input resolution changed)
+// makes the hub reopen the source at once instead of reporting an error.
+type restarter interface{ Restart() bool }
+
+// A source with Describe (e.g. "1920×1080 at 60 Hz") adds it to the status.
+type describer interface{ Describe() string }
+
 // Opener opens the source; called when the first viewer connects.
 type Opener func() (Source, error)
+
+// AudioSource produces Opus packets of AudioFrame each.
+type AudioSource interface {
+	Next(timeout time.Duration) (pkt []byte, ok bool, err error)
+	Close()
+}
+
+// AudioOpener opens the audio source.
+type AudioOpener func() (AudioSource, error)
+
+// AudioFrame is the duration of one Opus packet.
+const AudioFrame = 20 * time.Millisecond
+
+const opusFmtp = "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1"
 
 // H.264 Constrained Baseline, level 4.2, as produced by the encoder.
 const h264Fmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e02a"
@@ -49,7 +71,14 @@ type Hub struct {
 	media   *webrtc.MediaEngine
 	ir      *interceptor.Registry
 	track   *webrtc.TrackLocalStaticSample
+	audio   *webrtc.TrackLocalStaticSample
 	log     *log.Logger
+
+	// Optional HDMI audio: opened while viewers are connected and enabled()
+	// is true.
+	audioOpen    AudioOpener
+	audioEnabled func() bool
+	audioStatus  atomic.Value // string
 
 	// The ICE UDP mux snapshots the host's addresses when it is created, so it
 	// is rebuilt (while no viewer is connected) whenever they change, e.g. when
@@ -85,6 +114,14 @@ func NewHub(open Opener, udpPort int, logger *log.Logger) (*Hub, error) {
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, err
 	}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: opusFmtp,
+		},
+		PayloadType: 111,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		return nil, err
+	}
 	ir := &interceptor.Registry{}
 	if err := webrtc.RegisterDefaultInterceptors(m, ir); err != nil {
 		return nil, err
@@ -97,16 +134,26 @@ func NewHub(open Opener, udpPort int, logger *log.Logger) (*Hub, error) {
 		return nil, err
 	}
 
+	// Same stream ID as the video, so the browser plays both in one element.
+	audio, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
+		MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: opusFmtp,
+	}, "audio", "skvm")
+	if err != nil {
+		return nil, err
+	}
+
 	h := &Hub{
 		open:    open,
 		udpPort: udpPort,
 		media:   m,
 		ir:      ir,
 		track:   track,
+		audio:   audio,
 		log:     logger,
 		peers:   map[*webrtc.PeerConnection]string{},
 	}
 	h.status.Store("idle")
+	h.audioStatus.Store("unavailable")
 	return h, nil
 }
 
@@ -165,6 +212,16 @@ func (h *Hub) SetInput(handle func(msg []byte) error, release func()) {
 }
 
 // SetEvents installs an audit hook. Call before serving.
+// SetAudio adds HDMI audio: open is called while viewers are connected and
+// enabled() is true (checked every second).
+func (h *Hub) SetAudio(open AudioOpener, enabled func() bool) {
+	h.audioOpen, h.audioEnabled = open, enabled
+	h.audioStatus.Store("idle")
+}
+
+// AudioStatus is "unavailable", "idle", "off", "no audio", "live" or an error.
+func (h *Hub) AudioStatus() string { return h.audioStatus.Load().(string) }
+
 func (h *Hub) SetEvents(f func(event, addr, detail string)) { h.event = f }
 
 func (h *Hub) emit(event, addr, detail string) {
@@ -215,6 +272,20 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr 
 		return fail(err)
 	}
 	go h.readRTCP(sender)
+	if h.audioOpen != nil {
+		as, err := pc.AddTrack(h.audio)
+		if err != nil {
+			return fail(err)
+		}
+		go func() { // drain RTCP so the interceptors keep working
+			buf := make([]byte, 1500)
+			for {
+				if _, _, err := as.Read(buf); err != nil {
+					return
+				}
+			}
+		}()
+	}
 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		if dc.Label() != "hid" || h.input == nil {
@@ -328,8 +399,114 @@ func (h *Hub) readRTCP(sender *webrtc.RTPSender) {
 	}
 }
 
+// runAudio pumps HDMI audio while the pipeline runs.
+func (h *Hub) runAudio(stop <-chan struct{}) {
+	wait := func(d time.Duration) bool {
+		select {
+		case <-stop:
+			return false
+		case <-time.After(d):
+			return true
+		}
+	}
+	defer h.audioStatus.Store("idle")
+	// The audio RTP timestamps must follow real time across gaps (no sound,
+	// a reopen), or the browser's audio/video sync drifts. A gap is marked
+	// as dropped frames, which advances the timestamp by the gap's length.
+	var mediaT time.Time // real time the next packet's timestamp stands for
+	backoff := 5 * time.Second
+	lastErr := ""
+	logErr := func(msg string) { // once per distinct message
+		h.audioStatus.Store("error: " + msg)
+		if msg != lastErr {
+			h.log.Printf("audio: %s", msg)
+			lastErr = msg
+		}
+	}
+	for {
+		if !h.audioEnabled() {
+			h.audioStatus.Store("off")
+			if !wait(time.Second) {
+				return
+			}
+			continue
+		}
+		src, err := h.audioOpen()
+		if err != nil {
+			logErr(err.Error())
+			if !wait(backoff) {
+				return
+			}
+			backoff = min(backoff*2, time.Minute)
+			continue
+		}
+		check := time.Now().Add(time.Second)
+		for {
+			select {
+			case <-stop:
+				src.Close()
+				return
+			default:
+			}
+			if now := time.Now(); now.After(check) {
+				check = now.Add(time.Second)
+				if !h.audioEnabled() {
+					break
+				}
+			}
+			pkt, ok, err := src.Next(200 * time.Millisecond)
+			if err != nil {
+				logErr(err.Error())
+				break
+			}
+			if !ok {
+				h.audioStatus.Store("no audio")
+				continue
+			}
+			if lastErr != "" {
+				h.log.Print("audio: capturing")
+				lastErr = ""
+			}
+			backoff = 5 * time.Second
+			h.audioStatus.Store("live")
+			sample := pionmedia.Sample{Data: pkt, Duration: AudioFrame}
+			now := time.Now()
+			if mediaT.IsZero() {
+				mediaT = now
+			}
+			// Packets can arrive in short bursts (the capture ring holds
+			// 80 ms); only a lag beyond that is a real gap.
+			if lag := now.Sub(mediaT); lag > 200*time.Millisecond {
+				n := min(lag/AudioFrame, 1000)
+				sample.PrevDroppedPackets = uint16(n)
+				mediaT = mediaT.Add(n * AudioFrame)
+			}
+			mediaT = mediaT.Add(AudioFrame)
+			if err := h.audio.WriteSample(sample); err != nil &&
+				!errors.Is(err, io.ErrClosedPipe) {
+				h.log.Printf("audio write: %v", err)
+			}
+		}
+		src.Close()
+		d := time.Second // turned off, or a read error: back off on errors
+		if lastErr != "" {
+			d, backoff = backoff, min(backoff*2, time.Minute)
+		}
+		if !wait(d) {
+			return
+		}
+	}
+}
+
 func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
-	defer close(done)
+	audioDone := make(chan struct{})
+	if h.audioOpen != nil {
+		go func() { defer close(audioDone); h.runAudio(stop) }()
+	} else {
+		close(audioDone)
+	}
+	defer func() { <-audioDone; close(done) }()
+	last := time.Now() // across reopens, so a resolution change keeps real-time timestamps
 	sleep := func(d time.Duration) bool {
 		select {
 		case <-stop:
@@ -356,7 +533,10 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 			continue
 		}
 		h.wantIDR.Store(true)
-		last := time.Now()
+		streaming := "streaming"
+		if d, ok := src.(describer); ok {
+			streaming += " · " + d.Describe()
+		}
 		for {
 			select {
 			case <-stop:
@@ -367,6 +547,12 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 			}
 			force := h.wantIDR.Swap(false)
 			au, _, ok, err := src.Next(time.Second, force)
+			if r, ok := err.(restarter); ok && r.Restart() {
+				h.log.Printf("video: %v", err)
+				h.status.Store("changing resolution")
+				src.Close()
+				break
+			}
 			if err != nil {
 				h.log.Printf("video: %v", err)
 				h.status.Store("video error: " + err.Error())
@@ -384,12 +570,15 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 				h.status.Store("no signal")
 				continue
 			}
-			h.status.Store("streaming")
+			h.status.Store(streaming)
 			now := time.Now()
 			d := now.Sub(last)
-			if d <= 0 || d > time.Second {
+			// Timestamps follow real time, gaps included (no signal, a
+			// resolution change), so audio and video stay in sync.
+			if d <= 0 {
 				d = time.Second / 60
 			}
+			d = min(d, 30*time.Second)
 			last = now
 			if err := h.track.WriteSample(pionmedia.Sample{Data: au, Duration: d}); err != nil &&
 				!errors.Is(err, io.ErrClosedPipe) {

@@ -67,10 +67,13 @@ func serve(args []string) {
 	httpListen := fs.String("http-listen", ":80", "address for the optional HTTP-to-HTTPS redirect")
 	udpPort := fs.Int("webrtc-port", 8443, "UDP port for WebRTC media")
 	video := fs.String("video", "/dev/video0", "V4L2 capture device")
-	width := fs.Int("width", 1920, "capture width")
-	height := fs.Int("height", 1080, "capture height")
-	fps := fs.Int("fps", 60, "frame rate")
-	bitrate := fs.Int("bitrate", 6_000_000, "H.264 bitrate (bits/s)")
+	bridge := fs.String("bridge", "auto", "V4L2 subdev of the HDMI bridge (capture follows its input mode); \"\" for a fixed mode")
+	width := fs.Int("width", 1920, "capture width (fixed mode, or before a signal is detected)")
+	height := fs.Int("height", 1080, "capture height (fixed mode, or before a signal is detected)")
+	fps := fs.Int("fps", 60, "frame rate (fixed mode, or before a signal is detected)")
+	audioCard := fs.Int("audio-card", 0, "ALSA card of the HDMI audio input (-1: no audio)")
+	audioBitrate := fs.Int("audio-bitrate", 128_000, "Opus bitrate (bits/s)")
+	bitrate := fs.Int("bitrate", 6_000_000, "H.264 bitrate (bits/s) at 1080p60; scaled to the input's pixel rate")
 	useSyslog := fs.Bool("syslog", false, "log to syslog instead of stderr")
 	enableHID := fs.Bool("hid", true, "present a USB keyboard and mouse to the managed computer")
 	mediaDir := fs.String("media", "/run/vmedia", "mounted storage for virtual-media images")
@@ -100,10 +103,25 @@ func serve(args []string) {
 		logger.Fatal(err)
 	}
 
+	if *bridge == "auto" {
+		*bridge = media.FindBridge()
+		if *bridge == "" {
+			logger.Print("video: HDMI bridge not found; capturing at a fixed mode")
+		}
+	}
+	fixed := media.Mode{Width: *width, Height: *height, MilliHz: *fps * 1000}
 	open := func() (stream.Source, error) {
-		return media.Open(*video, *width, *height, *fps, *bitrate)
+		if *bridge == "" {
+			return media.Open(*video, fixed.Width, fixed.Height, fixed.FPS(), *bitrate)
+		}
+		return media.OpenFollower(*video, *bridge, fixed, *bitrate)
 	}
 	hub, err := stream.NewHub(open, *udpPort, logger)
+	if err == nil && *audioCard >= 0 {
+		hub.SetAudio(func() (stream.AudioSource, error) {
+			return media.OpenAudio(*audioCard, 0, *audioBitrate)
+		}, settings.AudioEnabled)
+	}
 	if err != nil {
 		logger.Fatal(err)
 	}
@@ -125,8 +143,8 @@ func serve(args []string) {
 	if hidDev != nil {
 		gadget = usbStorage{hidDev}
 	}
-	media := vmedia.Open(*mediaDir, gadget)
-	if !media.Available() {
+	vmStore := vmedia.Open(*mediaDir, gadget)
+	if !vmStore.Available() {
 		logger.Printf("virtual media: %s not mounted; uploads disabled", *mediaDir)
 	}
 
@@ -143,9 +161,20 @@ func serve(args []string) {
 	redir := redirect.New(*data, *httpListen, logger)
 	redir.Start()
 
+	inputMode := func() string {
+		if *bridge == "" {
+			return ""
+		}
+		m, err := media.QueryInput(*bridge)
+		if err != nil {
+			return "no signal"
+		}
+		return m.String()
+	}
 	srv := newServer(*listen, &server{
 		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
-		net: netMgr, redirect: redir, enroll: enroll.New(), media: media,
+		net: netMgr, redirect: redir, enroll: enroll.New(), media: vmStore,
+		inputMode: inputMode,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

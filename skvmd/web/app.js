@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 let pc = null;
 let statusTimer = null;
 let lastVideo = '';
+let lastAudio = 'unavailable';
 const input = new RemoteInput($('screen'), renderStatus);
 
 function show(id) {
@@ -12,6 +13,8 @@ function show(id) {
   $('logout').hidden = !inApp;
   $('settings-btn').hidden = id !== 'viewer';
   $('media-btn').hidden = id !== 'viewer';
+  $('settings-close').hidden = id !== 'settings';
+  if (id !== 'viewer') $('sound-btn').hidden = true;
 }
 
 function api(path, opts = {}) {
@@ -26,7 +29,14 @@ function renderStatus() {
   const conn = pc ? pc.connectionState : 'closed';
   let kb = 'input: off';
   if (input.ready()) kb = input.active ? 'keyboard and mouse: active' : 'keyboard and mouse: click the screen';
-  setStatus(`video: ${lastVideo || '…'} · connection: ${conn} · ${kb}`);
+  let snd = '';
+  if (lastAudio === 'live') snd = $('screen').muted ? ' · sound: muted' : ' · sound: on';
+  else if (lastAudio === 'no audio') snd = ' · sound: none from the computer';
+  setStatus(`video: ${lastVideo || '…'}${snd} · connection: ${conn} · ${kb}`);
+  const btn = $('sound-btn');
+  btn.hidden = $('viewer').hidden || lastAudio === 'unavailable' || lastAudio === 'off';
+  btn.textContent = $('screen').muted ? 'Sound off' : 'Sound on';
+  btn.setAttribute('aria-pressed', String(!$('screen').muted));
   $('hint').hidden = !input.ready() || input.active;
 }
 
@@ -92,8 +102,17 @@ async function startViewer() {
   const conn = new RTCPeerConnection();
   pc = conn;
   conn.addTransceiver('video', { direction: 'recvonly' });
+  conn.addTransceiver('audio', { direction: 'recvonly' });
   input.attach(conn.createDataChannel('hid', { ordered: true }));
-  conn.ontrack = (e) => { $('screen').srcObject = e.streams[0] || new MediaStream([e.track]); };
+  // Video and audio arrive as two tracks of one stream; play both in the
+  // (initially muted) video element.
+  conn.ontrack = (e) => {
+    const v = $('screen');
+    const s = e.streams[0];
+    if (s) { if (v.srcObject !== s) v.srcObject = s; return; }
+    if (!v.srcObject) v.srcObject = new MediaStream();
+    v.srcObject.addTrack(e.track);
+  };
   conn.onconnectionstatechange = () => {
     if (pc !== conn) return;
     if (conn.connectionState === 'failed') { setStatus('connection lost, retrying…'); setTimeout(startViewer, 2000); }
@@ -122,11 +141,19 @@ async function pollStatus() {
   if (!r.ok) return;
   const s = await r.json();
   lastVideo = s.video;
+  lastAudio = s.audio || 'unavailable';
   renderStatus();
 }
 
 // Settings live in settings.js.
 $('settings-btn').addEventListener('click', () => { location.hash = '#settings/network'; });
+// Browsers only play sound after a click, so sound starts muted.
+$('sound-btn').addEventListener('click', () => {
+  const v = $('screen');
+  v.muted = !v.muted;
+  if (!v.muted) v.play().catch(() => {});
+  renderStatus();
+});
 $('media-btn').addEventListener('click', () => { location.hash = '#settings/media'; });
 
 init().catch((e) => setStatus('error: ' + e));

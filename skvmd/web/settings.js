@@ -3,7 +3,7 @@
 // pc, startViewer and stopViewer from app.js. All text from the device is
 // inserted with textContent, never as HTML.
 
-const SECTIONS = ['media', 'network', 'time', 'security', 'audit', 'system'];
+const SECTIONS = ['video', 'media', 'network', 'time', 'security', 'audit', 'system'];
 let current = null; // last GET /api/settings
 let netTimer = null;
 
@@ -64,7 +64,34 @@ async function loadSettings() {
   renderTime(current.time);
   renderSecurity(current.security);
   renderSystem(current.system);
+  renderVideo(current.video);
 }
+
+// ---- video & audio ----
+
+const AUDIO_STATUS = {
+  unavailable: 'not available on this device', idle: 'no viewer connected', off: 'off',
+  'no audio': 'no sound from the managed computer', live: 'playing',
+};
+
+function renderVideo(v) {
+  kv($('video-status'), [
+    ['HDMI input', v.input || 'unknown'],
+    ['Stream', v.stream],
+    ['Viewers', String(v.viewers)],
+    ['Audio', AUDIO_STATUS[v.audioStatus] || v.audioStatus],
+  ]);
+  $('audio-enabled').checked = v.audio;
+}
+
+$('audio-enabled').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  if (await call('/api/settings/audio', { enabled: on }, $('audio-msg'))) {
+    $('audio-msg').textContent = on ? 'On.' : 'Off.';
+  } else {
+    e.target.checked = !on;
+  }
+});
 
 // ---- network ----
 

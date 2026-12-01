@@ -25,6 +25,12 @@ int skvm_media_next(skvm_media *m, int timeout_ms, int force_idr,
                     const uint8_t **data, size_t *len, int *keyframe);
 
 const char *skvm_media_error(skvm_media *m);
+
+/* Reads the HDMI input timings from the bridge's V4L2 subdev. Returns 0 with
+ * the active size, the frame rate in millihertz and whether the signal is
+ * interlaced, or -1 with a message in errbuf (no signal, bad timings). */
+int skvm_query_input(const char *subdev, int *width, int *height, int *fps_mhz,
+                     int *interlaced, char *errbuf, int errlen);
 void skvm_media_close(skvm_media *m);
 
 #endif

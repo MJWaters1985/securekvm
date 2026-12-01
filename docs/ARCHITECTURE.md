@@ -50,7 +50,8 @@ The shared code talks to hardware only through standard Linux interfaces:
 
 | Function | Interface |
 | --- | --- |
-| Video capture | V4L2 (`rkcif` capture node; the bridge appears as a V4L2 subdev) |
+| Video capture | V4L2 (`rkcif` capture node; the bridge appears as a V4L2 subdev, queried for the input timings) |
+| Audio capture | ALSA (`hdmiin_sound`: bridge I2S → SAI), tinyalsa (BSD-3-Clause) + Opus (BSD-3-Clause) |
 | Video encode | `Encoder` interface; first backend Rockchip MPP userspace (Apache-2.0) over `/dev/mpp_service`, future backend V4L2 M2M |
 | Keyboard / mouse / touch | USB gadget configfs, `/dev/hidgN` |
 | Virtual media | configfs `mass_storage` |
@@ -123,6 +124,20 @@ the in-tree driver and `kmpp` must not be used together.
   candidates only, no STUN/TURN/mDNS); USB HID keyboard and absolute mouse
   over configfs; HTTPS UI with a strict CSP; login with bcrypt and optional
   TOTP; audit log. One process, no web server or proxy in front.
+- Video modes: capture follows the HDMI input. skvmd reads the bridge's
+  DV timings (`VIDIOC_SUBDEV_QUERY_DV_TIMINGS`) when the stream starts and
+  once a second, and reopens capture and encoder when the mode changes. The
+  bitrate scales with the pixel rate (6 Mbit/s at 1080p60, ¼× to 2×); H.264
+  level 4.2 up to 1080p60, 5.1 above. Interlaced input is refused. The EDID
+  (the modes the managed computer offers) lives in the bridge's own flash and
+  is not changed (see the `S23hdmi` hazard).
+- HDMI audio: 48 kHz stereo from the bridge's I2S output, Opus 128 kbit/s in
+  20 ms packets, sent as a second track of the same WebRTC stream (so the
+  browser lip-syncs it), only while a viewer is connected and the setting is
+  on. Capture **must use mmap access**: on this vendor kernel (stock too),
+  `read()` access returns one period over and over once the ring has more
+  than two periods. RTP timestamps of both tracks follow real time across
+  gaps (no signal, resolution change, no sound), or audio/video sync drifts.
 - Virtual media: images are uploaded through the web page (with progress)
   to the `media` partition, listed, deleted, and attached read-only: `.iso`
   as a CD/DVD drive, other images as a USB disk. The mass-storage function
@@ -143,6 +158,8 @@ Sections:
 
 | Section | Settings |
 | --- | --- |
+| Video & audio | Current HDMI input mode and stream state; HDMI audio on/off (on by default; viewers unmute with the Sound button) |
+| Virtual media | Upload, list, attach (read-only), detach and delete images |
 | Network | Hostname; IPv4 DHCP or static (address/prefix, gateway); DNS servers (override DHCP). Address changes are applied on trial and revert after 120 s unless confirmed from the new address. |
 | Time | NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |

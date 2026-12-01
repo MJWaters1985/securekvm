@@ -1,0 +1,16 @@
+From: securekvm
+Subject: [PATCH] meson: install attributes.h
+
+pcm.h and mixer.h include <tinyalsa/attributes.h>, but the meson build
+does not install it, so nothing can be compiled against the installed
+headers. (Fixed upstream after 2.0.0.)
+
+--- a/include/tinyalsa/meson.build
++++ b/include/tinyalsa/meson.build
+@@ -1,5 +1,6 @@
+ tinyalsa_headers = [
+   'asoundlib.h',
++  'attributes.h',
+   'interval.h',
+   'limits.h',
+   'mixer.h',

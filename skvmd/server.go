@@ -44,6 +44,8 @@ type server struct {
 	redirect *redirect.Redirector
 	enroll   *enroll.Store
 	media    *vmedia.Store
+	// inputMode describes the HDMI input ("1920×1080 at 60 Hz"), "" if unknown.
+	inputMode func() string
 }
 
 func newServer(addr string, s *server) *http.Server {
@@ -80,6 +82,7 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/tls/request/cancel", s.requireAuth(s.handleTLSCancel))
 	mux.HandleFunc("POST /api/settings/tls/install", s.requireAuth(s.handleTLSInstall))
 	mux.HandleFunc("POST /api/settings/http-redirect", s.requireAuth(s.handleHTTPRedirect))
+	mux.HandleFunc("POST /api/settings/audio", s.requireAuth(s.handleSetAudio))
 	mux.HandleFunc("POST /api/settings/ssh/auth", s.requireAuth(s.handleSSHAuth))
 	mux.HandleFunc("POST /api/settings/ssh/keys", s.requireAuth(s.handleSSHKeys))
 	mux.HandleFunc("POST /api/settings/ssh/root-password", s.requireAuth(s.handleRootPassword))
@@ -272,7 +275,8 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"video": s.hub.Status(), "viewers": s.hub.Viewers()})
+	writeJSON(w, http.StatusOK, map[string]any{"video": s.hub.Status(), "audio": s.hub.AudioStatus(),
+		"viewers": s.hub.Viewers()})
 }
 
 func (s *server) handleWebRTC(w http.ResponseWriter, r *http.Request) {
@@ -320,6 +324,13 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"uncovered":    s.certs.Missing(certs.DefaultNames()),
 			"httpRedirect": s.redirect.Enabled(),
 			"ssh":          settings.SSH(),
+		},
+		"video": map[string]any{
+			"input":       s.inputMode(),
+			"stream":      s.hub.Status(),
+			"audio":       settings.AudioEnabled(),
+			"audioStatus": s.hub.AudioStatus(),
+			"viewers":     s.hub.Viewers(),
 		},
 		"system": settings.System(),
 	})
@@ -586,6 +597,27 @@ func (s *server) handleHTTPRedirect(w http.ResponseWriter, r *http.Request) {
 		state = "on"
 	}
 	s.audit.Record("settings_http_redirect", clientAddr(r), state)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- video & audio ----
+
+func (s *server) handleSetAudio(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := settings.SetAudio(req.Enabled); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	state := "off"
+	if req.Enabled {
+		state = "on"
+	}
+	s.audit.Record("settings_audio", clientAddr(r), state)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

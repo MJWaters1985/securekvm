@@ -14,8 +14,10 @@
 <header>
   <span class="brand">securekvm</span>
   <span id="status" class="status" aria-live="polite"></span>
+  <button id="sound-btn" type="button" aria-pressed="false" hidden>Sound off</button>
   <button id="media-btn" type="button" hidden>Virtual media</button>
   <button id="settings-btn" type="button" hidden>Settings</button>
+  <button id="settings-close" type="button" hidden>Back to screen</button>
   <button id="logout" type="button" hidden>Log out</button>
 </header>
 
@@ -44,13 +46,13 @@
   <section id="settings" hidden>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
+        <a href="#settings/video" data-sec="video">Video &amp; audio</a>
         <a href="#settings/media" data-sec="media">Virtual media</a>
         <a href="#settings/network" data-sec="network">Network</a>
         <a href="#settings/time" data-sec="time">Time</a>
         <a href="#settings/security" data-sec="security">Security</a>
         <a href="#settings/audit" data-sec="audit">Audit log</a>
         <a href="#settings/system" data-sec="system">System</a>
-        <button type="button" id="settings-close" class="secondary">Back to screen</button>
       </nav>
 
       <div class="settings-body">
@@ -63,6 +65,17 @@
         </div>
 
         <!-- Virtual media -->
+        <!-- Video & audio -->
+        <div class="panel" data-panel="video" hidden>
+          <h1>Video &amp; audio</h1>
+          <dl id="video-status" class="kv"></dl>
+          <p class="muted small">The capture follows the managed computer's resolution and refresh rate; change them in its display settings.</p>
+          <h2>HDMI audio</h2>
+          <label class="check"><input type="checkbox" id="audio-enabled"> Pass the managed computer's HDMI audio to the viewer</label>
+          <span id="audio-msg" class="muted small" role="status"></span>
+          <p class="muted small">Viewers turn sound on with the Sound button above the screen. The managed computer must use this HDMI output for sound.</p>
+        </div>
+
         <div class="panel" data-panel="media">
           <h1>Virtual media</h1>
           <p id="vm-unavailable" class="warn" hidden>The media storage is not available on this device.</p>
