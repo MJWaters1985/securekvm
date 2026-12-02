@@ -271,14 +271,15 @@
           <p id="ssh-auth-msg" class="muted" role="status"></p>
           <details id="ssh-keys">
             <summary>Authorized keys</summary>
-            <div class="audit-wrap"><table id="ssh-key-table"><thead><tr><th>Type</th><th>Fingerprint</th><th>Comment</th></tr></thead><tbody></tbody></table></div>
-            <label for="ssh-keys-text">Public keys, one per line (as in authorized_keys; no options)</label>
-            <textarea id="ssh-keys-text" rows="5" spellcheck="false" placeholder="ssh-ed25519 AAAA... you@laptop"></textarea>
+            <div class="audit-wrap"><table id="ssh-key-table"><thead><tr><th>Type</th><th>Fingerprint</th><th>Comment</th><th></th></tr></thead><tbody></tbody></table></div>
+            <p id="ssh-keys-none" class="muted" hidden>No keys yet.</p>
+            <h3>Add keys</h3>
+            <label for="ssh-keys-text">Public keys to add, one per line (as in authorized_keys; no options)</label>
+            <textarea id="ssh-keys-text" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA... you@laptop"></textarea>
             <div class="inline-form">
               <input type="password" id="ssh-keys-pw" autocomplete="current-password" placeholder="Web password">
               <input id="ssh-keys-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
-              <button type="button" id="ssh-keys-save">Save keys</button>
-              <button type="button" id="ssh-keys-reset" class="secondary">Use the image's keys</button>
+              <button type="button" id="ssh-keys-save">Add keys</button>
             </div>
             <p id="ssh-keys-msg" class="muted" role="status"></p>
           </details>
@@ -333,6 +334,19 @@
             <span id="led-msg" class="muted small" role="status"></span>
             <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
           </div>
+
+          <h2>Reset all settings</h2>
+          <p class="muted small">Deletes every setting: the web password and two-factor login, SSH keys and the root
+            password, network and time settings, and the HTTPS certificate. The audit log and virtual-media images
+            are kept. The device then restarts into first-run setup, which stays open for 15 minutes; it uses DHCP
+            again, so its address may change. Holding the reset button for 10 seconds does the same (the LED
+            blinks while it counts).</p>
+          <form id="reset-form" class="inline-form">
+            <input type="password" id="reset-pw" autocomplete="current-password" placeholder="Web password" required>
+            <input id="reset-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
+            <button type="submit" class="danger">Reset all settings</button>
+          </form>
+          <p id="reset-msg" class="muted" role="status"></p>
         </div>
 
         <!-- About -->
@@ -380,6 +394,25 @@
     <div id="keys-groups"></div>
     <p id="keys-msg" class="error" role="status"></p>
   </div>
+
+  <dialog id="key-dlg" aria-labelledby="key-dlg-title">
+    <form id="key-dlg-form">
+      <h2 id="key-dlg-title">Remove SSH key</h2>
+      <p>Remove <strong id="key-dlg-name"></strong>?</p>
+      <p class="muted small" id="key-dlg-fp"></p>
+      <label for="key-dlg-pw">Web password</label>
+      <input type="password" id="key-dlg-pw" autocomplete="current-password" required>
+      <div class="totp-only">
+        <label for="key-dlg-code">Authenticator code</label>
+        <input id="key-dlg-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+      </div>
+      <p id="key-dlg-msg" class="error" role="alert"></p>
+      <div class="row dialog-buttons">
+        <button type="submit" class="danger">Remove key</button>
+        <button type="button" id="key-dlg-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="paste-dlg" aria-labelledby="paste-title">
     <form id="paste-form" method="dialog">

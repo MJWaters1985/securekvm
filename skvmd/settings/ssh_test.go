@@ -151,29 +151,51 @@ func TestSSHAuthLockout(t *testing.T) {
 	if st := SSH(); !st.PasswordAuth || st.PubkeyAuth {
 		t.Fatalf("%+v", st)
 	}
-	// Password-only: clearing keys is fine.
-	if _, err := SetSSHKeys("", false); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(imageKeysFile, []byte(testKey(t, "image")+"\n"), 0o644)
-	if _, err := SetSSHKeys(testKey(t, "web"), false); err != nil {
-		t.Fatal(err)
+	// Password-only: keys can be added and all removed.
+	web := testKey(t, "web")
+	if added, err := AddSSHKeys(web); err != nil || len(added) != 1 {
+		t.Fatalf("add: %v %v", added, err)
 	}
 	if st := SSH(); !st.KeysCustom || len(st.Keys) != 1 || st.Keys[0].Comment != "web" {
 		t.Fatalf("%+v", st)
 	}
+	if _, err := AddSSHKeys(web); err == nil {
+		t.Fatal("added a key that was already authorized")
+	}
+	if _, err := AddSSHKeys("not a key"); err == nil {
+		t.Fatal("added garbage")
+	}
+	fpWeb := SSH().Keys[0].Fingerprint
+	if _, err := RemoveSSHKey(fpWeb); err != nil {
+		t.Fatal(err)
+	}
+	if st := SSH(); len(st.Keys) != 0 {
+		t.Fatalf("after removing: %+v", st)
+	}
+	if _, err := RemoveSSHKey(fpWeb); err == nil {
+		t.Fatal("removed a key that isn't authorized")
+	}
+	// Two keys added at once (one already present is skipped), then key-only.
+	if _, err := AddSSHKeys(web); err != nil {
+		t.Fatal(err)
+	}
+	added, err := AddSSHKeys(web + "\n" + testKey(t, "b") + "\n")
+	if err != nil || len(added) != 1 || added[0].Comment != "b" {
+		t.Fatalf("add two: %v %v", added, err)
+	}
 	if err := SetSSHAuth(false, true); err != nil {
 		t.Fatal(err)
 	}
-	// Key-only: emptying the key list must be refused.
-	if _, err := SetSSHKeys("", false); err == nil {
-		t.Fatal("emptied keys while key-only")
-	}
-	if _, err := SetSSHKeys("", true); err != nil {
+	// Removing one of two keys leaves the other; the last one stays.
+	if _, err := RemoveSSHKey(fpWeb); err != nil {
 		t.Fatal(err)
 	}
-	if st := SSH(); st.KeysCustom || st.Keys[0].Comment != "image" {
-		t.Fatalf("reset: %+v", st)
+	st := SSH()
+	if len(st.Keys) != 1 || st.Keys[0].Comment != "b" {
+		t.Fatalf("after removing a key: %+v", st)
+	}
+	if _, err := RemoveSSHKey(st.Keys[0].Fingerprint); err == nil {
+		t.Fatal("removed the last key while key-only")
 	}
 }
 
@@ -192,7 +214,7 @@ func TestSSHOnOff(t *testing.T) {
 	if SSH().Enabled {
 		t.Fatal("refused change still turned SSH on")
 	}
-	if _, err := SetSSHKeys(testKey(t, "owner"), false); err != nil {
+	if _, err := AddSSHKeys(testKey(t, "owner")); err != nil {
 		t.Fatal(err)
 	}
 	*ran = nil

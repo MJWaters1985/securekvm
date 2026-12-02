@@ -112,3 +112,7 @@ dialog h2 { margin-top: 0; }
 #keys-msg:empty { display: none; }
 .banner.info { background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
 #setup-form input + label { margin-top: .75rem; }
+#ssh-key-table .small-button { margin: 0; padding: .2rem .6rem; font-size: .85rem; }
+#key-dlg { width: min(28rem, calc(100vw - 2rem)); }
+#key-dlg input { box-sizing: border-box; }
+#key-dlg-fp { word-break: break-all; }

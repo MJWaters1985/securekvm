@@ -87,7 +87,6 @@ type SSHStatus struct {
 	RootPasswordCustom bool     `json:"rootPasswordCustom"` // set from the web, not the build default
 	KeysCustom         bool     `json:"keysCustom"`         // set from the web, not the image's
 	Keys               []SSHKey `json:"keys"`
-	KeysText           string   `json:"keysText"`
 }
 
 func SSH() SSHStatus {
@@ -101,8 +100,8 @@ func SSH() SSHStatus {
 		KeysCustom:         exists(customKeysFile),
 		Enabled:            sshEnabled(),
 	}
-	text, keys := currentKeys()
-	st.Keys, st.KeysText = keys, text
+	_, keys := currentKeys()
+	st.Keys = keys
 	b, _ := os.ReadFile(imageKeysFile)
 	_, ik, _ := ParseKeys(string(b))
 	st.ImageKeys = len(ik)
@@ -279,32 +278,92 @@ func setFlag(p string, on bool) error {
 	return nil
 }
 
-// SetSSHKeys replaces the authorized keys; reset=true goes back to the keys
-// built into the image.
-func SetSSHKeys(text string, reset bool) ([]SSHKey, error) {
-	var norm string
-	var keys []SSHKey
-	if reset {
-		b, _ := os.ReadFile(imageKeysFile)
-		norm, keys, _ = ParseKeys(string(b))
-	} else {
-		var err error
-		if norm, keys, err = ParseKeys(text); err != nil {
-			return nil, err
-		}
-	}
-	st := SSH()
-	if len(keys) == 0 && st.PubkeyAuth && !st.PasswordAuth {
-		return nil, errors.New("this would leave no way to log in over SSH; turn password login on first")
-	}
-	if reset {
-		if err := os.Remove(customKeysFile); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	} else if err := writeAtomic(customKeysFile, []byte(norm), 0o600); err != nil {
+// AddSSHKeys authorizes the keys in text (authorized_keys lines) in
+// addition to the current ones. Keys already authorized are skipped; the
+// keys that were new are returned.
+func AddSSHKeys(text string) ([]SSHKey, error) {
+	_, add, err := ParseKeys(text)
+	if err != nil {
 		return nil, err
 	}
-	return keys, runScript(accountsScript, "restart")
+	if len(add) == 0 {
+		return nil, errors.New("no key to add: paste one public key per line")
+	}
+	curText, cur := currentKeys()
+	have := map[string]bool{}
+	for _, k := range cur {
+		have[k.Fingerprint] = true
+	}
+	lines := keyLines(curText)
+	newLines := keyLines(mustNorm(text))
+	var added []SSHKey
+	for i, k := range add {
+		if have[k.Fingerprint] {
+			continue
+		}
+		have[k.Fingerprint] = true
+		lines = append(lines, newLines[i])
+		added = append(added, k)
+	}
+	if len(added) == 0 {
+		return nil, errors.New("these keys are already authorized")
+	}
+	if len(lines) > maxKeys {
+		return nil, fmt.Errorf("at most %d keys", maxKeys)
+	}
+	return added, writeKeys(lines)
+}
+
+// RemoveSSHKey stops authorizing the key with this fingerprint. Removing
+// the last key is refused while key login is the only way in.
+func RemoveSSHKey(fingerprint string) (SSHKey, error) {
+	curText, cur := currentKeys()
+	lines := keyLines(curText)
+	var keep []string
+	var gone SSHKey
+	found := false
+	for i, k := range cur {
+		if k.Fingerprint == fingerprint && !found {
+			gone, found = k, true
+			continue
+		}
+		keep = append(keep, lines[i])
+	}
+	if !found {
+		return SSHKey{}, errors.New("that key is not authorized")
+	}
+	st := SSH()
+	if len(keep) == 0 && st.PubkeyAuth && !st.PasswordAuth {
+		return SSHKey{}, errors.New("this is the last key and key login is the only way in; add another key or turn password login on first")
+	}
+	return gone, writeKeys(keep)
+}
+
+// keyLines splits normalised keys text (one key per line, from ParseKeys).
+func keyLines(norm string) []string {
+	var out []string
+	for _, l := range strings.Split(norm, "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func mustNorm(text string) string {
+	norm, _, _ := ParseKeys(text)
+	return norm
+}
+
+func writeKeys(lines []string) error {
+	text := strings.Join(lines, "\n")
+	if text != "" {
+		text += "\n"
+	}
+	if err := writeAtomic(customKeysFile, []byte(text), 0o600); err != nil {
+		return err
+	}
+	return runScript(accountsScript, "restart")
 }
 
 // ValidateRootPassword checks length and characters.

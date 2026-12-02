@@ -123,10 +123,12 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/http-redirect", s.requireAuth(s.handleHTTPRedirect))
 	mux.HandleFunc("POST /api/settings/audio", s.requireAuth(s.handleSetAudio))
 	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
+	mux.HandleFunc("POST /api/settings/reset", s.requireAuth(s.handleReset))
 	mux.HandleFunc("GET /api/about", s.requireAuth(s.handleAbout))
 	mux.HandleFunc("GET /api/about/text/{id}", s.requireAuth(s.handleAboutText))
 	mux.HandleFunc("POST /api/settings/ssh/auth", s.requireAuth(s.handleSSHAuth))
-	mux.HandleFunc("POST /api/settings/ssh/keys", s.requireAuth(s.handleSSHKeys))
+	mux.HandleFunc("POST /api/settings/ssh/keys/add", s.requireAuth(s.handleSSHKeysAdd))
+	mux.HandleFunc("POST /api/settings/ssh/keys/remove", s.requireAuth(s.handleSSHKeyRemove))
 	mux.HandleFunc("POST /api/settings/ssh/root-password", s.requireAuth(s.handleRootPassword))
 	mux.HandleFunc("GET /api/audit", s.requireAuth(s.handleAudit))
 
@@ -746,6 +748,29 @@ func (s *server) handleAboutText(w http.ResponseWriter, r *http.Request) {
 
 // ---- security: SSH ----
 
+// handleReset deletes every setting and restarts the device into first-run
+// setup (privd does it). Needs the password (and code) again.
+func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WebPassword string `json:"webPassword"`
+		Code        string `json:"code"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
+		s.credentialError(w, r, err, "settings_reset")
+		return
+	}
+	s.audit.Record("settings_reset", clientAddr(r), "from the web page; restarting into first-run setup")
+	if err := s.priv.ResetSettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.auth.LogoutAll()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enabled       bool   `json:"enabled"`
@@ -789,40 +814,57 @@ func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *server) handleSSHKeys(w http.ResponseWriter, r *http.Request) {
+// handleSSHKeysAdd authorizes more SSH keys; handleSSHKeyRemove stops
+// authorizing one. Both need the web password (and code) again.
+func (s *server) handleSSHKeysAdd(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Keys        string `json:"keys"`
-		Reset       bool   `json:"reset"`
 		WebPassword string `json:"webPassword"`
 		Code        string `json:"code"`
 	}
 	if !readJSON(w, r, 80<<10, &req) {
 		return
 	}
-	if !req.Reset {
-		if _, _, err := settings.ParseKeys(req.Keys); err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	if _, _, err := settings.ParseKeys(req.Keys); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
 		s.credentialError(w, r, err, "ssh_keys")
 		return
 	}
-	keys, err := s.priv.SetSSHKeys(req.Keys, req.Reset)
+	added, err := s.priv.AddSSHKeys(req.Keys)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var fps []string
-	for _, k := range keys {
+	for _, k := range added {
 		fps = append(fps, k.Fingerprint+" "+k.Comment)
 	}
-	detail := strings.Join(fps, "; ")
-	if req.Reset {
-		detail = "image keys: " + detail
+	s.audit.Record("ssh_key_added", clientAddr(r), strings.Join(fps, "; "))
+	writeJSON(w, http.StatusOK, map[string]int{"added": len(added)})
+}
+
+func (s *server) handleSSHKeyRemove(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Fingerprint string `json:"fingerprint"`
+		WebPassword string `json:"webPassword"`
+		Code        string `json:"code"`
 	}
-	s.audit.Record("settings_ssh_keys", clientAddr(r), detail)
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
+		s.credentialError(w, r, err, "ssh_keys")
+		return
+	}
+	gone, err := s.priv.RemoveSSHKey(req.Fingerprint)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("ssh_key_removed", clientAddr(r), gone.Fingerprint+" "+gone.Comment)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

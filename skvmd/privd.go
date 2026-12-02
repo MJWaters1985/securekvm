@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,10 +11,14 @@ import (
 	"log"
 	"log/syslog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
+	"skvmd/audit"
+	"skvmd/button"
 	"skvmd/hid"
 	"skvmd/led"
 	"skvmd/priv"
@@ -29,6 +34,7 @@ func privd(args []string) {
 	useSyslog := fs.Bool("syslog", false, "log to syslog instead of stderr")
 	enableHID := fs.Bool("hid", true, "set up the USB keyboard and mouse gadget")
 	mediaDir := fs.String("media", "/run/vmedia", "mounted storage for virtual-media images")
+	buttonSpec := fs.String("button", "gpio5:28", "reset button GPIO line chip:line, pressed when low (\"\" for none)")
 	ledSpec := fs.String("led", "gpio5:26,27", "status LED GPIO lines chip:blue,white, each lit when low (\"\" for none)")
 	_ = fs.Parse(args)
 
@@ -97,6 +103,38 @@ func privd(args []string) {
 		return statusLED.Set(c)
 	}
 
+	// Settings reset: from the web page (skvmd audits it) or by holding the
+	// reset button for resetHold (audited here). Wipes the settings and
+	// restarts into first-run setup.
+	var resetOnce sync.Once
+	reset := func(byButton bool) {
+		resetOnce.Do(func() {
+			if byButton {
+				audit.Open("/data/skvmd", logger).Record("settings_reset", "", "reset button held for 10 seconds")
+			}
+			if statusLED != nil {
+				_ = statusLED.Set(led.Blue)
+			}
+			logger.Print("settings reset: deleting all settings and restarting")
+			if err := settings.ResetAll(); err != nil {
+				logger.Printf("settings reset: %v", err)
+			}
+			syscall.Sync()
+			if err := exec.Command("/sbin/reboot").Run(); err != nil {
+				logger.Printf("settings reset: reboot: %v", err)
+			}
+		})
+	}
+	if *buttonSpec != "" {
+		if sp, err := button.ParseSpec(*buttonSpec); err != nil {
+			logger.Print(err)
+		} else if b, err := button.Open(sp); err != nil {
+			logger.Printf("reset button: %v", err)
+		} else {
+			go watchResetButton(b, statusLED, ledShow, func() { reset(true) }, logger)
+		}
+	}
+
 	type onOff struct {
 		On bool `json:"on"`
 	}
@@ -158,15 +196,23 @@ func privd(args []string) {
 			}
 			return nil, settings.SetSSHAuth(a.Password, a.Pubkey)
 		},
-		"ssh.keys": func(raw json.RawMessage) (any, error) {
+		"ssh.keys.add": func(raw json.RawMessage) (any, error) {
 			var a struct {
-				Text  string `json:"text"`
-				Reset bool   `json:"reset"`
+				Text string `json:"text"`
 			}
 			if err := priv.Args(raw, &a); err != nil {
 				return nil, err
 			}
-			return settings.SetSSHKeys(a.Text, a.Reset) // parses and validates
+			return settings.AddSSHKeys(a.Text) // parses and validates
+		},
+		"ssh.keys.remove": func(raw json.RawMessage) (any, error) {
+			var a struct {
+				Fingerprint string `json:"fingerprint"`
+			}
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			return settings.RemoveSSHKey(a.Fingerprint)
 		},
 		"ssh.rootpw": func(raw json.RawMessage) (any, error) {
 			var a struct {
@@ -229,6 +275,15 @@ func privd(args []string) {
 		},
 		"gadget.present": none(func() any { return hidReady && hid.StoragePresent() }),
 
+		// Settings reset (the web service checks the password and audits it)
+		"settings.reset": func(json.RawMessage) (any, error) {
+			go func() {
+				time.Sleep(time.Second) // let the reply reach the browser first
+				reset(false)
+			}()
+			return nil, nil
+		},
+
 		"events": none(func() any {
 			evMu.Lock()
 			defer evMu.Unlock()
@@ -247,6 +302,39 @@ func privd(args []string) {
 	if err := srv.Serve(l); err != nil {
 		logger.Fatal(err)
 	}
+}
+
+// resetHold is how long the reset button must be held for a settings reset.
+const resetHold = 10 * time.Second
+
+// watchResetButton waits for the reset button to be held for resetHold. From
+// two seconds in, the LED blinks blue and white so the owner knows it is
+// counting; letting go earlier puts the LED back.
+func watchResetButton(b *button.Button, l *led.LED, ledShow func() error, reset func(), logger *log.Logger) {
+	blinking, on := false, false
+	progress := func(held time.Duration) {
+		if l == nil {
+			return
+		}
+		switch {
+		case held >= 2*time.Second:
+			blinking, on = true, !on
+			c := led.Blue
+			if on {
+				c = led.White
+			}
+			_ = l.Set(c)
+		case blinking:
+			blinking = false
+			_ = ledShow()
+		}
+	}
+	err := button.WaitHeld(context.Background(), b.Pressed, resetHold, 250*time.Millisecond, time.Now, progress)
+	if err != nil {
+		logger.Printf("reset button: %v", err)
+		return
+	}
+	reset()
 }
 
 // mediaPath resolves an image name to a regular file directly in dir. The

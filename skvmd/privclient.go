@@ -63,8 +63,12 @@ func (p *privAPI) SetSSHEnabled(on bool) error {
 func (p *privAPI) SetSSHAuth(password, pubkey bool) error {
 	return p.c.Call("ssh.auth", map[string]bool{"password": password, "pubkey": pubkey}, nil)
 }
-func (p *privAPI) SetSSHKeys(text string, reset bool) (keys []settings.SSHKey, err error) {
-	err = p.c.Call("ssh.keys", map[string]any{"text": text, "reset": reset}, &keys)
+func (p *privAPI) AddSSHKeys(text string) (added []settings.SSHKey, err error) {
+	err = p.c.Call("ssh.keys.add", map[string]string{"text": text}, &added)
+	return
+}
+func (p *privAPI) RemoveSSHKey(fingerprint string) (gone settings.SSHKey, err error) {
+	err = p.c.Call("ssh.keys.remove", map[string]string{"fingerprint": fingerprint}, &gone)
 	return
 }
 func (p *privAPI) SetRootPassword(pw string) error {
@@ -83,6 +87,8 @@ func (p *privAPI) SetAudio(on bool) error {
 func (p *privAPI) LED() (s ledState)    { p.get("led.get", &s); return }
 func (p *privAPI) SetLED(on bool) error { return p.c.Call("led.set", map[string]bool{"on": on}, nil) }
 func (p *privAPI) LEDReady() error      { return p.c.Call("led.ready", nil, nil) }
+
+func (p *privAPI) ResetSettings() error { return p.c.Call("settings.reset", nil, nil) }
 
 func (p *privAPI) Events() (ev []priv.Event) { p.get("events", &ev); return }
 

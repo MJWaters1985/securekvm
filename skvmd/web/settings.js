@@ -71,6 +71,18 @@ async function loadSettings() {
   $('led-enabled').checked = current.led.enabled;
 }
 
+$('reset-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!window.confirm('Delete every setting and restart into first-run setup? This cannot be undone.')) return;
+  const res = await call('/api/settings/reset',
+    { webPassword: $('reset-pw').value, code: $('reset-code').value.trim() }, $('reset-msg'));
+  $('reset-pw').value = '';
+  $('reset-code').value = '';
+  if (!res) return;
+  $('reset-msg').textContent = 'Settings deleted. The device is restarting; open it again in about a minute ' +
+    '(at its new address if DHCP gives it one) and set it up within 15 minutes.';
+});
+
 $('led-enabled').addEventListener('change', async (e) => {
   const on = e.target.checked;
   if (await call('/api/settings/led', { enabled: on }, $('led-msg'))) {
@@ -270,7 +282,7 @@ function renderSecurity(s) {
   $('totp-off').hidden = s.totp;
   $('totp-on').hidden = !s.totp;
   for (const el of document.querySelectorAll('.totp-only')) el.hidden = !s.totp;
-  for (const id of ['pw-code', 'ssh-auth-code', 'root-code']) $(id).required = s.totp;
+  for (const id of ['pw-code', 'ssh-auth-code', 'root-code', 'reset-code']) $(id).required = s.totp;
 
   const ssh = s.ssh;
   kv($('ssh-info'), [
@@ -284,7 +296,6 @@ function renderSecurity(s) {
         ? 'not set here (the serial console uses the build-time password); set one below to allow password login'
         : 'not set: there is no root login, on SSH or the serial console, until you set one below')],
   ]);
-  $('ssh-keys-reset').hidden = !ssh.imageKeys;
   $('ssh-pw-login').disabled = !ssh.rootPasswordCustom;
   $('ssh-pw-login').title = $('ssh-pw-login').disabled ? 'Set a root password first' : '';
   if (!$('ssh-auth-form').dataset.dirty) {
@@ -292,6 +303,8 @@ function renderSecurity(s) {
     $('ssh-key-login').checked = ssh.pubkeyAuth;
     $('ssh-pw-login').checked = ssh.passwordAuth;
   }
+  $('ssh-keys-none').hidden = ssh.keys.length > 0;
+  $('ssh-key-table').hidden = ssh.keys.length === 0;
   $('ssh-key-table').tBodies[0].replaceChildren(...ssh.keys.map((k) => {
     const tr = document.createElement('tr');
     for (const v of [k.type, k.fingerprint, k.comment]) {
@@ -299,9 +312,16 @@ function renderSecurity(s) {
       td.textContent = v;
       tr.append(td);
     }
+    const td = document.createElement('td');
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'secondary small-button';
+    b.textContent = 'Remove';
+    b.addEventListener('click', () => askRemoveKey(tr, k));
+    td.append(b);
+    tr.append(td);
     return tr;
   }));
-  if (!$('ssh-keys-text').dataset.dirty) $('ssh-keys-text').value = ssh.keysText;
 }
 
 function readFileInto(input, textarea) {
@@ -425,23 +445,56 @@ $('ssh-auth-form').addEventListener('submit', async (e) => {
   loadSettings();
 });
 
-$('ssh-keys-text').addEventListener('input', () => { $('ssh-keys-text').dataset.dirty = '1'; });
-async function saveKeys(reset) {
-  const res = await call('/api/settings/ssh/keys', {
-    keys: reset ? '' : $('ssh-keys-text').value,
-    reset,
+async function addKeys() {
+  const res = await call('/api/settings/ssh/keys/add', {
+    keys: $('ssh-keys-text').value,
     webPassword: $('ssh-keys-pw').value,
     code: $('ssh-keys-code').value.trim(),
   }, $('ssh-keys-msg'));
   $('ssh-keys-pw').value = '';
   $('ssh-keys-code').value = '';
   if (!res) return;
-  delete $('ssh-keys-text').dataset.dirty;
-  $('ssh-keys-msg').textContent = reset ? 'Back to the keys built into the image.' : 'Keys saved.';
+  $('ssh-keys-text').value = '';
+  $('ssh-keys-msg').textContent = res.added === 1 ? 'Key added.' : `${res.added} keys added.`;
   loadSettings();
 }
-$('ssh-keys-save').addEventListener('click', () => saveKeys(false));
-$('ssh-keys-reset').addEventListener('click', () => saveKeys(true));
+// Remove one key: a dialog asks for the web password (and code); on
+// success the key's row goes at once.
+let keyRemoval = null;
+function askRemoveKey(tr, k) {
+  keyRemoval = { tr, k };
+  $('key-dlg-name').textContent = k.comment || k.type;
+  $('key-dlg-fp').textContent = k.fingerprint;
+  $('key-dlg-pw').value = '';
+  $('key-dlg-code').value = '';
+  $('key-dlg-code').required = !!current.security.totp;
+  $('key-dlg-msg').textContent = '';
+  $('key-dlg').showModal();
+  $('key-dlg-pw').focus();
+}
+$('key-dlg-cancel').addEventListener('click', () => $('key-dlg').close());
+$('key-dlg-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!keyRemoval) return;
+  const { tr, k } = keyRemoval;
+  const btn = e.submitter;
+  if (btn) btn.disabled = true;
+  const res = await call('/api/settings/ssh/keys/remove', {
+    fingerprint: k.fingerprint,
+    webPassword: $('key-dlg-pw').value,
+    code: $('key-dlg-code').value.trim(),
+  }, $('key-dlg-msg'));
+  if (btn) btn.disabled = false;
+  $('key-dlg-pw').value = '';
+  $('key-dlg-code').value = '';
+  if (!res) return;
+  keyRemoval = null;
+  $('key-dlg').close();
+  tr.remove();
+  $('ssh-keys-msg').textContent = `Removed ${k.comment || k.fingerprint}.`;
+  loadSettings();
+});
+$('ssh-keys-save').addEventListener('click', addKeys);
 
 $('root-pw-form').addEventListener('submit', async (e) => {
   e.preventDefault();

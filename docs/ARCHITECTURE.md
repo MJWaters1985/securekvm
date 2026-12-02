@@ -184,7 +184,7 @@ Sections:
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
 | About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, glibc/GCC runtime texts in `licenses/`, Go and the vendored Go modules) |
-| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off) |
+| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); reset all settings |
 
 Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.
@@ -280,6 +280,17 @@ or replaced.
   device. The trade-off: anyone on the network during those 15 minutes
   could claim the device first, so set it up on a network you trust. The
   RM1PE has no screen or button that could prove physical presence instead.
+- **Settings reset:** holding the reset button for 10 seconds (the LED
+  blinks blue and white from two seconds in; letting go cancels), or
+  Settings → System with the password and code, deletes every setting
+  (passwords, two-factor, SSH and host keys, root password, network, time,
+  LED, audio, TLS certificate) and restarts into first-run setup. The audit
+  log, with an entry for the reset, and virtual-media images are kept. The
+  root helper reads the button's GPIO line (GPIO5 line 28, low while
+  pressed) directly, since GL's device tree wires it as an interrupt-only
+  key. Someone with physical access can therefore reset the device and
+  claim it during the setup window; physical access already allows that
+  through the serial console or the eMMC.
 - **Access:**
   - Web: password + TOTP, rate limiting, and an audit log.
   - SSH: **off by default**; turned on in Settings → Security, and only
@@ -462,7 +473,7 @@ SSH, and can never be bricked by an update.
    development flags such as `-no-sandbox`. `VARIANT=dev` adds them back
    (`configs/dev.fragment`, Go build tag `dev`), and its version string
    ends in `-dev`, shown on the About page.
-8. **Recovery.** A settings reset (from the UI, and by a held button at boot)
-   and a documented serial-console recovery path. Optional, owner-only
+8. **Recovery.** Settings reset: done (see Security model). Remaining: a
+   documented serial-console recovery path. Optional, owner-only
    instructions for Rockchip secure boot (OTP fuses: irreversible, never done
    by the installer).
