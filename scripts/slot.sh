@@ -12,10 +12,13 @@
 #   scripts/slot.sh install-b <host> <boot-b.img> <rootfs.squashfs>
 #   scripts/slot.sh install-a <host> <boot-a.img> <rootfs.squashfs>
 #   scripts/slot.sh restore-stock <host> <backup-dir>     put GL stock back
-#   scripts/slot.sh update <host> <dir>                  automatic update: dir has
-#                       boot-a.img, boot-b.img, rootfs.squashfs and version (out/rm1pe,
-#                       or a release folder); the device checks the new version in
-#                       slot B and installs it to A itself, or falls back to A
+#   scripts/slot.sh update <host> <bundle.skvm>          automatic update from a signed
+#                       bundle (make-bundle.sh): the device verifies it, checks the
+#                       new version in slot B and installs it to A itself, or
+#                       falls back to A
+#   scripts/slot.sh update <host> <dir>                  the same, unsigned, for
+#                       development: dir has boot-a.img, boot-b.img,
+#                       rootfs.squashfs and version (out/rm1pe or a release folder)
 #
 # This script only ever writes boot, recovery, backup and rootfs (and, for
 # update, /data/update); uboot, misc, media and factory are never touched
@@ -30,7 +33,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 die() { echo "slot.sh: $*" >&2; exit 1; }
-[ $# -ge 2 ] || { sed -n '2,27p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,31p' "$0" >&2; exit 2; }
 CMD=$1 HOST=$2
 shift 2
 SSH="ssh -o BatchMode=yes -o ForwardAgent=no -o ServerAliveInterval=5 -o ServerAliveCountMax=3 ${SLOT_SSH_OPTS:-} $HOST"
@@ -107,8 +110,18 @@ install-a)
 	write rootfs "$2"
 	write boot "$1" ;;
 update)
-	[ $# -eq 1 ] || die "update <host> <dir>"
+	[ $# -eq 1 ] || die "update <host> <bundle.skvm | dir>"
 	D=$1
+	if [ -f "$D" ]; then # a signed bundle: the device checks it (skvmd update)
+		[ "$(running_root)" = "$(dev rootfs)" ] || die "the device must be running slot A"
+		echo "== /data/upload.skvm <- $D ($(wc -c < "$D" | tr -d ' ') bytes)"
+		$SSH 'umask 077; cat > /data/upload.skvm && sync' < "$D"
+		[ "$($SSH 'sha256sum /data/upload.skvm' | cut -d' ' -f1)" = "$(sha "$D")" ] || die "upload corrupted"
+		$SSH 'skvmd update install /data/upload.skvm; rc=$?; rm -f /data/upload.skvm; exit $rc' || die "the device refused or failed to install it"
+		echo "follow it with: scripts/slot.sh status $HOST, or the audit log"
+		exit 0
+	fi
+	# A build folder, unsigned: development only (needs root over SSH).
 	for f in boot-a.img boot-b.img rootfs.squashfs version; do [ -s "$D/$f" ] || die "$D/$f missing"; done
 	v=$(head -n1 "$D/version")
 	echo "$v" | grep -qE '^[A-Za-z0-9._+-]+$' || die "bad version '$v'"

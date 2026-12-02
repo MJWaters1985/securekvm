@@ -210,7 +210,7 @@ follows in the next section.
 | User scripts run as root at boot, scheduled reboots and cron jobs | Ready-made places for malware to persist and run | None; the root filesystem is read-only |
 | SNMP and network discovery (mDNS) | Unauthenticated listeners that advertise the device | None by default |
 | Rewriting the HDMI bridge's flash (EDID/firmware updater at boot) | Can leave the HDMI input unusable, and runs closed tools against hardware the KVM depends on | The bridge's own EDID is used unchanged |
-| Online firmware update checks | Contacts a vendor server; updates were checked with MD5 (CVE-2026-32290) | Signed update bundles you upload (planned; Phase 2) |
+| Online firmware update checks | Contacts a vendor server; updates were checked with MD5 (CVE-2026-32290) | Signed update bundles installed on the device (`skvmd update`; the web upload page is still to come) |
 | Plain HTTP login, password SSH, a serial console without a password | Credentials in the clear, brute force, physical access without a password | HTTPS only (optional redirect from port 80), key-only SSH, password on the serial console |
 
 Features that are kept, with limits chosen for security:
@@ -265,9 +265,23 @@ or replaced.
 
 - **Root filesystem:** squashfs with dm-verity. The root hash lives in the
   signed FIT image.
-- **Updates:** RAUC bundles signed with the project key, installed to A/B slots
-  with automatic fallback. Nothing installs an unsigned image, and MD5 is
-  never used (cf. CVE-2026-32290).
+- **Updates:** signed bundles (`skvmd update`; format in
+  `skvmd/update/bundle.go`, keys in `keys/README.md`), installed to A/B
+  slots with automatic fallback. The device trusts offline root
+  certificates built into its image; each bundle carries a signing
+  certificate issued by such a root (code-signing use only, not revoked)
+  and an ECDSA P-384/SHA-384 signature over a manifest that lists the size
+  and SHA-256 of every image. The manifest is checked before anything is
+  written, and each image is checked against it while it is written and
+  again when read back. Bundles for another board, with unknown fields or
+  members, or with a lower rollback index than the running version (unless
+  the owner overrides it) are refused. The signing key starts as an
+  encrypted file and moves to a YubiKey without any device change. The
+  verification is in the existing Go service rather than RAUC, which would
+  add glib and OpenSSL to the device. MD5 is never used (cf.
+  CVE-2026-32290). Root over SSH can still write unsigned images
+  (`slot.sh update <dir>`, for development), as root can do anything; the
+  signature is what stands between the web upload and the slots.
 - **First run:** no password ships with the image. While no admin password
   exists, and only for the first 15 minutes after the device starts
   (measured on the boot clock, so restarting the service does not reopen
@@ -361,8 +375,10 @@ Implications:
   `kernel-build.sh` and `build-fit.sh`). Settings (`userdata`) and
   virtual-media images (`media`) are shared and survive both.
 - **Updating, with automatic fallback** (`skvm-update` on the device;
-  `scripts/slot.sh update <host> <dir>` stages a build over SSH, and the
-  web upload of signed bundles will use the same path):
+  `skvmd update install <bundle>` verifies a signed bundle and stages it;
+  `scripts/slot.sh update <host> <bundle.skvm>` uploads one over SSH and
+  runs it, `slot.sh update <host> <dir>` stages an unsigned development
+  build; the web upload will use the same path):
   1. The new build is written to slot B (`backup`, `recovery`), its slot-A
      kernel to `/data/update/boot-a.img`, and `/data/update/state` records
      the expected version and checksums (`skvm-update stage`). Slot A keeps
@@ -470,13 +486,14 @@ SSH, and can never be bricked by an update.
    so kernel and root filesystem are bound together inside one FIT. Any
    modified block makes the read fail and the device restart into the other
    slot.
-3. **Signed update bundles.** One file per release: FIT + verity rootfs +
-   manifest, signed with the offline project key (Ed25519). Uploaded on a new
-   **System → Firmware update** settings page (no SSH), verified on the
-   device, written to the inactive slot, booted once on trial. skvmd marks
-   the slot good only after it is serving the UI; otherwise the next boot
-   falls back. Version counter prevents downgrades to known-vulnerable
-   releases (with an explicit owner override).
+3. **Signed update bundles.** Bundles and signing done (`skvmd update`,
+   `scripts/make-bundle.sh`, `scripts/signing.sh`, `keys/README.md`):
+   one file per release with both kernels, the root filesystem and a
+   manifest signed by a key certified by an offline root (ECDSA P-384), and
+   a rollback index. Still to do: the release root key itself (made by the
+   owner offline), and a **System → Firmware update** settings page (no
+   SSH) that uploads a bundle and hands it to the root helper, which
+   verifies and stages it as `skvmd update install` does.
 4. **Installer.** Runs from stock firmware over SSH: refuses unknown models
    and firmware versions, checks the boot chain against GL's published
    hashes, backs up every partition it changes (with checksums verified on

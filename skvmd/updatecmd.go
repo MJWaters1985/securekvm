@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"skvmd/audit"
+	"skvmd/priv"
+	"skvmd/sandbox"
+	"skvmd/update"
+)
+
+const (
+	updateRootsDir = "/etc/securekvm/update-roots" // trusted root certificates (*.pem)
+	updateRevoked  = "/etc/securekvm/update-revoked"
+	releaseFile    = "/etc/securekvm-release"
+	updateDir      = "/data/update" // shared with skvm-update
+	updateLock     = "/run/skvm-update.lock"
+)
+
+// updateCmd: skvmd update verify|install [-allow-downgrade] <bundle>
+func updateCmd(args []string) {
+	if len(args) < 1 || (args[0] != "verify" && args[0] != "install") {
+		fmt.Fprintln(os.Stderr, "usage: skvmd update verify|install [-allow-downgrade] <bundle>")
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("update "+args[0], flag.ExitOnError)
+	downgrade := fs.Bool("allow-downgrade", false, "accept a bundle with a lower rollback index than the installed version")
+	data := fs.String("data", "/data/skvmd", "state directory (audit log)")
+	_ = fs.Parse(args[1:])
+	if fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: skvmd update verify|install [-allow-downgrade] <bundle>")
+		os.Exit(2)
+	}
+	pol, err := devicePolicy()
+	if err != nil {
+		fatal(err)
+	}
+	pol.AllowDowngrade = *downgrade
+	path := fs.Arg(0)
+	if args[0] == "verify" {
+		m, signer, err := verifyBundle(path, pol)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Printf("valid: SecureKVM %s for %s (rollback index %d), signed by %q\n", m.Version, m.Board, m.Rollback, signer)
+		return
+	}
+	v, err := installBundle(path, pol, audit.Open(*data, nil))
+	chownAudit(*data)
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Printf("version %s written to slot B; the device restarts into it, checks it, and installs it or returns to the installed version\n", v)
+}
+
+func chownAudit(dir string) {
+	if uid, gid, err := sandbox.Lookup(priv.User); err == nil { // keep the log the service's
+		for _, f := range []string{"audit.log", "audit.log.1"} {
+			_ = os.Chown(filepath.Join(dir, f), uid, gid)
+		}
+	}
+}
+
+// devicePolicy is what this device accepts: its trusted roots and revoked
+// signers (built into the image), board, hardware and rollback index.
+func devicePolicy() (update.Policy, error) {
+	p := update.Policy{Revoked: map[string]bool{}}
+	certs, _ := filepath.Glob(filepath.Join(updateRootsDir, "*.pem"))
+	for _, f := range certs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return p, err
+		}
+		for blk, rest := pem.Decode(b); blk != nil; blk, rest = pem.Decode(rest) {
+			c, err := x509.ParseCertificate(blk.Bytes)
+			if err != nil {
+				return p, fmt.Errorf("%s: %w", f, err)
+			}
+			if p.Roots == nil {
+				p.Roots = x509.NewCertPool()
+			}
+			p.Roots.AddCert(c)
+		}
+	}
+	if b, err := os.ReadFile(updateRevoked); err == nil {
+		for _, l := range strings.Fields(string(b)) {
+			p.Revoked[strings.ToLower(l)] = true
+		}
+	}
+	rel, err := os.ReadFile(releaseFile)
+	if err != nil {
+		return p, err
+	}
+	for _, l := range strings.Split(string(rel), "\n") {
+		k, v, _ := strings.Cut(l, "=")
+		switch k {
+		case "SECUREKVM_BOARD":
+			p.Board = v
+		case "SECUREKVM_ROLLBACK":
+			p.Rollback, _ = strconv.Atoi(v)
+		}
+	}
+	if dt, err := os.ReadFile("/proc/device-tree/compatible"); err == nil {
+		for _, c := range strings.Split(string(dt), "\x00") {
+			if c != "" {
+				p.Compatible = append(p.Compatible, c)
+			}
+		}
+	}
+	// The clock may not be set yet (no network time): never judge
+	// certificates by a time before this image was built.
+	p.Now = time.Now()
+	if st, err := os.Stat(releaseFile); err == nil && st.ModTime().After(p.Now) {
+		p.Now = st.ModTime()
+	}
+	return p, nil
+}
+
+func signerName(c *x509.Certificate) string {
+	fp := sha256.Sum256(c.Raw)
+	return fmt.Sprintf("%s, %s", c.Subject.CommonName, hex.EncodeToString(fp[:8]))
+}
+
+func verifyBundle(path string, p update.Policy) (update.Manifest, string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return update.Manifest{}, "", err
+	}
+	defer f.Close()
+	b, err := update.Open(bufio.NewReaderSize(f, 1<<20), p)
+	if err != nil {
+		return update.Manifest{}, "", err
+	}
+	for {
+		_, r, err := b.Next()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return b.Manifest, signerName(b.Signer), nil
+			}
+			return update.Manifest{}, "", err
+		}
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			return update.Manifest{}, "", err
+		}
+	}
+}
+
+// partition finds /dev/mmcblk0pN by its GPT name.
+func partition(name string) (string, error) {
+	us, _ := filepath.Glob("/sys/class/block/mmcblk0p*/uevent")
+	for _, u := range us {
+		b, err := os.ReadFile(u)
+		if err != nil {
+			continue
+		}
+		if strings.Contains("\n"+string(b), "\nPARTNAME="+name+"\n") {
+			return "/dev/" + filepath.Base(filepath.Dir(u)), nil
+		}
+	}
+	return "", fmt.Errorf("partition %s not found", name)
+}
+
+func mounted(dev string) bool {
+	b, _ := os.ReadFile("/proc/mounts")
+	return strings.Contains("\n"+string(b), "\n"+dev+" ")
+}
+
+// installBundle verifies the bundle, writes it to slot B and hands over to
+// skvm-update, which restarts into slot B to check it.
+func installBundle(path string, p update.Policy, log *audit.Log) (string, error) {
+	lock, err := os.OpenFile(updateLock, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return "", errors.New("another update is being installed")
+	}
+	rootfs, err := partition("rootfs")
+	if err != nil {
+		return "", err
+	}
+	backup, err := partition("backup")
+	if err != nil {
+		return "", err
+	}
+	recovery, err := partition("recovery")
+	if err != nil {
+		return "", err
+	}
+	cmdline, _ := os.ReadFile("/proc/cmdline")
+	if !strings.Contains(" "+strings.TrimSpace(string(cmdline))+" ", " root="+rootfs+" ") {
+		return "", errors.New("updates are installed from the installed version (slot A); this is the test slot")
+	}
+	if mounted(backup) {
+		return "", fmt.Errorf("slot B's root filesystem (%s) is in use", backup)
+	}
+	if _, err := os.Stat(filepath.Join(updateDir, "state")); err == nil {
+		return "", errors.New("an update is already in progress (skvm-update status)")
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := update.Open(bufio.NewReaderSize(f, 1<<20), p)
+	if err != nil {
+		log.Record("update_refused", "", err.Error())
+		return "", err
+	}
+	m := b.Manifest
+	log.Record("update_verified", "", fmt.Sprintf("version %s, signed by %s; writing it to slot B", m.Version, signerName(b.Signer)))
+	if err := os.RemoveAll(updateDir); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(updateDir, 0o700); err != nil {
+		return "", err
+	}
+	w, err := update.Install(b, update.Targets{Rootfs: backup, BootB: recovery, BootA: filepath.Join(updateDir, "boot-a.img")})
+	if err != nil {
+		os.RemoveAll(updateDir)
+		log.Record("update_failed", "", fmt.Sprintf("writing version %s to slot B: %v", m.Version, err))
+		return "", err
+	}
+	syscall.Sync()
+	cmd := exec.Command("/usr/sbin/skvm-update", "stage", m.Version, strconv.FormatInt(w.RootfsSize, 10), w.RootfsSHA256)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		os.RemoveAll(updateDir)
+		return "", fmt.Errorf("staging the update: %w", err)
+	}
+	return m.Version, nil
+}

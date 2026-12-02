@@ -12,6 +12,9 @@
 //	skvmd totp disable    stop requiring it
 //	skvmd boot-test-slot  restart into the test slot (B) once; the next
 //	                      reboot or power cycle returns to the installed slot
+//	skvmd update verify <bundle>   check a signed update bundle
+//	skvmd update install <bundle>  check it, write it to slot B and start
+//	                      the automatic update (skvm-update)
 package main
 
 import (
@@ -61,13 +64,15 @@ func main() {
 		totp(os.Args[2:])
 	case "boot-test-slot":
 		bootTestSlot(os.Args[2:])
+	case "update":
+		updateCmd(os.Args[2:])
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd privd [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir] | skvmd boot-test-slot")
+	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd privd [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir] | skvmd boot-test-slot | skvmd update verify|install <bundle>")
 	os.Exit(2)
 }
 

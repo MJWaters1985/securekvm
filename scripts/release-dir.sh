@@ -6,7 +6,8 @@
 # Needs out/<board>/boot-a.img, boot-b.img and rootfs.squashfs from the same
 # build (build-image.sh, then kernel-build.sh + build-fit.sh for SLOT=a and b).
 # The folder also carries install.sh, uninstall.sh and rkfw-list.py, and a
-# SHA256SUMS over everything. (Signing comes with the update work.)
+# SHA256SUMS over everything. Signed update bundles for installed devices
+# come from scripts/make-bundle.sh.
 set -eu
 cd "$(dirname "$0")/.."
 BOARD=${1:-rm1pe}

@@ -39,6 +39,7 @@ make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
 mkdir -p out/$BOARD
 cp "$O/images/rootfs.squashfs" out/$BOARD/
 sed -n 's/^SECUREKVM_VERSION=//p' "$O/target/etc/securekvm-release" > out/$BOARD/version
+cp "$O/target/etc/securekvm-release" out/$BOARD/securekvm-release # board, version, rollback (make-bundle.sh)
 size=$(stat -c%s out/$BOARD/rootfs.squashfs)
 echo "rootfs.squashfs ($VARIANT): $size bytes"
 # Phase 1 test layout puts the root on the 32 MiB 'backup' partition.

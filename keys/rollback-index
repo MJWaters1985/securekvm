@@ -1,0 +1,4 @@
+# Rollback index of the next release: devices refuse update bundles whose
+# index is lower than the running version's (see keys/README.md). Raise it
+# when a release fixes a security problem that must not be undone.
+0

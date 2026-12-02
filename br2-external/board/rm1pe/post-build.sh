@@ -69,7 +69,28 @@ fi
     [ "$variant" = release ] || v="$v-$variant"
     echo "SECUREKVM_VERSION=$v"
     echo "SECUREKVM_VARIANT=$variant"
+    # Update bundles with a lower rollback index are refused (keys/README.md)
+    r=$(grep -v '^#' "$SRC/keys/rollback-index" | head -n1)
+    case "$r" in ''|*[!0-9]*) echo "post-build: keys/rollback-index is not a number" >&2; exit 1 ;; esac
+    echo "SECUREKVM_ROLLBACK=$r"
 } > "$TARGET/etc/securekvm-release"
+
+# Roots trusted for signed update bundles (public certificates; the keys
+# stay offline). Development images also trust device/update-roots/.
+rm -rf "$TARGET/etc/securekvm/update-roots" "$TARGET/etc/securekvm/update-revoked"
+install -d -m 0755 "$TARGET/etc/securekvm/update-roots"
+roots="$SRC/keys/update-roots"
+[ "$variant" = release ] || roots="$roots $DEV/update-roots"
+for d in $roots; do
+    for c in "$d"/*.pem; do
+        [ -f "$c" ] || continue
+        grep -q 'PRIVATE KEY' "$c" && { echo "post-build: $c contains a private key" >&2; exit 1; }
+        install -m 0644 "$c" "$TARGET/etc/securekvm/update-roots/"
+    done
+done
+[ ! -f "$SRC/keys/update-revoked" ] || install -m 0644 "$SRC/keys/update-revoked" "$TARGET/etc/securekvm/update-revoked"
+ls "$TARGET/etc/securekvm/update-roots/"*.pem >/dev/null 2>&1 ||
+    echo "post-build: WARNING: no update root certificate; this image will refuse every update bundle" >&2
 
 # Component licenses for the About page (scripts/collect-licenses.py; the
 # first pass of build-image.sh runs before they are collected)
