@@ -1,0 +1,186 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Updates with automatic fallback (RM1PE A/B slots, see docs/ARCHITECTURE.md).
+#
+#   skvm-update stage <version>   after a new build was written to slot B
+#                                 (recovery + backup partitions) and its slot-A
+#                                 kernel to /data/update/boot-a.img: record
+#                                 what to expect and start slot B once
+#   skvm-update boot              run at every start (S99update), in the
+#                                 background: finishes or abandons an update
+#   skvm-update status            prints the update state
+#
+# The new version proves itself in slot B, which is started once (a reboot
+# or power cycle in between returns to the running version in slot A). In
+# slot B it checks itself: the expected version, both skvmd processes
+# running and staying up, HTTPS listening, an IPv4 address. If that fails it
+# restarts into slot A. If it passes it copies itself to slot A with the
+# bootloader's persistent "boot-recovery" switch set in misc, so a power cut
+# while slot A is half-written still starts slot B, which then finishes the
+# copy. The switch is cleared only after slot A is written and verified.
+set -u
+STATE=/data/update/state
+DIR=/data/update
+AUDIT=/data/skvmd/audit.log
+MISC_CMD_OFFSET=16384 # bootloader message in misc; its first 32 bytes are the command
+
+log() { logger -t skvm-update "$*" 2>/dev/null; echo "skvm-update: $*" >&2; }
+
+audit() { # event detail
+	t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	up=$(cut -d' ' -f1 /proc/uptime)
+	case "$t" in 19*|200*|201*|202[0-5]*) extra=",\"uptime\":${up%.*}" ;; *) extra= ;; esac
+	d=$(printf '%s' "$2" | tr -d '"\\\000-\037')
+	printf '{"time":"%s","event":"%s","detail":"%s"%s}\n' "$t" "$1" "$d" "$extra" >> "$AUDIT"
+	chown skvm:skvm "$AUDIT" 2>/dev/null # the web service's log
+	log "$1: $d"
+}
+
+part() {
+	for u in /sys/class/block/mmcblk0p*/uevent; do
+		grep -qx "PARTNAME=$1" "$u" && { echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"; return 0; }
+	done
+	return 1
+}
+
+running_slot() {
+	r=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p')
+	case "$r" in "$(part rootfs)") echo A ;; "$(part backup)") echo B ;; *) echo "?" ;; esac
+}
+
+switch_get() { dd if="$(part misc)" bs=1 skip=$MISC_CMD_OFFSET count=13 2>/dev/null; }
+switch_set() {
+	m=$(part misc) || return 1
+	printf 'boot-recovery' | dd of="$m" bs=1 seek=$MISC_CMD_OFFSET conv=notrunc,fsync 2>/dev/null
+	sync
+	[ "$(switch_get)" = boot-recovery ]
+}
+switch_clear() {
+	m=$(part misc) || return 1
+	dd if=/dev/zero of="$m" bs=1 seek=$MISC_CMD_OFFSET count=32 conv=notrunc,fsync 2>/dev/null
+	sync
+	[ -z "$(dd if="$m" bs=1 skip=$MISC_CMD_OFFSET count=32 2>/dev/null | tr -d '\000')" ]
+}
+
+get() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -n1; }
+set_state() { # key value
+	tmp=$STATE.new
+	grep -v "^$1=" "$STATE" > "$tmp" 2>/dev/null || :
+	echo "$1=$2" >> "$tmp"
+	sync "$tmp" 2>/dev/null
+	mv "$tmp" "$STATE"
+	sync
+}
+finish() { rm -rf "$DIR"; sync; }
+
+sha_of() { # device-or-file length
+	head -c "$2" "$1" | sha256sum | cut -d' ' -f1
+}
+
+# The new version checks itself in slot B. Up to 3 minutes for everything to
+# come up, then the services must stay up (same processes) for 30 s.
+healthy() {
+	want=$(get VERSION)
+	have=$(sed -n 's/^SECUREKVM_VERSION=//p' /etc/securekvm-release)
+	[ "$have" = "$want" ] || { why="running version '$have', expected '$want'"; return 1; }
+	end=$(( $(cut -d. -f1 /proc/uptime) + 180 ))
+	while :; do
+		pids=$(pidof skvmd)
+		https=no
+		grep -qiE '^ *[0-9]+: [0-9A-F]+:01BB [0-9A-F]+:0000 0A' /proc/net/tcp /proc/net/tcp6 2>/dev/null && https=yes
+		ip -4 addr show eth0 2>/dev/null | grep -q 'inet ' && net=yes || net=no
+		[ "$(echo $pids | wc -w)" -ge 2 ] && [ $https = yes ] && [ $net = yes ] && break
+		if [ "$(cut -d. -f1 /proc/uptime)" -ge $end ]; then
+			why="not ready within 3 minutes (skvmd: $(echo $pids | wc -w) of 2, https: $https, network: $net)"
+			return 1
+		fi
+		sleep 5
+	done
+	sleep 30
+	[ "$(pidof skvmd)" = "$pids" ] || { why="skvmd restarted during the check"; return 1; }
+	return 0
+}
+
+# Copy slot B to slot A. Idempotent: a power cut anywhere restarts slot B
+# (the switch stays set) and this runs again.
+promote() {
+	set_state STATE promoting
+	switch_set || { audit update_failed "could not set the bootloader switch"; return 1; }
+	size=$(get ROOTFS_SIZE) rsha=$(get ROOTFS_SHA) bsize=$(get BOOTA_SIZE) bsha=$(get BOOTA_SHA)
+	b=$(part backup) r=$(part rootfs) k=$(part boot)
+	[ "$(sha_of "$DIR/boot-a.img" "$bsize")" = "$bsha" ] || { audit update_failed "the staged slot-A kernel is damaged"; return 1; }
+	dd if="$b" of="$r" bs=1M count=$(( (size + 1048575) / 1048576 )) conv=fsync 2>/dev/null; sync
+	echo 3 > /proc/sys/vm/drop_caches
+	[ "$(sha_of "$r" "$size")" = "$rsha" ] || { audit update_failed "slot A's root filesystem did not verify"; return 1; }
+	dd if="$DIR/boot-a.img" of="$k" bs=1M conv=fsync 2>/dev/null; sync
+	echo 3 > /proc/sys/vm/drop_caches
+	[ "$(sha_of "$k" "$bsize")" = "$bsha" ] || { audit update_failed "slot A's kernel did not verify"; return 1; }
+	audit update_installed "version $(get VERSION) checked out in slot B and is now installed in slot A"
+	finish
+	switch_clear || log "could not clear the bootloader switch"
+	return 0
+}
+
+restart() { sync; sleep 1; reboot; }
+
+case "${1:-}" in
+stage)
+	v=${2:?version}
+	[ "$(running_slot)" = A ] || { echo "skvm-update: stage from slot A" >&2; exit 1; }
+	[ -s "$DIR/boot-a.img" ] || { echo "skvm-update: $DIR/boot-a.img missing" >&2; exit 1; }
+	size=${3:?rootfs size} rsha=${4:?rootfs sha256}
+	bsize=$(wc -c < "$DIR/boot-a.img")
+	[ "$(sha_of "$(part backup)" "$size")" = "$rsha" ] || { echo "skvm-update: slot B's root filesystem doesn't match" >&2; exit 1; }
+	umask 077
+	printf 'STATE=trial\nVERSION=%s\nROOTFS_SIZE=%s\nROOTFS_SHA=%s\nBOOTA_SIZE=%s\nBOOTA_SHA=%s\n' \
+		"$v" "$size" "$rsha" "$bsize" "$(sha_of "$DIR/boot-a.img" "$bsize")" > "$STATE"
+	sync
+	audit update_staged "version $v written to slot B; starting it once to check it"
+	# Return first, so whoever staged it (over SSH) isn't cut off.
+	(sleep 2; skvmd boot-test-slot) </dev/null >/dev/null 2>&1 &
+	echo "skvm-update: restarting into slot B in 2 seconds" ;;
+boot)
+	slot=$(running_slot)
+	st=$(get STATE)
+	if [ -z "$st" ]; then
+		# No update in progress; a leftover switch (interrupted cleanup) goes.
+		if [ -n "$(switch_get | tr -d '\000')" ]; then
+			switch_clear && log "cleared a leftover bootloader switch"
+			[ "$slot" = B ] && restart
+		fi
+		exit 0
+	fi
+	case "$slot.$st" in
+	B.trial)
+		if healthy; then
+			promote && restart
+			# promote failed: stay off the half-written slot A until fixed
+			log "promotion failed; staying in slot B (the bootloader switch keeps starting it)"
+		else
+			audit update_failed "version $(get VERSION) failed its check in slot B: $why; back to the installed version"
+			finish
+			switch_clear
+			restart
+		fi ;;
+	B.promoting)
+		log "finishing an interrupted installation"
+		promote && restart ;;
+	A.trial)
+		audit update_failed "version $(get VERSION) did not start or did not finish its check in slot B; the installed version is running"
+		finish ;;
+	A.promoting)
+		# Promotion began (state written) but the switch never got set, so
+		# slot A was not touched: drop the update.
+		audit update_failed "installing version $(get VERSION) was interrupted before slot A was written; the installed version is running"
+		finish ;;
+	*)
+		log "unexpected state '$st' in slot $slot"; finish ;;
+	esac ;;
+status)
+	echo "slot: $(running_slot)"
+	echo "switch: $( [ -n "$(switch_get | tr -d '\000')" ] && echo set || echo clear)"
+	[ -f "$STATE" ] && cat "$STATE" || echo "no update in progress" ;;
+*)
+	sed -n '4,13p' "$0" >&2; exit 2 ;;
+esac

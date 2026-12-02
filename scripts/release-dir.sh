@@ -11,14 +11,14 @@ set -eu
 cd "$(dirname "$0")/.."
 BOARD=${1:-rm1pe}
 O=out/$BOARD
-for f in boot-a.img boot-b.img rootfs.squashfs; do
+for f in boot-a.img boot-b.img rootfs.squashfs version; do
 	[ -s "$O/$f" ] || { echo "release-dir: $O/$f missing" >&2; exit 1; }
 done
 v=$(git describe --always --dirty 2>/dev/null || head -n1 .version 2>/dev/null || echo unknown)
 R=out/release/$BOARD-$v
 rm -rf "$R"
 mkdir -p "$R"
-cp "$O/boot-a.img" "$O/boot-b.img" "$O/rootfs.squashfs" "$R/"
+cp "$O/boot-a.img" "$O/boot-b.img" "$O/rootfs.squashfs" "$O/version" "$R/"
 cp scripts/install.sh scripts/uninstall.sh scripts/rkfw-list.py "$R/"
 chmod 755 "$R/install.sh" "$R/uninstall.sh" "$R/rkfw-list.py"
 (cd "$R" && for f in *; do

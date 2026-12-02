@@ -12,9 +12,15 @@
 #   scripts/slot.sh install-b <host> <boot-b.img> <rootfs.squashfs>
 #   scripts/slot.sh install-a <host> <boot-a.img> <rootfs.squashfs>
 #   scripts/slot.sh restore-stock <host> <backup-dir>     put GL stock back
+#   scripts/slot.sh update <host> <dir>                  automatic update: dir has
+#                       boot-a.img, boot-b.img, rootfs.squashfs and version (out/rm1pe,
+#                       or a release folder); the device checks the new version in
+#                       slot B and installs it to A itself, or falls back to A
 #
-# Only boot, recovery, backup and rootfs are ever written; uboot, misc,
-# userdata (settings), media and factory are never touched. Every write is
+# This script only ever writes boot, recovery, backup and rootfs (and, for
+# update, /data/update); uboot, misc, media and factory are never touched
+# here. During an automatic update the device itself sets and clears the
+# bootloader switch in misc (see skvm-update). Every write is
 # checked by reading it back. <host> is user@host; extra ssh options can be
 # given in SLOT_SSH_OPTS.
 #
@@ -24,10 +30,10 @@ set -eu
 cd "$(dirname "$0")/.."
 
 die() { echo "slot.sh: $*" >&2; exit 1; }
-[ $# -ge 2 ] || { sed -n '2,23p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,27p' "$0" >&2; exit 2; }
 CMD=$1 HOST=$2
 shift 2
-SSH="ssh -o BatchMode=yes -o ForwardAgent=no ${SLOT_SSH_OPTS:-} $HOST"
+SSH="ssh -o BatchMode=yes -o ForwardAgent=no -o ServerAliveInterval=5 -o ServerAliveCountMax=3 ${SLOT_SSH_OPTS:-} $HOST"
 sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 
 # Partition name -> /dev node, via sysfs (works without /dev/block/by-name).
@@ -100,6 +106,23 @@ install-a)
 	[ "$(running_root)" != "$(dev rootfs)" ] || die "running from slot A; boot slot B first"
 	write rootfs "$2"
 	write boot "$1" ;;
+update)
+	[ $# -eq 1 ] || die "update <host> <dir>"
+	D=$1
+	for f in boot-a.img boot-b.img rootfs.squashfs version; do [ -s "$D/$f" ] || die "$D/$f missing"; done
+	v=$(head -n1 "$D/version")
+	echo "$v" | grep -qE '^[A-Za-z0-9._+-]+$' || die "bad version '$v'"
+	[ "$(running_root)" = "$(dev rootfs)" ] || die "the device must be running slot A"
+	$SSH 'test -x /usr/sbin/skvm-update' || die "the installed version has no skvm-update; use install-b/install-a once"
+	write backup "$D/rootfs.squashfs"
+	write recovery "$D/boot-b.img"
+	echo "== /data/update/boot-a.img <- $D/boot-a.img"
+	$SSH 'umask 077; rm -rf /data/update; mkdir -p /data/update; cat > /data/update/boot-a.img && sync' < "$D/boot-a.img"
+	[ "$($SSH 'sha256sum /data/update/boot-a.img' | cut -d' ' -f1)" = "$(sha "$D/boot-a.img")" ] || die "upload of boot-a.img corrupted"
+	size=$(wc -c < "$D/rootfs.squashfs" | tr -d ' ')
+	$SSH "skvm-update stage '$v' $size $(sha "$D/rootfs.squashfs")" || die "staging failed"
+	echo "staged $v: the device restarts into slot B, checks itself, and installs to slot A or falls back."
+	echo "follow it with: scripts/slot.sh status $HOST, or the audit log" ;;
 restore-stock)
 	[ $# -eq 1 ] || die "restore-stock <host> <backup-dir>"
 	B=$1

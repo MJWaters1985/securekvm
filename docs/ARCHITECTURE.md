@@ -360,13 +360,38 @@ Implications:
   (`kernel/slot-a.config`, `kernel/slot-b.config`; `SLOT=a|b` for
   `kernel-build.sh` and `build-fit.sh`). Settings (`userdata`) and
   virtual-media images (`media`) are shared and survive both.
-- **Updating:** `scripts/slot.sh install-b` writes a new build to slot B,
-  `slot.sh test-b` (or `skvmd boot-test-slot` on the device) boots it once.
-  Any reboot or power cycle returns to slot A, so a build that does not come
-  up costs nothing. Only a build that worked in B is written to A
-  (`slot.sh install-a` with the slot-A FIT of the same build). `slot.sh`
-  only ever writes `boot`, `recovery`, `backup` and `rootfs`, never the slot
-  it is running from, and verifies every write by reading it back.
+- **Updating, with automatic fallback** (`skvm-update` on the device;
+  `scripts/slot.sh update <host> <dir>` stages a build over SSH, and the
+  web upload of signed bundles will use the same path):
+  1. The new build is written to slot B (`backup`, `recovery`), its slot-A
+     kernel to `/data/update/boot-a.img`, and `/data/update/state` records
+     the expected version and checksums (`skvm-update stage`). Slot A keeps
+     running the installed version and is not touched.
+  2. Slot B is started once (the Rockchip reboot reason, cleared by U-Boot
+     after one use: any later reboot or power cycle returns to slot A).
+  3. In slot B, `S99update` checks the new version: the version it expects,
+     both skvmd processes up, HTTPS listening and an IPv4 address within 3
+     minutes, then the same processes still running 30 s later. A hang is
+     ended by the hardware watchdog, which also returns to slot A.
+  4. If the check fails, the reason goes to the audit log
+     (`update_failed`) and the device restarts into slot A.
+  5. If it passes, slot B sets the bootloader's persistent switch: the
+     `boot-recovery` command in the bootloader message in `misc` (16 KiB in,
+     first 32 bytes; stock U-Boot reports "boot mode: recovery (misc)").
+     With it set, every start goes to slot B, so a power cut while slot A is
+     being written restarts slot B, which finishes the copy. Slot B then
+     writes slot A (`rootfs` from `backup`, `boot` from the staged kernel),
+     verifies both, records `update_installed`, clears the switch and
+     restarts into slot A.
+  6. Found at a start in slot A, a pending check means slot B never
+     finished it (power cut, hang): recorded as failed, the update dropped.
+  Tested on an RM1PE: two good updates, a bad one (the check failed, slot A
+  unchanged), a power cut while slot A was half-written (simulated by
+  wiping the start of `boot`: slot B started and repaired it), and a power
+  cut during the check. Only the command field of `misc` is ever written;
+  the rest (Rockchip's A/B metadata, stock's update path) is left as is.
+  `slot.sh install-b` / `test-b` / `install-a` remain for testing a build
+  by hand before it is installed.
 - **Back to stock:** `slot.sh restore-stock` writes the owner's verified
   stock `boot` and `rootfs` backups to slot A (run from slot B). GL's
   official images are a second source.
@@ -406,13 +431,14 @@ Implications:
   `--keep-settings`), and reboots into stock. `backup` keeps SecureKVM's
   root filesystem (stock doesn't use it); stock's SSH host key differs.
   `slot.sh restore-stock` remains for a developer's own backups.
-- **Remaining risk:** no automatic fallback if slot A itself stops booting
-  (U-Boot has no boot counter here). A serial console (3.3 V UART) is the
-  dependable recovery path. The vendor's web failsafe and USB Maskrom are
-  unreliable on these boards while the boot chain is intact (see
-  `macpit/glkvm-rm1pe-kernel` docs/recovery.md); Maskrom must be forced in
-  hardware. Phase 2 replaces this with signed bundles, dm-verity and a
-  boot-success check.
+- **Remaining risk:** an update is proven in slot B before slot A is
+  written, so slot A only ever gets a build that just ran. A slot A that
+  breaks for another reason (eMMC fault, a change outside the updater) has
+  no automatic fallback, since U-Boot has no boot counter. A serial
+  console (3.3 V UART) is the dependable recovery path then. The vendor's
+  web failsafe and USB Maskrom are unreliable on these boards while the boot
+  chain is intact (see `macpit/glkvm-rm1pe-kernel` docs/recovery.md);
+  Maskrom must be forced in hardware.
 
 ## Phases
 
@@ -437,10 +463,8 @@ SSH, and can never be bricked by an update.
 
 1. **Permanent A/B layout.** Done for the RM1PE (see Install and recovery):
    A on `boot`+`rootfs`, B on `recovery`+`backup`, settings on `userdata`.
-   Remaining: a persistent slot switch and a boot-success fallback; find
-   which mechanism the stock U-Boot honours (Rockchip A/B metadata in
-   `misc`, or the `boot-recovery` bootloader message), since the boot chain
-   stays untouched.
+   Automatic fallback: done (`skvm-update`, the `boot-recovery` bootloader
+   message as a persistent switch; see Install and recovery).
 2. **dm-verity root.** The squashfs gets a verity hash tree; its root hash
    goes on the built-in kernel command line (`dm-mod.create=`, no initramfs),
    so kernel and root filesystem are bound together inside one FIT. Any

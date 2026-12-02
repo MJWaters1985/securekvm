@@ -1,0 +1,5 @@
+#!/bin/sh
+# Finish or abandon an update in progress (see /usr/sbin/skvm-update). Runs in
+# the background: in slot B it waits for the services to come up and check out.
+[ "$1" = start ] || exit 0
+/usr/sbin/skvm-update boot </dev/null >/dev/null 2>&1 &
