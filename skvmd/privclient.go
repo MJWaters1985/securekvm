@@ -90,6 +90,19 @@ func (p *privAPI) LEDReady() error      { return p.c.Call("led.ready", nil, nil)
 
 func (p *privAPI) ResetSettings() error { return p.c.Call("settings.reset", nil, nil) }
 
+// VerifyUpdate has privd check the uploaded bundle (firmwareUpload).
+func (p *privAPI) VerifyUpdate() (info bundleInfo, err error) {
+	err = p.c.Call("update.verify", nil, &info)
+	return
+}
+
+// InstallUpdate has privd install the uploaded bundle if its digest is
+// digest; the device then restarts into the new version to check it.
+func (p *privAPI) InstallUpdate(digest string) (version string, err error) {
+	err = p.c.Call("update.install", map[string]string{"digest": digest}, &version)
+	return
+}
+
 func (p *privAPI) Events() (ev []priv.Event) { p.get("events", &ev); return }
 
 // privGadget attaches virtual media through privd. Each change re-binds the

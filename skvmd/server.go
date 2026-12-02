@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -52,6 +53,8 @@ type server struct {
 	inputMode func() string
 	legal     *about.Legal
 	typer     *hid.Typer // nil without a USB keyboard
+	// firmwareMu: one firmware upload or install at a time
+	firmwareMu sync.Mutex
 }
 
 // staticHandler serves the embedded page. The files carry no modification
@@ -124,6 +127,9 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/audio", s.requireAuth(s.handleSetAudio))
 	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
 	mux.HandleFunc("POST /api/settings/reset", s.requireAuth(s.handleReset))
+	mux.HandleFunc("PUT /api/settings/firmware", s.requireAuth(s.handleFirmwareUpload))
+	mux.HandleFunc("POST /api/settings/firmware/install", s.requireAuth(s.handleFirmwareInstall))
+	mux.HandleFunc("POST /api/settings/firmware/discard", s.requireAuth(s.handleFirmwareDiscard))
 	mux.HandleFunc("GET /api/about", s.requireAuth(s.handleAbout))
 	mux.HandleFunc("GET /api/about/text/{id}", s.requireAuth(s.handleAboutText))
 	mux.HandleFunc("POST /api/settings/ssh/auth", s.requireAuth(s.handleSSHAuth))
@@ -412,8 +418,9 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"audioStatus": s.hub.AudioStatus(),
 			"viewers":     s.hub.Viewers(),
 		},
-		"system": s.priv.System(),
-		"led":    s.priv.LED(),
+		"system":   s.priv.System(),
+		"firmware": s.firmwareInfo(),
+		"led":      s.priv.LED(),
 	})
 }
 

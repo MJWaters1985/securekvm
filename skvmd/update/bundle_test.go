@@ -330,4 +330,3 @@ func TestIntermediateChain(t *testing.T) {
 	_, _, err := installTo(t, bundle(t, chain, key, manifestFor(imgs), imgs, nil), policy(root))
 	wantRefused(t, err, "not signed by a key this device trusts")
 }
-

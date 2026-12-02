@@ -63,7 +63,9 @@ SIGN_CMD='yubico-piv-tool -a verify-pin -a sign -s 9c -A ECCP384 -H SHA384 -i - 
 ```
 
 This writes `out/release/securekvm-<board>-<version>.skvm` and checks the
-signature against the certificate before finishing.
+signature against the certificate before finishing. Install it from the
+device's web page (Settings → System → Firmware update), or over SSH with
+`scripts/slot.sh update <host> <bundle.skvm>`.
 
 ## Rollback index
 

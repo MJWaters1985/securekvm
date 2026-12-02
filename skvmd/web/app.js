@@ -8,7 +8,7 @@ let lastAudio = 'unavailable';
 const input = new RemoteInput($('screen'), renderStatus);
 
 function show(id) {
-  for (const s of ['setup', 'login', 'viewer', 'settings']) $(s).hidden = s !== id;
+  for (const s of ['setup', 'login', 'updating', 'viewer', 'settings']) $(s).hidden = s !== id;
   const inApp = id === 'viewer' || id === 'settings';
   $('logout').hidden = !inApp;
   $('settings-btn').hidden = id !== 'viewer';
@@ -45,7 +45,11 @@ function renderStatus() {
 async function init() {
   const s = await (await api('/api/session')).json();
   if (!s.passwordSet) return showSetup(s.setupSeconds || 0);
+  // An update in progress (firmware.js): keep showing it through the restarts.
+  const upd = updateState();
+  if (upd && !upd.done) return waitForUpdate(upd.version);
   if (s.authenticated) {
+    if (upd) history.replaceState(null, '', '#settings/system');
     // After logging in at a new address, show the pending network change.
     if (s.networkPending && !location.hash.startsWith('#settings/network')) {
       history.replaceState(null, '', '#settings/network');
@@ -53,6 +57,8 @@ async function init() {
     if (location.hash.startsWith('#settings')) return openSettings();
     return startViewer();
   }
+  $('login-note').hidden = !upd;
+  if (upd) $('login-note').textContent = `The device is back after installing ${upd.version}. Log in to see the result.`;
   $('code-row').hidden = !s.totp;
   $('code').required = !!s.totp;
   show('login');

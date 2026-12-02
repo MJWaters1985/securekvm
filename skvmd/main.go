@@ -138,6 +138,7 @@ func serve(args []string) {
 		}
 		logger.Print("sandbox: running as " + priv.User + " with no-new-privs, Landlock and seccomp")
 	}
+	discardFirmware() // an upload left over from before a restart
 	pc := &priv.Client{Path: priv.Socket}
 	if err := pc.Wait(20 * time.Second); err != nil {
 		logger.Fatalf("privileged helper: %v", err)
@@ -381,8 +382,9 @@ func (noGadget) Detach() error             { return nil }
 func bootTestSlot(args []string) {
 	fs := flag.NewFlagSet("boot-test-slot", flag.ExitOnError)
 	data := fs.String("data", "/data/skvmd", "state directory (audit log)")
+	reason := fs.String("reason", "via ssh", "why, for the audit log")
 	_ = fs.Parse(args)
-	audit.Open(*data, nil).Record("boot_test_slot", "", "via ssh")
+	audit.Open(*data, nil).Record("boot_test_slot", "", *reason)
 	if uid, gid, err := sandbox.Lookup(priv.User); err == nil { // keep the log the service's
 		for _, f := range []string{"audit.log", "audit.log.1"} {
 			_ = os.Chown(filepath.Join(*data, f), uid, gid)

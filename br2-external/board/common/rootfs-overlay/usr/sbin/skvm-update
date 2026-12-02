@@ -138,7 +138,7 @@ stage)
 	sync
 	audit update_staged "version $v written to slot B; starting it once to check it"
 	# Return first, so whoever staged it (over SSH) isn't cut off.
-	(sleep 2; skvmd boot-test-slot) </dev/null >/dev/null 2>&1 &
+	(sleep 2; skvmd boot-test-slot -reason "to check the update") </dev/null >/dev/null 2>&1 &
 	echo "skvm-update: restarting into slot B in 2 seconds" ;;
 boot)
 	slot=$(running_slot)

@@ -284,6 +284,36 @@ func privd(args []string) {
 			return nil, nil
 		},
 
+		// Firmware update: the service saves an uploaded bundle to
+		// firmwareUpload; privd verifies it itself (it does not trust the
+		// service), and installs it only if it is the bundle the owner
+		// confirmed (same manifest digest).
+		"update.verify": func(json.RawMessage) (any, error) {
+			pol, err := devicePolicy()
+			if err != nil {
+				return nil, err
+			}
+			return verifyBundle(firmwareUpload, pol)
+		},
+		"update.install": func(raw json.RawMessage) (any, error) {
+			var a struct {
+				Digest string `json:"digest"`
+			}
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			if a.Digest == "" {
+				return nil, errors.New("missing bundle digest")
+			}
+			pol, err := devicePolicy()
+			if err != nil {
+				return nil, err
+			}
+			v, err := installBundle(firmwareUpload, pol, audit.Open("/data/skvmd", logger), a.Digest, "from the web page")
+			chownAudit("/data/skvmd")
+			return v, err
+		},
+
 		"events": none(func() any {
 			evMu.Lock()
 			defer evMu.Unlock()

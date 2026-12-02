@@ -210,7 +210,7 @@ follows in the next section.
 | User scripts run as root at boot, scheduled reboots and cron jobs | Ready-made places for malware to persist and run | None; the root filesystem is read-only |
 | SNMP and network discovery (mDNS) | Unauthenticated listeners that advertise the device | None by default |
 | Rewriting the HDMI bridge's flash (EDID/firmware updater at boot) | Can leave the HDMI input unusable, and runs closed tools against hardware the KVM depends on | The bridge's own EDID is used unchanged |
-| Online firmware update checks | Contacts a vendor server; updates were checked with MD5 (CVE-2026-32290) | Signed update bundles installed on the device (`skvmd update`; the web upload page is still to come) |
+| Online firmware update checks | Contacts a vendor server; updates were checked with MD5 (CVE-2026-32290) | Signed update bundles, uploaded on the web page (Settings → System) or over SSH (`skvmd update`), checked and installed on the device |
 | Plain HTTP login, password SSH, a serial console without a password | Credentials in the clear, brute force, physical access without a password | HTTPS only (optional redirect from port 80), key-only SSH, password on the serial console |
 
 Features that are kept, with limits chosen for security:
@@ -378,7 +378,19 @@ Implications:
   `skvmd update install <bundle>` verifies a signed bundle and stages it;
   `scripts/slot.sh update <host> <bundle.skvm>` uploads one over SSH and
   runs it, `slot.sh update <host> <dir>` stages an unsigned development
-  build; the web upload will use the same path):
+  build). The web page (Settings → System → Firmware update) uses the same
+  path: the service saves the upload to `/data/skvmd/firmware.skvm` (one at
+  a time, with 48 MB of `/data` kept free) but never judges it; the root
+  helper checks the signature and the page shows what it found (version,
+  signer, build time, security level). Installing it takes the web password
+  (and code), and the helper installs only the bundle with the manifest
+  digest the owner was shown. A refused or installed upload is deleted, as
+  is one left over when the service starts. The downgrade override stays
+  SSH-only, and an image that trusts no root shows a note instead of the
+  upload. The restarts end every session (sessions live only in memory), so
+  the page follows them on a progress view that needs no login, counting
+  the restarts from whether the device answers; when it is back, logging
+  in opens System with the result. Then:
   1. The new build is written to slot B (`backup`, `recovery`), its slot-A
      kernel to `/data/update/boot-a.img`, and `/data/update/state` records
      the expected version and checksums (`skvm-update stage`). Slot A keeps
@@ -490,10 +502,10 @@ SSH, and can never be bricked by an update.
    `scripts/make-bundle.sh`, `scripts/signing.sh`, `keys/README.md`):
    one file per release with both kernels, the root filesystem and a
    manifest signed by a key certified by an offline root (ECDSA P-384), and
-   a rollback index. Still to do: the release root key itself (made by the
-   owner offline), and a **System → Firmware update** settings page (no
-   SSH) that uploads a bundle and hands it to the root helper, which
-   verifies and stages it as `skvmd update install` does.
+   a rollback index. The **System → Firmware update** settings page (no
+   SSH) is done too: it uploads a bundle and hands it to the root helper,
+   which verifies and stages it as `skvmd update install` does. Still to
+   do: the release root key itself (made by the owner offline).
 4. **Installer.** Runs from stock firmware over SSH: refuses unknown models
    and firmware versions, checks the boot chain against GL's published
    hashes, backs up every partition it changes (with checksums verified on

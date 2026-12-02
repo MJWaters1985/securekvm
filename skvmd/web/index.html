@@ -9,6 +9,7 @@
 <script src="/app.js" defer></script>
 <script src="/settings.js" defer></script>
 <script src="/media.js" defer></script>
+<script src="/firmware.js" defer></script>
 <script src="/paste.js" defer></script>
 <script src="/keys.js" defer></script>
 </head>
@@ -53,6 +54,7 @@
   <section id="login" hidden>
     <form id="login-form" autocomplete="on">
       <h1>Log in</h1>
+      <p id="login-note" class="banner info" role="status" hidden></p>
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required minlength="12" maxlength="72">
       <div id="code-row" hidden>
@@ -62,6 +64,23 @@
       <button type="submit">Log in</button>
       <p id="login-error" class="error" role="alert"></p>
     </form>
+  </section>
+
+  <section id="updating" hidden>
+    <div id="updating-box">
+      <h1>Installing an update</h1>
+      <p>SecureKVM <strong id="upd-version"></strong></p>
+      <ol id="upd-steps">
+        <li>Checked and written to the spare slot</li>
+        <li>Restarting into the new version</li>
+        <li>Testing the new version</li>
+        <li>Restarting into the installed version</li>
+      </ol>
+      <p id="upd-status" class="muted" role="status"></p>
+      <p class="muted small">The device restarts twice, which logs you out. Keep this page open: it takes
+        about two minutes, and if the new version fails its test the device goes back to the current one
+        by itself.</p>
+    </div>
   </section>
 
   <section id="settings" hidden>
@@ -335,6 +354,33 @@
             <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
           </div>
 
+          <h2>Firmware update</h2>
+          <dl id="fw-info" class="kv"></dl>
+          <p class="muted small">Upload a signed SecureKVM update (.skvm). The device checks its signature before
+            anything is written, then restarts into the new version in its spare slot and tests it. Only if the
+            test passes does it replace this version; otherwise it goes back to this version by itself. Settings
+            are kept. Updates older than this version's security level are refused.</p>
+          <p id="fw-none" class="banner" hidden>This build trusts no update signing key, so it cannot be updated
+            from here.</p>
+          <div id="fw-upload-row" class="inline-form">
+            <input type="file" id="fw-file" accept=".skvm">
+            <button type="button" id="fw-upload">Upload and check</button>
+            <button type="button" id="fw-cancel" class="secondary" hidden>Cancel</button>
+          </div>
+          <div id="fw-progress-row" hidden>
+            <progress id="fw-progress" max="100" value="0"></progress>
+            <span id="fw-progress-text" class="muted small"></span>
+          </div>
+          <div id="fw-ready" hidden>
+            <p><strong>Signature valid.</strong> Ready to install:</p>
+            <dl id="fw-bundle" class="kv"></dl>
+            <div class="row">
+              <button type="button" id="fw-install">Install…</button>
+              <button type="button" id="fw-discard" class="secondary">Discard</button>
+            </div>
+          </div>
+          <p id="fw-msg" class="muted" role="status"></p>
+
           <h2>Reset all settings</h2>
           <p class="muted small">Deletes every setting: the web password and two-factor login, SSH keys and the root
             password, network and time settings, and the HTTPS certificate. The audit log and virtual-media images
@@ -410,6 +456,27 @@
       <div class="row dialog-buttons">
         <button type="submit" class="danger">Remove key</button>
         <button type="button" id="key-dlg-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="fw-dlg" aria-labelledby="fw-dlg-title">
+    <form id="fw-dlg-form">
+      <h2 id="fw-dlg-title">Install update</h2>
+      <p>Install SecureKVM <strong id="fw-dlg-version"></strong>?</p>
+      <p class="muted small">The device restarts into it to test it, then restarts again, into the new version
+        or, if the test fails, back into this one. This takes about two minutes; video, keyboard and mouse stop
+        meanwhile. Do not unplug it during the update (if it loses power anyway, it recovers by itself).</p>
+      <label for="fw-dlg-pw">Web password</label>
+      <input type="password" id="fw-dlg-pw" autocomplete="current-password" required>
+      <div class="totp-only">
+        <label for="fw-dlg-code">Authenticator code</label>
+        <input id="fw-dlg-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+      </div>
+      <p id="fw-dlg-msg" class="error" role="alert"></p>
+      <div class="row dialog-buttons">
+        <button type="submit">Install and restart</button>
+        <button type="button" id="fw-dlg-cancel" class="secondary">Cancel</button>
       </div>
     </form>
   </dialog>

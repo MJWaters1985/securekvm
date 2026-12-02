@@ -92,6 +92,7 @@ type Policy struct {
 type Bundle struct {
 	Manifest Manifest
 	Signer   *x509.Certificate
+	Digest   string // SHA-256 (hex) of the signed manifest: names this exact bundle
 	tr       *tar.Reader
 	next     int
 }
@@ -132,7 +133,8 @@ func Open(r io.Reader, p Policy) (*Bundle, error) {
 	if err := checkManifest(&m, p); err != nil {
 		return nil, err
 	}
-	return &Bundle{Manifest: m, Signer: signer, tr: tr}, nil
+	d := sha256.Sum256(manifest)
+	return &Bundle{Manifest: m, Signer: signer, Digest: hex.EncodeToString(d[:]), tr: tr}, nil
 }
 
 // header moves to the next tar member, which must be the regular file name
@@ -244,7 +246,7 @@ func checkManifest(m *Manifest, p Policy) error {
 		return refuse("the bundle's rollback index is not valid")
 	}
 	if m.Rollback < p.Rollback && !p.AllowDowngrade {
-		return refuse("version %s is older than the security level of the installed version (%d < %d); installing it needs the downgrade override", m.Version, m.Rollback, p.Rollback)
+		return refuse("version %s is older than the security level of the installed version (%d < %d); installing it needs the downgrade override (over SSH: skvmd update install -allow-downgrade)", m.Version, m.Rollback, p.Rollback)
 	}
 	if len(m.Files) != len(Payloads) {
 		return refuse("the bundle should hold %d images, not %d", len(Payloads), len(m.Files))

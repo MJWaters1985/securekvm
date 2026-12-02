@@ -66,6 +66,7 @@ async function loadSettings() {
   renderTime(current.time);
   renderSecurity(current.security);
   renderSystem(current.system);
+  renderFirmware(current.system, current.firmware);
   renderVideo(current.video);
   $('led-row').hidden = !current.led.present;
   $('led-enabled').checked = current.led.enabled;

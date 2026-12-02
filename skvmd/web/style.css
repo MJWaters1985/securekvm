@@ -8,7 +8,7 @@ header { display: flex; align-items: center; gap: 1rem; padding: .5rem 1rem; bor
 .status { color: var(--muted); font-size: .9rem; flex: 1; }
 main { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
 section { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
-#setup-form, #setup-closed, #login form { max-width: 26rem; padding: 2rem; background: var(--card); border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.15); height: auto; display: block; }
+#setup-form, #setup-closed, #login form, #updating-box { max-width: 26rem; padding: 2rem; background: var(--card); border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.15); height: auto; display: block; }
 h1 { font-size: 1.25rem; margin: 0 0 1rem; }
 label { display: block; margin-bottom: .25rem; color: var(--muted); }
 input { width: 100%; padding: .55rem .65rem; font: inherit; border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 6px; background: transparent; color: inherit; }
@@ -49,7 +49,7 @@ td:last-child { white-space: normal; word-break: break-all; }
 .settings-body .panel { margin: 0; max-width: none; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1.25rem; margin: 0; }
 .kv dt { color: var(--muted); }
-.kv dd { margin: 0; word-break: break-all; }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
 .form-grid { display: grid; grid-template-columns: max-content minmax(0, 26rem); gap: .6rem 1rem; align-items: center; }
 .form-grid label, .form-grid .label { margin: 0; color: var(--muted); }
 .radios { display: flex; gap: 1.25rem; }
@@ -110,6 +110,10 @@ dialog h2 { margin-top: 0; }
 #keys-menu .keys button { margin: 0; padding: .35rem .6rem; font-size: .9rem; background: transparent; color: var(--fg); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); }
 #keys-menu .keys button:hover { border-color: var(--accent); }
 #keys-msg:empty { display: none; }
+#upd-steps { padding-left: 1.4rem; }
+#upd-steps li.done { color: var(--muted); }
+#upd-steps li.done::after { content: " \2713"; }
+#upd-steps li.now { font-weight: 600; }
 .banner.info { background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
 #setup-form input + label { margin-top: .75rem; }
 #ssh-key-table .small-button { margin: 0; padding: .2rem .6rem; font-size: .85rem; }

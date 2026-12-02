@@ -32,6 +32,7 @@ const (
 	releaseFile    = "/etc/securekvm-release"
 	updateDir      = "/data/update" // shared with skvm-update
 	updateLock     = "/run/skvm-update.lock"
+	firmwareUpload = "/data/skvmd/firmware.skvm" // written by the service, read by privd
 )
 
 // updateCmd: skvmd update verify|install [-allow-downgrade] <bundle>
@@ -55,14 +56,14 @@ func updateCmd(args []string) {
 	pol.AllowDowngrade = *downgrade
 	path := fs.Arg(0)
 	if args[0] == "verify" {
-		m, signer, err := verifyBundle(path, pol)
+		m, err := verifyBundle(path, pol)
 		if err != nil {
 			fatal(err)
 		}
-		fmt.Printf("valid: SecureKVM %s for %s (rollback index %d), signed by %q\n", m.Version, m.Board, m.Rollback, signer)
+		fmt.Printf("valid: SecureKVM %s for %s (rollback index %d), signed by %q\n", m.Version, m.Board, m.Rollback, m.Signer)
 		return
 	}
-	v, err := installBundle(path, pol, audit.Open(*data, nil))
+	v, err := installBundle(path, pol, audit.Open(*data, nil), "", "via ssh")
 	chownAudit(*data)
 	if err != nil {
 		fatal(err)
@@ -138,26 +139,57 @@ func signerName(c *x509.Certificate) string {
 	return fmt.Sprintf("%s, %s", c.Subject.CommonName, hex.EncodeToString(fp[:8]))
 }
 
-func verifyBundle(path string, p update.Policy) (update.Manifest, string, error) {
-	f, err := os.Open(path)
+// bundleInfo describes a verified bundle, for the web page.
+type bundleInfo struct {
+	Version  string `json:"version"`
+	Board    string `json:"board"`
+	Rollback int    `json:"rollback"`
+	Created  string `json:"created"`
+	Signer   string `json:"signer"`
+	Digest   string `json:"digest"`
+}
+
+// maxBundle bounds an uploaded bundle (both kernels and the root
+// filesystem are ~45 MB today).
+const maxBundle = 256 << 20
+
+// openBundleFile opens a bundle without following a symlink: privd opens
+// a file the unprivileged service wrote.
+func openBundleFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return update.Manifest{}, "", err
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxBundle {
+		f.Close()
+		return nil, &update.Error{Msg: "not an update bundle (not a regular file of a plausible size)"}
+	}
+	return f, nil
+}
+
+func verifyBundle(path string, p update.Policy) (bundleInfo, error) {
+	f, err := openBundleFile(path)
+	if err != nil {
+		return bundleInfo{}, err
 	}
 	defer f.Close()
 	b, err := update.Open(bufio.NewReaderSize(f, 1<<20), p)
 	if err != nil {
-		return update.Manifest{}, "", err
+		return bundleInfo{}, err
 	}
 	for {
 		_, r, err := b.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return b.Manifest, signerName(b.Signer), nil
+				m := b.Manifest
+				return bundleInfo{Version: m.Version, Board: m.Board, Rollback: m.Rollback, Created: m.Created,
+					Signer: signerName(b.Signer), Digest: b.Digest}, nil
 			}
-			return update.Manifest{}, "", err
+			return bundleInfo{}, err
 		}
 		if _, err := io.Copy(io.Discard, r); err != nil {
-			return update.Manifest{}, "", err
+			return bundleInfo{}, err
 		}
 	}
 }
@@ -183,8 +215,9 @@ func mounted(dev string) bool {
 }
 
 // installBundle verifies the bundle, writes it to slot B and hands over to
-// skvm-update, which restarts into slot B to check it.
-func installBundle(path string, p update.Policy, log *audit.Log) (string, error) {
+// skvm-update, which restarts into slot B to check it. A non-empty digest
+// must match the bundle's (the one the owner was shown and confirmed).
+func installBundle(path string, p update.Policy, log *audit.Log, digest, via string) (string, error) {
 	lock, err := os.OpenFile(updateLock, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return "", err
@@ -216,18 +249,23 @@ func installBundle(path string, p update.Policy, log *audit.Log) (string, error)
 		return "", errors.New("an update is already in progress (skvm-update status)")
 	}
 
-	f, err := os.Open(path)
+	f, err := openBundleFile(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	b, err := update.Open(bufio.NewReaderSize(f, 1<<20), p)
 	if err != nil {
-		log.Record("update_refused", "", err.Error())
+		log.Record("update_refused", "", err.Error()+" ("+via+")")
+		return "", err
+	}
+	if digest != "" && b.Digest != digest {
+		err := &update.Error{Msg: "the uploaded bundle changed after it was checked; upload it again"}
+		log.Record("update_refused", "", err.Msg)
 		return "", err
 	}
 	m := b.Manifest
-	log.Record("update_verified", "", fmt.Sprintf("version %s, signed by %s; writing it to slot B", m.Version, signerName(b.Signer)))
+	log.Record("update_verified", "", fmt.Sprintf("version %s, signed by %s (%s); writing it to slot B", m.Version, signerName(b.Signer), via))
 	if err := os.RemoveAll(updateDir); err != nil {
 		return "", err
 	}
