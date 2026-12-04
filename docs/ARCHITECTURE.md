@@ -535,9 +535,11 @@ SSH, and can never be bricked by an update.
    the device), installs slot A, keeps stock bootable until the owner
    confirms. A matching uninstaller restores stock.
 5. **Own device tree.** Done: the RM1PE DTS is built from source (see
-   Kernel), so release images need nothing from the owner's device. Still
-   to do: remove nodes for hardware the RM1PE doesn't use (Wi-Fi, Bluetooth,
-   touch, NPU) and GL's factory-data node, and set our own model string.
+   Kernel), so release images need nothing from the owner's device. It
+   leaves out GL's factory-data node and the hardware the RM1PE doesn't have
+   or SecureKVM doesn't use (Wi-Fi, Bluetooth, touch panel, NPU, AI-ISP,
+   display controller, video and JPEG decoders, USB host ports), and names
+   the board "GL.iNet GL-RM1PE (SecureKVM)".
 6. **Reproducible builds and CI.** Done so far:
    - Every timestamp comes from `SOURCE_DATE_EPOCH`, the last commit's
      time (or `.source-date-epoch` in a copy without `.git`). That covers

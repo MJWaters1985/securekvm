@@ -480,11 +480,11 @@
 };
 
 &jpegd {
-	status = "okay";
+	status = "disabled";	/* SecureKVM: decoder: SecureKVM only encodes */
 };
 
 &jpeg_mmu {
-	status = "okay";
+	status = "disabled";
 };
 
 &mpp_srv {
@@ -516,11 +516,11 @@
 };
 
 &rkvdec {
-	status = "okay";
+	status = "disabled";	/* SecureKVM: decoder: SecureKVM only encodes */
 };
 
 &rkvdec_mmu {
-	status = "okay";
+	status = "disabled";
 };
 
 
@@ -560,7 +560,7 @@
 };
 
 &usb2phy_host {
-	status = "okay";
+	status = "disabled";	/* SecureKVM: USB host: not used, and a host stack is attack surface */
 };
 
 &usb2phy_otg {
@@ -576,19 +576,19 @@
 };
 
 &usb_host_ehci {
-	status = "okay";
+	status = "disabled";
 };
 
 &usb_host_ohci {
-	status = "okay";
+	status = "disabled";
 };
 
 &vop {
-	status = "okay";
+	status = "disabled";	/* SecureKVM: display controller: the RM1PE has no display */
 };
 
 &vop_mmu {
-	status = "okay";
+	status = "disabled";
 };
 
 &dfi {
