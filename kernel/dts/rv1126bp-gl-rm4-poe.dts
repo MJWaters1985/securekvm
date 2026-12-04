@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright (c) 2025 Rockchip Electronics Co., Ltd.
+ */
+
+/dts-v1/;
+#include "rv1126b.dtsi"
+#include "rv1126bp-gl-rm1-poe.dtsi"
+#include "rv1126bp-gl-rm4-poe-cam.dtsi"
+
+/ {
+	model = "GL.iNet GL-RM4PE (SecureKVM)";
+	compatible = "glinet,gl-rm4pe", "rockchip,rv1126b";
+	/*
+	 * SecureKVM: the RM1PE's board file (rv1126bp-gl-rm1-poe.dts) with the
+	 * RM4PE's differences, from the stock firmware's device tree: the
+	 * GSV1127x HDMI receiver (rv1126bp-gl-rm4-poe-cam.dtsi), the GSV2705
+	 * four-port switch, and the USB host supply's enable pin. GL publishes
+	 * no RM4PE device tree. Not used yet: the front display (DSI panel,
+	 * backlight) and its axs15205 touch controller.
+	 */
+
+	hdmiin_sound: hdmiin-sound {
+		status = "okay";
+		compatible = "simple-audio-card";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,name = "rockchip,hdmiin_sound";
+		simple-audio-card,bitclock-master = <&hdmiin_master>;
+		simple-audio-card,frame-master = <&hdmiin_master>;
+		simple-audio-card,cpu {
+			sound-dai = <&sai2>;
+		};
+		hdmiin_master: simple-audio-card,codec {
+			sound-dai = <&dummy_codec>;
+		};
+	};
+
+    dummy_codec: dummy-codec {
+        compatible = "rockchip,dummy-codec";
+        #sound-dai-cells = <0>;
+		// clock = <&cru MCLK_I2S2>;
+		// clock-names = "mclk";
+		pinctrl-names = "default";
+		pinctrl-0 = <&sai2m1_mclk_pins>;
+    };
+
+
+	vcc_1v8: vcc-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_1v8";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	vcc_dvdd: vcc-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_dvdd";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+	};
+
+	vcc3v3_sys: vcc33sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc3v3_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+	};
+
+	vccio_sd: vccio-sd {
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-name = "vccio_sd";
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
+
+	vcc3v3_sd: vcc3v3-sd {
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-name = "vcc3v3_sd";
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
+
+	vdd_arm: vdd-arm {
+		compatible = "pwm-regulator";
+		pwms = <&pwm0_8ch_0 0 5000 1>;
+		regulator-name = "vdd_arm";
+		regulator-min-microvolt = <800000>;
+		regulator-max-microvolt = <1150000>;
+		regulator-init-microvolt = <1000000>;
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-settling-time-up-us = <250>;
+		pwm-supply = <&vcc3v3_sys>;
+		status = "okay";
+	};
+
+    vdd_logic_npu_vepu: vdd-logic-npu-vepu {
+		compatible = "pwm-regulator";
+		pwms = <&pwm0_8ch_1 0 5000 1>;
+		regulator-name = "vdd_logic_npu_vepu";
+		regulator-min-microvolt = <850000>;
+		regulator-max-microvolt = <950000>;
+		regulator-init-microvolt = <925000>;//<872000>;
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-settling-time-up-us = <250>;
+		pwm-supply = <&vcc3v3_sys>;
+		status = "okay";
+	};
+
+	vdd_logic_npu_vepu_fixed: vdd-logic-npu-vepu-fixed {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_logic_npu_vepu_fixed";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <950000>;
+		regulator-max-microvolt = <950000>;
+	};
+
+    vcc_ddr: vcc-ddr {
+        compatible = "regulator-fixed";
+        regulator-name = "vcc_ddr";
+        regulator-always-on;
+        regulator-boot-on;
+        regulator-min-microvolt = <1350000>;
+        regulator-max-microvolt = <1350000>;
+    };
+
+	vcc5v0_sys: vccsys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+
+
+	vcc5v0_u2host: vcc-usb-host {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		regulator-name = "vcc5v0_u2host";
+		pinctrl-names = "gpio";
+		pinctrl-0 = <&u2phy1_en_h>;
+		gpio = <&gpio0 RK_PC0 GPIO_ACTIVE_HIGH>;	/* RM1PE: RK_PC7 */
+		regulator-always-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	vcc5v0_u2otg: vcc-usb-otg {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		regulator-name = "vcc5v0_u2otg";
+		regulator-always-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+
+};
+
+&sai2 {
+    status = "okay";
+    #sound-dai-cells = <0>;
+    pinctrl-0 = <&sai2m1_lrck_pins
+             &sai2m1_sclk_pins
+			 &sai2m1_sdi0_pins
+		     &sai2m1_sdi1_pins
+		     &sai2m1_sdi2_pins
+		     &sai2m1_sdo_pins>;
+    // pinctrl-names = "default";
+    // pinctrl-0 = <&sai2m0_lrck_pins
+    // 	     &sai2m0_sclk_pins
+    // 	     &sai2m0_sdi0_pins
+    // 	     &sai2m0_sdi1_pins
+    // 	     &sai2m0_sdi2_pins
+    // 	     &sai2m0_sdo_pins>;
+};
+
+&backlight {
+	status = "disabled";
+};
+
+&cpu0 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&display_subsystem {
+	status = "disabled";
+};
+
+&dsi {
+	status = "disabled";
+};
+
+&dsi_in_vop {
+	status = "disabled";
+};
+
+&emmc {
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	non-removable;
+	mmc-hs200-1_8v;
+	rockchip,default-sample-phase = <90>;
+	no-sdio;
+	no-sd;
+	status = "okay";
+};
+
+&gmac {
+	phy-mode = "rgmii";
+	clock_in_out = "output";
+
+	snps,reset-gpio = <&gpio5 RK_PA2 GPIO_ACTIVE_LOW>;
+	snps,reset-active-low;
+	/* Reset time is 20ms, 100ms for rtl8211f */
+	snps,reset-delays-us = <0 20000 100000>;
+
+    phy-supply = <&vcc3v3_sys>;
+	assigned-clocks = <&cru CLK_MAC_OUT2IO>;
+	assigned-clock-rates = <25000000>;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&ethm1_miim_pins
+		     &ethm1_tx_bus2_pins
+		     &ethm1_rx_bus2_pins
+		     &ethm1_rgmii_clk_pins
+		     &ethm1_rgmii_bus_pins
+		     &eth_clk_25mm1_out_pins>;
+
+	tx_delay = <0x36>;
+	rx_delay = <0x2c>;
+
+	phy-handle = <&rgmii_phy>;
+	status = "okay";
+};
+
+&mdio {
+	rgmii_phy: phy@1 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0x1>;
+		clocks = <&cru CLK_MAC_OUT2IO>;
+	};
+};
+
+/*
+ * GSV2705 four-port HDMI switch; with it the KVM's USB device port moves to
+ * the selected computer: an RS2274 multiplexer (oe, sel) routes the data
+ * lines and usb_host connects each port. kernel/drivers/misc/gsv2705.c.
+ */
+&i2c3 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3m1_pins>;
+	clock-frequency = <100000>;
+
+	gsv2705@58 {
+		compatible = "gscoolink,gsv2705";
+		reg = <0x58>;
+		reset-gpios = <&gpio4 RK_PB1 GPIO_ACTIVE_LOW>;
+		pwdn-gpios = <&gpio0 RK_PC7 GPIO_ACTIVE_HIGH>;
+		pwdnn-gpios = <&gpio0 RK_PD0 GPIO_ACTIVE_HIGH>;
+		hdmi_en-gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_HIGH>;
+		oe-gpios = <&gpio3 RK_PB4 GPIO_ACTIVE_LOW>;
+		sel-gpios = <&gpio3 RK_PB6 GPIO_ACTIVE_HIGH>,	/* SEL0 */
+			    <&gpio3 RK_PB5 GPIO_ACTIVE_HIGH>;	/* SEL1 */
+		usb_otg_detect-gpios = <&gpio3 RK_PB1 GPIO_ACTIVE_HIGH>,
+				       <&gpio3 RK_PA6 GPIO_ACTIVE_HIGH>,
+				       <&gpio3 RK_PA5 GPIO_ACTIVE_HIGH>,
+				       <&gpio3 RK_PA1 GPIO_ACTIVE_HIGH>;
+		usb_host-gpios = <&gpio3 RK_PB2 GPIO_ACTIVE_HIGH>,
+				 <&gpio3 RK_PB0 GPIO_ACTIVE_HIGH>,
+				 <&gpio3 RK_PA7 GPIO_ACTIVE_HIGH>,
+				 <&gpio3 RK_PA4 GPIO_ACTIVE_HIGH>;
+		usb_local_host-gpios = <&gpio3 RK_PA0 GPIO_ACTIVE_HIGH>,
+				       <&gpio3 RK_PB7 GPIO_ACTIVE_HIGH>;
+		usb_host_hub_reset-gpios = <&gpio3 RK_PA2 GPIO_ACTIVE_LOW>;
+		usb_otg_hub_reset-gpios = <&gpio3 RK_PA3 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&mipi_dphy {
+	status = "okay";
+};
+
+&pinctrl {
+	/* SecureKVM: no PMIC pin groups; gpio0 PC0 is the USB host supply enable */
+
+
+
+
+	u2phy1-en {
+		/omit-if-no-ref/
+		u2phy1_en_h: u2-phy1-h {
+			rockchip,pins = <0 RK_PC0 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+
+};
+
+&pwm0_8ch_0 {
+	status = "okay";
+};
+
+&pwm0_8ch_1 {
+	status = "okay";
+};
+
+&pwm1_4ch_1 {
+	status = "okay";
+	pinctrl-0 = <&pwm1m1_ch1_pins>;
+};
+
+&route_dsi {
+	status = "disabled";
+};
+
+&sai0 {
+	status = "disabled";
+	rockchip,sai-rx-route = <3 1 2 0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sai0m0_lrck_pins
+		     &sai0m0_sclk_pins
+		     &sai0m0_sdi3_pins
+		     &sai0m0_sdo0_pins>;
+};
+
+&sai0_mclkout {
+	status = "okay";
+};
+
+&saradc0 {
+	vref-supply = <&vcc_1v8>;
+};
+
+&sdmmc0 {
+	max-frequency = <200000000>;
+	no-sdio;
+	no-mmc;
+	bus-width = <4>;
+	cap-mmc-highspeed;
+	cap-sd-highspeed;
+	disable-wp;
+	sd-uhs-sdr104;
+	vmmc-supply = <&vcc3v3_sd>;
+	vqmmc-supply = <&vccio_sd>;
+	status = "disabled";
+};
+
+&usb2phy_host {
+	phy-supply = <&vcc5v0_u2host>;
+};
+
+&usb_drd_dwc3 {
+	extcon = <&usb2phy>;
+	phys = <&usb2phy_otg>;
+	phy-names = "usb2-phy";
+	maximum-speed = "high-speed";
+	snps,dis_u2_susphy_quirk;
+	snps,usb2-lpm-disable;
+	snps,usb2-gadget-lpm-disable;
+};
+
+
+/*
+ * SecureKVM: GL's older rv1126b.dtsi enabled these; Rockchip's develop-6.1
+ * disables the watchdog and drops the ramoops region. U-Boot starts the
+ * watchdog, so without a driver to feed it the board resets after its
+ * timeout. ramoops keeps the previous boot's kernel log for diagnosis.
+ */
+&wdt {
+	status = "okay";
+};
+
+&reserved_memory {
+	ramoops: ramoops@7f000000 {
+		compatible = "ramoops";
+		reg = <0x7f000000 0x100000>;
+		record-size = <0x20000>;
+		console-size = <0x40000>;
+		ftrace-size = <0x00000>;
+		pmsg-size = <0x40000>;
+		status = "okay";
+	};
+};
+
+/* SecureKVM: as in the stock firmware's device tree (GL's older dtsi) */
+&usb2phy_otg {
+	rockchip,dis-u2-susphy;
+};
+
+&usb_drd_dwc3 {
+	tx-fifo-resize;		/* keyboard, mouse and mass storage share the FIFO */
+};

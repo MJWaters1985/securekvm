@@ -1,6 +1,7 @@
 #!/bin/sh
-# Build the RM1PE kernel from work/kernel (see kernel-prepare.sh) into
-# out/kernel-<slot>. SLOT=a: installed system (root on 'rootfs'); SLOT=b
+# Build the kernel for BOARD (default rm1pe) from work/kernel (see
+# kernel-prepare.sh) into out/kernel-<slot> (RM1PE) or
+# out/kernel-<board>-<slot>. SLOT=a: installed system (root on 'rootfs'); SLOT=b
 # (default): test slot (root on 'backup'). They differ only in the built-in
 # command line, which names the root partition and carries the dm-verity
 # root hash of the root filesystem it was built for (VERITY, written by
@@ -10,9 +11,19 @@ set -eu
 cd "$(dirname "$0")/.."
 
 K=work/kernel
-B=work/kernel-build
+BOARD=${BOARD:-rm1pe}
 SLOT=${SLOT:-b}
-VERITY=${VERITY:-out/rm1pe/verity}
+VERITY=${VERITY:-out/$BOARD/verity}
+# Both boards share the SoC, the defconfig and the hardening; a board adds
+# its fragment (kernel/<board>.config) and device tree.
+case "$BOARD" in
+    rm1pe) B=work/kernel-build; SUFFIX=; FRAGS="kernel/hardening.config kernel/rm1pe.config"
+           DTB=rockchip/rv1126bp-gl-rm1-poe.dtb ;;
+    rm4pe) B=work/kernel-build-rm4pe; SUFFIX=-rm4pe
+           FRAGS="kernel/hardening.config kernel/rm1pe.config kernel/rm4pe.config"
+           DTB=rockchip/rv1126bp-gl-rm4-poe.dtb ;;
+    *) echo "unknown BOARD $BOARD" >&2; exit 2 ;;
+esac
 case "$SLOT" in
     a) ROOTDEV=/dev/mmcblk0p6 # 'rootfs'
        # Corruption in the installed slot restarts into slot B once (the
@@ -22,7 +33,7 @@ case "$SLOT" in
        ONFAIL= ;;             # a normal restart, which starts slot A
     *) echo "SLOT must be a or b" >&2; exit 2 ;;
 esac
-O=out/kernel-$SLOT
+O=out/kernel$SUFFIX-$SLOT
 [ -s "$VERITY" ] || { echo "$VERITY missing: build the root filesystem first (build-image.sh)" >&2; exit 1; }
 DATA_BLOCKS= HASH_START= ROOT_HASH= SALT=
 . "./$VERITY"
@@ -37,10 +48,9 @@ echo "$ROOT_HASH$SALT" | grep -qxE '[0-9a-f]{128}' || { echo "$VERITY: bad root 
 TABLE="vroot,,,ro,0 $((DATA_BLOCKS * 8)) verity 1 $ROOTDEV $ROOTDEV 4096 4096 $DATA_BLOCKS $HASH_START sha256 $ROOT_HASH $SALT 1 restart_on_corruption"
 CMDLINE="console=ttyFIQ0 earlycon=uart8250,mmio32,0x20810000 dm-mod.create=\\\"$TABLE\\\" dm-mod.waitfor=$ROOTDEV root=/dev/dm-0 skvm.root=$ROOTDEV rootfstype=squashfs ro rootwait${ONFAIL:+ $ONFAIL} coherent_pool=32K panic=10"
 mkdir -p work
-SLOTCFG=work/kernel-slot-$SLOT.config # outside $B, which may be started over below
+SLOTCFG=work/kernel$SUFFIX-slot-$SLOT.config # outside $B, which may be started over below
 printf 'CONFIG_CMDLINE="%s"\n' "$CMDLINE" > "$SLOTCFG"
 DEFCONFIG=securekvm_rm1pe_defconfig
-DTB=rockchip/rv1126bp-gl-rm1-poe.dtb
 # Reproducible: the version string's build time comes from SOURCE_DATE_EPOCH
 # and its build number is fixed (Kbuild counts builds in the build directory).
 : "${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH not set (run through scripts/in-container.sh)}"
@@ -57,14 +67,14 @@ if ! cmp -s "$K/.securekvm-prepared" "$B/.securekvm-prepared"; then
 fi
 
 $MAKE $DEFCONFIG
-"$K/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" kernel/hardening.config kernel/rm1pe.config "$SLOTCFG" ${KERNEL_EXTRA:-}
+"$K/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" $FRAGS "$SLOTCFG" ${KERNEL_EXTRA:-}
 $MAKE olddefconfig
 
 # Fail if a hardening option did not stick (e.g. a dependency is missing).
 # "=value" lines must appear exactly; "is not set" lines are satisfied when the
 # option is absent too (its dependencies are off, so it cannot be enabled).
 : > "$B/hardening-missing"
-cat kernel/hardening.config kernel/rm1pe.config "$SLOTCFG" ${KERNEL_EXTRA:-} | grep -E "^(CONFIG_[A-Z0-9_]+=.*|# CONFIG_[A-Z0-9_]+ is not set)$" | while read -r line; do
+cat $FRAGS "$SLOTCFG" ${KERNEL_EXTRA:-} | grep -E "^(CONFIG_[A-Z0-9_]+=.*|# CONFIG_[A-Z0-9_]+ is not set)$" | while read -r line; do
     case "$line" in
         "# CONFIG_"*) opt=${line#\# }; opt=${opt%% *}
                       grep -q "^$opt=" "$B/.config" && echo "$line" >> "$B/hardening-missing" ;;
@@ -86,4 +96,4 @@ mkdir -p "$O"
 cp "$B/arch/arm64/boot/Image" "$B/.config" "$O/"
 cp "$B/arch/arm64/boot/dts/$DTB" "$O/board.dtb"
 $MAKE -s kernelrelease > "$O/kernelrelease"
-echo "kernel $(cat "$O/kernelrelease") (slot $SLOT) -> $O"
+echo "kernel $(cat "$O/kernelrelease") ($BOARD, slot $SLOT) -> $O"

@@ -67,13 +67,23 @@ func QueryInput(subdev string) (Mode, error) {
 	return m, nil
 }
 
+// bridgeNames are the HDMI-to-CSI bridges skvmd follows: the RM1PE's
+// LT6911C and the RM4PE's GSV1127x.
+var bridgeNames = []string{"lt6911", "gsv1127x"}
+
 // FindBridge returns the V4L2 subdev of the HDMI-to-CSI bridge, if any.
 func FindBridge() string {
 	names, _ := filepath.Glob("/sys/class/video4linux/v4l-subdev*/name")
 	for _, n := range names {
 		b, err := os.ReadFile(n)
-		if err == nil && strings.Contains(strings.ToLower(string(b)), "lt6911") {
-			return "/dev/" + filepath.Base(filepath.Dir(n))
+		if err != nil {
+			continue
+		}
+		name := strings.ToLower(string(b))
+		for _, want := range bridgeNames {
+			if strings.Contains(name, want) {
+				return "/dev/" + filepath.Base(filepath.Dir(n))
+			}
 		}
 	}
 	return ""

@@ -11,12 +11,13 @@ set -eu
 cd "$(dirname "$0")/.."
 BOARD=${1:-rm1pe}
 SLOT=${SLOT:-b}
-KERNEL=out/kernel-$SLOT/Image
-DTB=out/kernel-$SLOT/board.dtb
+case "$BOARD" in rm1pe) KO=out/kernel-$SLOT ;; *) KO=out/kernel-$BOARD-$SLOT ;; esac
+KERNEL=$KO/Image
+DTB=$KO/board.dtb
 OUT=out/$BOARD/boot-$SLOT.img
 
 for f in "$KERNEL" "$DTB"; do
-    [ -f "$f" ] || { echo "missing $f (run SLOT=$SLOT scripts/kernel-build.sh)" >&2; exit 1; }
+    [ -f "$f" ] || { echo "missing $f (run BOARD=$BOARD SLOT=$SLOT scripts/kernel-build.sh)" >&2; exit 1; }
 done
 
 W=$(mktemp -d)

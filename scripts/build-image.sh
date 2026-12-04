@@ -53,7 +53,7 @@ cp "$O/target/etc/securekvm-release" out/$BOARD/securekvm-release # board, versi
 python3 scripts/verity.py out/$BOARD/rootfs.squashfs > out/$BOARD/verity.new
 mv out/$BOARD/verity.new out/$BOARD/verity
 for s in a b; do
-    SLOT=$s VERITY=out/$BOARD/verity scripts/kernel-build.sh
+    BOARD=$BOARD SLOT=$s VERITY=out/$BOARD/verity scripts/kernel-build.sh
     SLOT=$s scripts/build-fit.sh "$BOARD"
 done
 

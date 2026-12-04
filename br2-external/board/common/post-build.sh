@@ -1,5 +1,6 @@
 #!/bin/sh
-# Buildroot post-build hook for the RM1PE. $1 = target rootfs directory.
+# Buildroot post-build hook. $1 = target rootfs directory, $2 = board
+# (from BR2_ROOTFS_POST_SCRIPT_ARGS in the board's defconfig).
 # Development images (SECUREKVM_VARIANT=dev) take owner-specific inputs from
 # the git-ignored ./device directory, and have SSH on by default:
 #   device/authorized_keys     SSH public keys allowed to log in as root
@@ -8,6 +9,8 @@
 # until the owner adds keys and a root password in the web settings.
 set -eu
 TARGET=$1
+BOARD=${2:?post-build: no board (BR2_ROOTFS_POST_SCRIPT_ARGS)}
+case "$BOARD" in rm1pe|rm4pe) ;; *) echo "post-build: unknown board $BOARD" >&2; exit 1 ;; esac
 SRC=/src
 DEV=$SRC/device
 
@@ -21,8 +24,8 @@ if find "$TARGET" -name "*.ko" -o -name "*.ko.*" | grep -q .; then
 fi
 
 # The KVM service (cross-compiled by scripts/build-skvmd.sh)
-[ -x "$SRC/out/rm1pe/skvmd" ] || { echo "post-build: out/rm1pe/skvmd missing" >&2; exit 1; }
-install -m 0755 "$SRC/out/rm1pe/skvmd" "$TARGET/usr/bin/skvmd"
+[ -x "$SRC/out/$BOARD/skvmd" ] || { echo "post-build: out/$BOARD/skvmd missing" >&2; exit 1; }
+install -m 0755 "$SRC/out/$BOARD/skvmd" "$TARGET/usr/bin/skvmd"
 
 # Persistent SSH host keys live on /data
 rm -rf "$TARGET/etc/dropbear"
@@ -63,7 +66,7 @@ fi
 
 # Build identification
 {
-    echo "SECUREKVM_BOARD=rm1pe"
+    echo "SECUREKVM_BOARD=$BOARD"
     # git describe, or .version written by whoever synced a tree without .git
     v=$(git -C "$SRC" describe --always --dirty 2>/dev/null || head -n1 "$SRC/.version" 2>/dev/null || echo unknown)
     [ "$variant" = release ] || v="$v-$variant"
@@ -95,9 +98,9 @@ ls "$TARGET/etc/securekvm/update-roots/"*.pem >/dev/null 2>&1 ||
 # Component licenses for the About page (scripts/collect-licenses.py; the
 # first pass of build-image.sh runs before they are collected)
 rm -rf "$TARGET/usr/share/securekvm/legal"
-if [ -s "$SRC/out/rm1pe/legal/index.json" ]; then
+if [ -s "$SRC/out/$BOARD/legal/index.json" ]; then
     install -d -m 0755 "$TARGET/usr/share/securekvm"
-    cp -r "$SRC/out/rm1pe/legal" "$TARGET/usr/share/securekvm/legal"
+    cp -r "$SRC/out/$BOARD/legal" "$TARGET/usr/share/securekvm/legal"
     chmod -R u=rwX,go=rX "$TARGET/usr/share/securekvm/legal"
 fi
 

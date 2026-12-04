@@ -120,3 +120,7 @@ dialog h2 { margin-top: 0; }
 #key-dlg { width: min(28rem, calc(100vw - 2rem)); }
 #key-dlg input { box-sizing: border-box; }
 #key-dlg-fp { word-break: break-all; }
+.ports { display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .9rem; }
+.ports button { min-width: 2.2rem; padding: .3rem .55rem; }
+.ports button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ports button.empty:not([aria-pressed="true"]) { opacity: .5; }

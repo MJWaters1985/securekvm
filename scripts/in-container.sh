@@ -29,6 +29,7 @@ exec "$ENGINE" run --rm -i $USERNS \
     -v "$PWD:/src:Z" \
     -e SOURCE_DATE_EPOCH="$EPOCH" \
     -e KERNEL_EXTRA="${KERNEL_EXTRA:-}" \
+    -e BOARD="${BOARD:-}" -e SLOT="${SLOT:-}" -e VERITY="${VERITY:-}" \
     -e VARIANT="${VARIANT:-}" \
     -e JOBS="${JOBS:-$(nproc)}" \
     "$IMAGE" "$@"

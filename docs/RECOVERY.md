@@ -3,7 +3,8 @@
 What to do when a SecureKVM device doesn't come up as it should, from the
 cases it handles by itself to the ones that need a serial console. Steps
 marked **untested** have not been carried out on an RM1PE yet; read the
-whole section before starting one.
+whole section before starting one. The RM4PE has the same partition layout
+and slots, so the same steps apply, but none has been tried on one yet.
 
 ## Handled automatically
 
@@ -44,7 +45,8 @@ The RM1PE's debug UART (UART2) runs at **1500000 baud, 8N1, 3.3 V**. Never
 use a 5 V adapter. Turn off hardware flow control (for example
 `tio -b 1500000 -f none /dev/ttyUSB0`, or `screen /dev/ttyUSB0 1500000`
 with `-crtscts`); with it on, the console looks dead. The RX pad is very
-small and needs a soldered wire. The pinout isn't documented here yet.
+small and needs a soldered wire. The pinout isn't documented here yet, nor
+where the RM4PE's debug UART is.
 
 ### Start slot B from U-Boot (untested)
 

@@ -1,11 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Install SecureKVM on a GL.iNet GL-RM1PE running the stock firmware, over SSH.
+# Install SecureKVM on a GL.iNet GL-RM1PE or GL-RM4PE running the stock
+# firmware, over SSH.
 #
 #   scripts/install.sh [options] root@<kvm-address> <release-dir>
 #
-# <release-dir> holds boot-a.img, boot-b.img, rootfs.squashfs and SHA256SUMS.
+# <release-dir> holds boot-a.img, boot-b.img, rootfs.squashfs and SHA256SUMS,
+# and securekvm-release naming the board it was built for (release-dir.sh).
 # Options:
 #   --remove-stock     also wipe the stock firmware's settings and vendor files
 #                      (the oem partition and stock's files on userdata)
@@ -19,7 +21,8 @@
 #   --yes              don't ask for confirmation
 #
 # What it does:
-#   1. Checks the device: a stock RM1PE with the expected partition layout.
+#   1. Checks the device: a stock RM1PE or RM4PE, matching the release, with
+#      the expected partition layout (the same on both).
 #   2. Writes SecureKVM to the spare slot (recovery + backup partitions) and
 #      boots it once. Stock is untouched: a power cycle returns to it.
 #   3. Checks SecureKVM came up, then from there writes it over stock (boot +
@@ -58,13 +61,13 @@ while [ $# -gt 0 ]; do
 	--ssh-key) SSH_KEY=${2:?--ssh-key FILE}; shift ;;
 	--reset-settings) RESET=1 ;;
 	--yes) YES=1 ;;
-	-h|--help) sed -n '3,33p' "$0"; exit 0 ;;
+	-h|--help) sed -n '3,38p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) break ;;
 	esac
 	shift
 done
-[ $# -eq 2 ] || { sed -n '3,22p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,21p' "$0" >&2; exit 2; }
 HOST=$1 REL=$2
 ADDR=${HOST#*@}
 for c in ssh ssh-keygen curl; do command -v $c >/dev/null || die "$c is needed on this computer"; done
@@ -79,6 +82,18 @@ for f in boot-a.img boot-b.img rootfs.squashfs; do
 	grep -q " \*\{0,1\}$f\$" "$REL/SHA256SUMS" || die "SHA256SUMS doesn't list $f"
 done
 [ "$(head -c 4 "$REL/rootfs.squashfs")" = hsqs ] || die "rootfs.squashfs is not a squashfs image"
+# The board the release is for; releases from before the RM4PE have no
+# securekvm-release and are for the RM1PE.
+BOARD=rm1pe
+if [ -f "$REL/securekvm-release" ]; then
+	grep -q " \*\{0,1\}securekvm-release\$" "$REL/SHA256SUMS" || die "SHA256SUMS doesn't list securekvm-release"
+	BOARD=$(sed -n "s/^SECUREKVM_BOARD=//p" "$REL/securekvm-release")
+fi
+case "$BOARD" in
+rm1pe) MODEL=RM1PE ;;
+rm4pe) MODEL=RM4PE ;;
+*) die "$REL is for an unknown board '$BOARD'" ;;
+esac
 if [ -n "$SSH_KEY" ]; then
 	[ -f "$SSH_KEY" ] || die "$SSH_KEY not found"
 	[ "$(grep -c . "$SSH_KEY")" = 1 ] && grep -qE '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com|ssh-rsa) [A-Za-z0-9+/=]+( [^[:cntrl:]]*)?$' "$SSH_KEY" ||
@@ -136,7 +151,11 @@ info=$($STOCK "$PARTFN"'
 ') || die "can't reach $HOST over SSH"
 get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
 [ "$(get running)" != securekvm ] || die "the device already runs SecureKVM; update it with scripts/slot.sh instead"
-[ "$(get model)" = RM1PE ] || die "not a GL-RM1PE running the stock firmware (model '$(get model)')"
+case "$(get model)" in
+"$MODEL") ;;
+RM1PE|RM4PE) die "this release is for the GL-$MODEL; the device is a GL-$(get model)" ;;
+*) die "not a GL-$MODEL running the stock firmware (model '$(get model)')" ;;
+esac
 [ "$(get python3)" = yes ] || die "the stock firmware has no python3 (needed to start the spare slot once)"
 [ "$(get dropbearkey)" = yes ] || die "the stock firmware has no dropbearkey (needed to make SecureKVM's SSH host key)"
 for want in "uboot 4" "misc 4" "boot 32" "recovery 32" "backup 32" "rootfs 1024" "oem 192" "userdata 1024" "factory 1"; do
@@ -155,7 +174,7 @@ UD=$(get userdata_mnt)
 if $STOCK "[ -e '$UD/securekvm' ]"; then
 	[ $RESET = 1 ] || die "$UD/securekvm holds settings from an earlier SecureKVM install; use --reset-settings to move them aside"
 fi
-say "   GL-RM1PE, stock firmware $(get version), partition layout as expected"
+say "   GL-$MODEL, stock firmware $(get version), partition layout as expected"
 
 # ---- confirmation ----
 say ""

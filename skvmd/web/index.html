@@ -12,11 +12,13 @@
 <script src="/firmware.js" defer></script>
 <script src="/paste.js" defer></script>
 <script src="/keys.js" defer></script>
+<script src="/switch.js" defer></script>
 </head>
 <body>
 <header>
   <span class="brand">SecureKVM</span>
   <span id="status" class="status" aria-live="polite"></span>
+  <span id="ports" class="ports" role="group" aria-label="Computer" hidden></span>
   <button id="sound-btn" type="button" aria-pressed="false" hidden>Sound off</button>
   <button id="keys-btn" type="button" popovertarget="keys-menu" hidden>Keys</button>
   <button id="paste-btn" type="button" hidden>Paste text</button>

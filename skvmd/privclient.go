@@ -88,6 +88,10 @@ func (p *privAPI) LED() (s ledState)    { p.get("led.get", &s); return }
 func (p *privAPI) SetLED(on bool) error { return p.c.Call("led.set", map[string]bool{"on": on}, nil) }
 func (p *privAPI) LEDReady() error      { return p.c.Call("led.ready", nil, nil) }
 
+func (p *privAPI) SetSwitchPort(port int) error {
+	return p.c.Call("switch.set", map[string]int{"port": port}, nil)
+}
+
 func (p *privAPI) ResetSettings() error { return p.c.Call("settings.reset", nil, nil) }
 
 // VerifyUpdate has privd check the uploaded bundle (firmwareUpload).

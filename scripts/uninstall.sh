@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Put the stock GL.iNet firmware back on a GL-RM1PE running SecureKVM.
+# Put the stock GL.iNet firmware back on a GL-RM1PE or GL-RM4PE running
+# SecureKVM.
 #
 #   scripts/uninstall.sh [options] root@<kvm-address> <stock-source>
 #
-# <stock-source> is either GL's firmware download for the GL-RM1PE (a
-# Rockchip update image, *.img) or a folder made by install.sh --full-backup.
+# <stock-source> is either GL's firmware download for the device's model (a
+# Rockchip update image, *.img) or a folder made by install.sh --full-backup;
+# its model (RK_MODEL in the stock root filesystem) must match the device.
 # Options:
 #   --keep-settings  leave SecureKVM's settings folder on the device
 #                    (by default it is deleted: it holds password hashes,
@@ -38,13 +40,13 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--keep-settings) KEEP=1 ;;
 	--yes) YES=1 ;;
-	-h|--help) sed -n '3,21p' "$0"; exit 0 ;;
+	-h|--help) sed -n '3,23p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) break ;;
 	esac
 	shift
 done
-[ $# -eq 2 ] || { sed -n '3,15p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,17p' "$0" >&2; exit 2; }
 HOST=$1 SRC=$2
 ADDR=${HOST#*@}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -81,19 +83,27 @@ b = open(sys.argv[1], "rb").read(48)
 print((struct.unpack_from("<Q", b, 40)[0] + 4095) // 4096 * 4096)' "$D/rootfs.img") || ROOTFS_LEN=$(wc -c < "$D/rootfs.img" | tr -d ' ')
 OEM=
 [ -s "$D/oem.img" ] && OEM=$D/oem.img
+# The model the stock firmware is for: one board's stock doesn't run on the other.
+command -v python3 >/dev/null || die "python3 is needed to read the stock root filesystem"
+python3 -I "$HERE/squashfs-cat.py" "$D/rootfs.img" /etc/version > "$TMP/version" ||
+	die "can't read the stock firmware's model"
+STOCK_MODEL=$(sed -n "s/^RK_MODEL=//p" "$TMP/version" | head -n1)
+case "$STOCK_MODEL" in RM1PE|RM4PE) ;; *) die "the stock firmware is for an unknown model '$STOCK_MODEL'" ;; esac
 
 # ---- the device ----
 info=$($SSH "$PARTFN"'
-	sed -n "s/^SECUREKVM_VERSION=/version=/p" /etc/securekvm-release 2>/dev/null
+	sed -n "s/^SECUREKVM_VERSION=/version=/p;s/^SECUREKVM_BOARD=/board=/p" /etc/securekvm-release 2>/dev/null
 	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n -e "s/^skvm\.root=//p" -e "s/^root=\(\/dev\/mmcblk\)/\1/p")"
 	for n in boot recovery backup rootfs oem; do echo "part_$n=$(part $n)"; done
 ') || die "can't reach $HOST over SSH (is SSH turned on in SecureKVM, with your key?)"
 get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
 [ -n "$(get version)" ] || die "the device doesn't run SecureKVM"
 for n in boot recovery backup rootfs oem; do [ -n "$(get part_$n)" ] || die "partition $n not found"; done
+MODEL=$(get board | tr a-z A-Z)
+[ "$MODEL" = "$STOCK_MODEL" ] || die "the device is a GL-${MODEL:-?}, but the stock firmware is for the GL-$STOCK_MODEL"
 
 say ""
-say "This will put the stock firmware back on $ADDR (now SecureKVM $(get version)):"
+say "This will put the stock firmware back on $ADDR, a GL-$MODEL (now SecureKVM $(get version)):"
 say "  - stock's boot, root and recovery partitions$( [ -n "$OEM" ] && echo ", and its oem partition") are written"
 if [ $KEEP = 1 ]; then say "  - SecureKVM's settings stay on the device"
 else say "  - SecureKVM's settings (password hashes, SSH and TLS keys) are deleted"; fi

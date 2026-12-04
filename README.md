@@ -1,7 +1,8 @@
 # SecureKVM
 
 Hardened, auditable firmware for Rockchip RV1126B KVM-over-IP devices.
-First target: GL.iNet Comet PoE (GL-RM1PE). Next: Comet PoE 4-port (GL-RM4PE).
+Targets: GL.iNet Comet PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE; in
+testing).
 
 **Status: early development. Not ready to flash.**
 
@@ -36,8 +37,8 @@ ones that are kept.
 Needs Linux with podman or docker and about 30 GB free.
 
 ```sh
-scripts/in-container.sh scripts/build-image.sh rm1pe
-SLOT=a scripts/in-container.sh scripts/kernel-build.sh   # also SLOT=b
+scripts/in-container.sh scripts/build-image.sh rm1pe     # or rm4pe
+SLOT=a scripts/in-container.sh scripts/kernel-build.sh   # also SLOT=b, BOARD=rm4pe
 SLOT=a scripts/in-container.sh scripts/build-fit.sh rm1pe
 ```
 
@@ -49,16 +50,18 @@ keys and root password hash from the git-ignored `device/authorized_keys`
 and `device/root-password.hash`. Don't ship development images.
 
 The build needs nothing from your device. The only GL.iNet files in the
-repository are the RM1PE board device tree sources in `kernel/dts/`, which GL
-published under GPL-2.0+ OR MIT. No GL.iNet binaries are used.
+repository are the RM1PE board device tree sources in `kernel/dts/` (the
+RM4PE's are derived from them), which GL published under GPL-2.0+ OR MIT.
+No GL.iNet binaries are used. The RM4PE's HDMI chip drivers are SecureKVM's
+own (`kernel/drivers/`).
 
 ## Installing
 
-From a computer on the same network as a GL-RM1PE running the stock firmware
+From a computer on the same network as a GL-RM1PE or GL-RM4PE running the stock firmware
 (with SSH on in the stock web page):
 
 ```sh
-scripts/release-dir.sh                                   # after building, or use a release download
+scripts/release-dir.sh rm1pe                             # after building, or use a release download
 scripts/install.sh root@<kvm-address> out/release/rm1pe-<version>
 ```
 
@@ -67,7 +70,7 @@ first-run setup page (open it within 15 minutes). Options: `--remove-stock`
 wipes the stock firmware's settings and vendor files, `--ssh-key FILE`
 leaves SSH on for your key, `--full-backup DIR` copies the device first.
 To go back: `scripts/uninstall.sh root@<kvm-address> <GL firmware .img>`
-(needs SSH on in SecureKVM with your key). See
+(GL's download for the same model; needs SSH on in SecureKVM with your key). See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#install-and-recovery).
 
 ## Before you flash anything

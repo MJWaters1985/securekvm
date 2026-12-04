@@ -108,6 +108,10 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/media/attach", s.requireAuth(s.handleMediaAttach))
 	mux.HandleFunc("POST /api/media/detach", s.requireAuth(s.handleMediaDetach))
 
+	// Port switch (RM4PE)
+	mux.HandleFunc("GET /api/switch", s.requireAuth(s.handleSwitch))
+	mux.HandleFunc("POST /api/switch", s.requireAuth(s.handleSetSwitch))
+
 	// Settings, grouped as on the settings page.
 	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleSettings))
 	mux.HandleFunc("POST /api/settings/network", s.requireAuth(s.handleSetNetwork))
@@ -361,8 +365,15 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"video": s.hub.Status(), "audio": s.hub.AudioStatus(),
-		"viewers": s.hub.Viewers()})
+	st := map[string]any{"video": s.hub.Status(), "audio": s.hub.AudioStatus(),
+		"viewers": s.hub.Viewers()}
+	// RM4PE: the port selector follows which ports have a computer.
+	if sw, err := settings.Switch(); err != nil {
+		s.log.Printf("port switch: %v", err)
+	} else if sw.Present {
+		st["switch"] = sw
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *server) handleWebRTC(w http.ResponseWriter, r *http.Request) {
@@ -725,6 +736,36 @@ func (s *server) handleSetLED(w http.ResponseWriter, r *http.Request) {
 		state = "on"
 	}
 	s.audit.Record("settings_led", clientAddr(r), state)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- port switch (RM4PE) ----
+
+func (s *server) handleSwitch(w http.ResponseWriter, r *http.Request) {
+	st, err := settings.Switch()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *server) handleSetSwitch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Port int `json:"port"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if req.Port < 1 || req.Port > settings.SwitchPorts {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("port must be 1 to %d", settings.SwitchPorts))
+		return
+	}
+	if err := s.priv.SetSwitchPort(req.Port); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Record("port_switched", clientAddr(r), fmt.Sprintf("port %d", req.Port))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

@@ -34,9 +34,16 @@ func privd(args []string) {
 	useSyslog := fs.Bool("syslog", false, "log to syslog instead of stderr")
 	enableHID := fs.Bool("hid", true, "set up the USB keyboard and mouse gadget")
 	mediaDir := fs.String("media", "/run/vmedia", "mounted storage for virtual-media images")
-	buttonSpec := fs.String("button", "gpio5:28", "reset button GPIO line chip:line, pressed when low (\"\" for none)")
-	ledSpec := fs.String("led", "gpio5:26,27", "status LED GPIO lines chip:blue,white, each lit when low (\"\" for none)")
+	buttonSpec := fs.String("button", "auto", "reset button GPIO line chip:line, pressed when low (\"\" for none, auto: the board's)")
+	ledSpec := fs.String("led", "auto", "status LED GPIO lines chip:blue,white, each lit when low (\"\" for none, auto: the board's)")
 	_ = fs.Parse(args)
+	boardButton, boardLED := settings.BoardGPIO(settings.System().Board)
+	if *buttonSpec == "auto" {
+		*buttonSpec = boardButton
+	}
+	if *ledSpec == "auto" {
+		*ledSpec = boardLED
+	}
 
 	logger := log.New(os.Stderr, "skvm-privd: ", log.LstdFlags)
 	if *useSyslog {
@@ -90,6 +97,11 @@ func privd(args []string) {
 	net := settings.NewNetworkManager(func(reason string) { event("network_reverted", reason) })
 	if net.RecoverStaleTrial() {
 		event("network_reverted", "unconfirmed change found at start")
+	}
+
+	// RM4PE: select the port that was in use before the restart.
+	if err := settings.RestoreSwitchPort(); err != nil {
+		logger.Printf("port switch: %v", err)
 	}
 
 	ledShow := func() error {
@@ -248,6 +260,18 @@ func privd(args []string) {
 			return nil, ledShow()
 		},
 		"led.ready": func(json.RawMessage) (any, error) { return nil, ledShow() },
+
+		// Port switch (RM4PE): which computer gets the HDMI capture and USB.
+		// skvmd reads the state itself (settings.Switch: world-readable sysfs).
+		"switch.set": func(raw json.RawMessage) (any, error) {
+			var a struct {
+				Port int `json:"port"`
+			}
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			return nil, settings.SetSwitchPort(a.Port)
+		},
 
 		// USB gadget (virtual media)
 		"gadget.attach": func(raw json.RawMessage) (any, error) {

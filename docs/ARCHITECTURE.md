@@ -56,16 +56,17 @@ The shared code talks to hardware only through standard Linux interfaces:
 | Keyboard / mouse / touch | USB gadget configfs, `/dev/hidgN` |
 | Virtual media | configfs `mass_storage` |
 | ATX power / reset, LEDs, buttons | GPIO character device, named lines from `board.yaml` |
-| Port switching (RM4PE) | board plugin behind a `Switch` interface |
+| Port switching (RM4PE) | SecureKVM's `gsv2705` kernel driver (sysfs); the root helper switches, the viewer picks the port |
 
 ## Board support
 
 | | RM1PE | RM4PE |
 | --- | --- | --- |
 | SoC | RV1126B-P | RV1126B-P |
-| HDMI front end | LT6911C → MIPI CSI-2 → rkcif | GSV2705 (4-port switch) + GSV1127x → rkcif |
-| Kernel source | `rockchip-linux/kernel` develop-6.1 + GL's board DTS (see below) | driver for GSV1127x present, board defconfig/DTS **not published** |
-| Status | phase 1 | phase 2, blocked on source |
+| HDMI front end | LT6911C → MIPI CSI-2 → rkcif | GSV2705 (4-port HDMI switch) → GSV1127x → MIPI CSI-2 → rkcif |
+| USB to the managed computer | direct | RS2274 multiplexer and per-port switches, moved with the HDMI port |
+| Kernel source | `rockchip-linux/kernel` develop-6.1 + GL's board DTS (see below) | the same kernel; SecureKVM's own GSV1127x and GSV2705 drivers and a DTS derived from the RM1PE's (see RM4PE below) |
+| Status | phase 1 | tested in slot B (drivers, viewer, switching); not yet installed |
 
 ### Kernel
 
@@ -86,8 +87,9 @@ The shared code talks to hardware only through standard Linux interfaces:
   documents and patches these gaps; its LT6911C and defconfig patches are
   carried, rebased and with credit, in `kernel/patches/` and
   `kernel/rm1pe_defconfig`.
-- **Hazard:** the stock init script `S23hdmi` reflashes the LT6911C's SPI
-  firmware when the driver doesn't report a `version` attribute. We don't ship
+- **Hazard:** the stock init script `S23hdmi` reflashes the HDMI chips'
+  firmware (the LT6911C's SPI flash; on the RM4PE, the GSV chips') when the
+  driver doesn't report a `version` attribute. We don't ship
   that script, and the installer must never run it.
 - Hardening config (`kernel/hardening.config`, phase 1b, KSPP-based): no
   loadable modules (`MODULES=n`); LSMs lockdown (confidentiality), Yama
@@ -109,6 +111,51 @@ The shared code talks to hardware only through standard Linux interfaces:
 - Device tree and boot image: the DTB is built from `kernel/dts/`, and
   `mkresource.py` writes the Rockchip resource image U-Boot reads it from.
   Nothing is taken from the owner's device.
+
+### RM4PE
+
+GL hasn't published the RM4PE's kernel sources (its HDMI chips' drivers
+or board files), so SecureKVM has its own, written from how the stock
+firmware drives the hardware (registers, GPIO lines, power sequence); no
+GL code is used. Same SoC, encoder and partition layout as the RM1PE.
+
+- `kernel/drivers/media/i2c/gsv1127x.c`: the HDMI-to-CSI-2 bridge (I2C1,
+  0x58) as a V4L2 subdevice for rkcif, like the LT6911C: UYVY over 4 D-PHY
+  lanes, DV timings read from the chip (polled once a second, as it has
+  no interrupt line), a source-change event and the stream stopped when
+  the input changes. skvmd finds it by name (`media/input.go`).
+- `kernel/drivers/misc/gsv2705.c`: the four-port HDMI switch (I2C3, 0x58)
+  and the USB routing. Selecting a port selects the HDMI input and moves
+  the KVM's USB device port (keyboard, mouse, virtual media) to the same
+  computer. sysfs, root only: `port` (1-4), `ports` (per port: a source on
+  its HDMI input, a computer on its USB port) and `firmware`. It never
+  writes the chips' firmware.
+- Port switching in skvmd (`settings/kvmswitch.go`): the root helper
+  disconnects the USB device port, switches, and reconnects it, so the
+  computers see the keyboard and mouse unplugged and plugged in; it
+  remembers the port in `/data/switch-port` and selects it again at start.
+  `GET /api/switch` reads the state (also in `/api/status`), `POST
+  /api/switch {"port": n}` switches (audited as `port_switched`). The
+  viewer shows buttons 1-4 next to the status, marking ports with nothing
+  connected.
+- Device tree `kernel/dts/rv1126bp-gl-rm4-poe.dts` (+ `-cam.dtsi`): the
+  RM1PE's with the GSV chips in place of the LT6911C, the USB host supply
+  on its RM4PE pin, and the RM4PE's GPIO lines. Kernel fragment
+  `kernel/rm4pe.config` on top of the RM1PE's.
+- The RM4PE has the RM1PE's reset button but no status LED on its lines,
+  so the root helper drives no LED there (`settings/board.go`). Its touch
+  screen and display are not used yet.
+- Build: `scripts/in-container.sh scripts/build-image.sh rm4pe` (Buildroot
+  `securekvm_rm4pe_defconfig`; the board layer in
+  `br2-external/board/common` is shared and takes the board name).
+- Tested on an RM4PE (2026-12-04, development image in slot B): both
+  chips start (each needs over a second after power-up; the GSV1127x
+  probes synchronously so rkcif doesn't drop it), capture holds 3840×2160
+  at 30 fps, switching moves the input (it locks again about 3 s later),
+  and a UDC soft disconnect is enough to move the keyboard and mouse: each
+  computer enumerates them within a second (GL's firmware unbinds the USB
+  controller instead). The viewer shows the 4K input and switches ports
+  from its buttons.
 
 ### Hardware encoder
 
@@ -250,7 +297,7 @@ or replaced.
 | `S99-auto-reboot` | Sources scripts from `/userdata/rockchip-test/` if present — another persistence hook | Removed |
 | rkipc, rkaiq_3A, librkaiq, librockit | IP-camera/ISP stack, not needed for HDMI | Removed |
 | Rockchip test tools (`mpi_*_test`, `rk_mpi_*`, `vpu_api_test`) | Debug tooling | Removed |
-| `lt6911c_upgrade` + `S23hdmi` | Rewrites the HDMI bridge's flash at boot | Removed; never run |
+| `lt6911c_upgrade` + `S23hdmi` | Rewrites the HDMI chips' flash at boot | Removed; never run |
 | ubus, eco runtime, `gl-route-monitor`, `repeater`, `gl_kvm_monitor`, `gl-hw-info.ko` | Vendor glue, closed source | Removed; board data from DT and `board.yaml` |
 | `led_event_controller`, `input-event-daemon`, `power-key.sh` | Closed or ad-hoc daemons | Small SecureKVM LED/button service |
 | `gl_kvm_gui` (RM4PE screen) | Closed source | Phase 3: own minimal status display |
@@ -450,7 +497,8 @@ Implications:
 - **Installing from stock** (`scripts/install.sh root@<kvm> <release-dir>`,
   run from a Mac or Linux computer; `scripts/release-dir.sh` makes the
   folder):
-  1. Checks the device: a stock RM1PE (`/etc/version`), the exact partition
+  1. Checks the device: a stock RM1PE or RM4PE (`/etc/version`) matching
+     the release's board (`securekvm-release`), the exact partition
      sizes, a boot image in `recovery` and an empty or SecureKVM `backup`.
      Shows what will happen and asks for confirmation.
   2. Writes SecureKVM to slot B (`backup`, `recovery`) and prepares its
@@ -478,7 +526,8 @@ Implications:
 - **Back to stock** (`scripts/uninstall.sh root@<kvm> <GL firmware .img |
   backup dir>`, needs SSH on with your key): reads stock's partitions from
   GL's Rockchip update image (`rkfw-list.py`) or a `--full-backup` folder,
-  boots slot B once, writes stock's `rootfs`, `oem` (if present),
+  refuses stock for the other model (`RK_MODEL` in the stock root
+  filesystem, read by `squashfs-cat.py`), boots slot B once, writes stock's `rootfs`, `oem` (if present),
   `recovery` and finally `boot`, deletes SecureKVM's settings (unless
   `--keep-settings`), and reboots into stock. `backup` keeps SecureKVM's
   root filesystem (stock doesn't use it); stock's SSH host key differs.
@@ -505,8 +554,9 @@ Implications:
 2. **Trustworthy installs and updates** (outline below).
 3. RMQ1: userland on the stock kernel with an Axera media backend; kernel
    rebuild once GL publishes the source.
-4. RM4PE once kernel sources for GSV2705 and the board are available
-   (GPL request to GL.iNet, or a clean-room driver).
+4. **RM4PE** (in progress): own GSV1127x and GSV2705 drivers, device tree
+   and port switcher (see RM4PE above). Tested on a device from slot B;
+   a full install is next.
 5. Mainline kernel board layer and V4L2 M2M encoder backend.
 
 ### Phase 2 outline

@@ -1,0 +1,72 @@
+From: SecureKVM
+Subject: [PATCH] media: i2c: gsv1127x; misc: gsv2705 (GL-RM4PE)
+
+Build hooks for SecureKVM's GSV1127x HDMI receiver and GSV2705 HDMI/USB
+switch drivers. scripts/kernel-prepare.sh copies the sources from
+kernel/drivers into the tree.
+
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -2993,6 +2993,19 @@
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called lt6911c.
+ 
++config VIDEO_GSV1127X
++	tristate "GScoolink GSV1127x HDMI to CSI-2 receiver"
++	depends on VIDEO_DEV && I2C && OF
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	help
++	  Support for the GScoolink GSV1127x HDMI to MIPI CSI-2 receiver
++	  in the GL.iNet GL-RM4PE (SecureKVM driver).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called gsv1127x.
++
+ config VIDEO_LT6911UXC
+ 	tristate "Lontium LT6911UXC decoder"
+ 	depends on VIDEO_DEV && I2C
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -126,6 +126,7 @@
+ obj-$(CONFIG_VIDEO_KS0127) += ks0127.o
+ obj-$(CONFIG_VIDEO_LM3560) += lm3560.o
+ obj-$(CONFIG_VIDEO_LM3646) += lm3646.o
++obj-$(CONFIG_VIDEO_GSV1127X) += gsv1127x.o
+ obj-$(CONFIG_VIDEO_LT6911C) += lt6911c.o
+ obj-$(CONFIG_VIDEO_LT6911UXC) += lt6911uxc.o
+ obj-$(CONFIG_VIDEO_LT6911UXE) += lt6911uxe.o
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -489,6 +489,17 @@
+ 	  switching between the dual-role USB-C port and the USB-A host ports
+ 	  using only one USB controller.
+ 
++config GSV2705
++	tristate "GScoolink GSV2705 HDMI switch and USB routing"
++	depends on I2C && OF && GPIOLIB
++	help
++	  Selects the HDMI input of the GScoolink GSV2705 four-port switch
++	  and moves the USB device port with it, in the GL.iNet GL-RM4PE
++	  (SecureKVM driver).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called gsv2705.
++
+ config OPEN_DICE
+ 	tristate "Open Profile for DICE driver"
+ 	depends on OF_RESERVED_MEM
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -65,5 +65,6 @@
+ obj-$(CONFIG_HISI_HIKEY_USB)	+= hisi_hikey_usb.o
+ obj-$(CONFIG_HI6421V600_IRQ)	+= hi6421v600-irq.o
+ obj-$(CONFIG_OPEN_DICE)		+= open-dice.o
++obj-$(CONFIG_GSV2705)		+= gsv2705.o
+ obj-$(CONFIG_GP_PCI1XXXX)	+= mchp_pci1xxxx/
+ obj-$(CONFIG_VCPU_STALL_DETECTOR)	+= vcpu_stall_detector.o

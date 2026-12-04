@@ -17,6 +17,7 @@ function show(id) {
   $('keys-btn').hidden = id !== 'viewer';
   $('settings-close').hidden = id !== 'settings';
   if (id !== 'viewer') $('sound-btn').hidden = true;
+  if (id !== 'viewer') $('ports').hidden = true;
 }
 
 function api(path, opts = {}) {
@@ -205,6 +206,7 @@ async function pollStatus() {
   lastVideo = s.video;
   lastAudio = s.audio || 'unavailable';
   renderStatus();
+  window.renderSwitch?.(s.switch); // switch.js
 }
 
 // Settings live in settings.js.

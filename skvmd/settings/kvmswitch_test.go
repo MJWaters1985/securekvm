@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+package settings
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeSwitch makes a sysfs-like switch directory and a UDC.
+func fakeSwitch(t *testing.T, ports string) (dir, udc string) {
+	t.Helper()
+	root := t.TempDir()
+	dir = filepath.Join(root, "drv", "3-0058")
+	udc = filepath.Join(root, "udc", "x.usb", "soft_connect")
+	for _, d := range []string{dir, filepath.Dir(udc)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(dir, "port"), []byte("1\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "ports"), []byte(ports), 0o600)
+	os.WriteFile(udc, nil, 0o600)
+	switchGlob = filepath.Join(root, "drv", "*-0058")
+	udcGlob = filepath.Join(root, "udc", "*", "soft_connect")
+	switchPortFile = filepath.Join(root, "switch-port")
+	switchUSBGap = 0
+	return dir, udc
+}
+
+func TestSwitchState(t *testing.T) {
+	fakeSwitch(t, "1 1 0\n2 1 1\n3 0 0\n4 0 1\n")
+	s, err := Switch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SwitchPort{{1, true, false}, {2, true, true}, {3, false, false}, {4, false, true}}
+	if !s.Present || s.Port != 1 || len(s.Ports) != 4 {
+		t.Fatalf("state %+v", s)
+	}
+	for i, p := range s.Ports {
+		if p != want[i] {
+			t.Errorf("port %d: %+v, want %+v", i+1, p, want[i])
+		}
+	}
+}
+
+func TestSwitchAbsent(t *testing.T) {
+	switchGlob = filepath.Join(t.TempDir(), "none", "*-0058")
+	switchPortFile = filepath.Join(t.TempDir(), "switch-port")
+	if s, err := Switch(); err != nil || s.Present {
+		t.Fatalf("state %+v, %v", s, err)
+	}
+	if err := SetSwitchPort(2); err == nil {
+		t.Fatal("SetSwitchPort without a switch succeeded")
+	}
+	if err := RestoreSwitchPort(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSwitchBadPorts(t *testing.T) {
+	for _, text := range []string{"", "1 1 0\n2 1 1\n3 0 0\n", "1 1 0\n3 1 1\n2 0 0\n4 0 1\n", "1 2 0\n2 1 1\n3 0 0\n4 0 1\n", "junk"} {
+		fakeSwitch(t, text)
+		if _, err := Switch(); err == nil {
+			t.Errorf("ports %q accepted", text)
+		}
+	}
+}
+
+func TestSetAndRestoreSwitchPort(t *testing.T) {
+	dir, udc := fakeSwitch(t, "1 0 0\n2 0 0\n3 0 0\n4 0 0\n")
+	for _, bad := range []int{0, 5, -1} {
+		if err := SetSwitchPort(bad); err == nil {
+			t.Errorf("port %d accepted", bad)
+		}
+	}
+	if err := SetSwitchPort(3); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "port")); string(b) != "3" {
+		t.Fatalf("port file %q", b)
+	}
+	if b, _ := os.ReadFile(switchPortFile); strings.TrimSpace(string(b)) != "3" {
+		t.Fatalf("saved port %q", b)
+	}
+	// The USB device port is connected again afterwards.
+	if b, _ := os.ReadFile(udc); string(b) != "connect" {
+		t.Fatalf("soft_connect %q", b)
+	}
+
+	os.WriteFile(filepath.Join(dir, "port"), []byte("1\n"), 0o600) // as after a restart
+	if err := RestoreSwitchPort(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "port")); string(b) != "3" {
+		t.Fatalf("restored port file %q", b)
+	}
+	os.WriteFile(switchPortFile, []byte("9\n"), 0o600)
+	if err := RestoreSwitchPort(); err == nil {
+		t.Fatal("bad saved port accepted")
+	}
+}
