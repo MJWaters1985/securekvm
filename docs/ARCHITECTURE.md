@@ -94,7 +94,9 @@ The shared code talks to hardware only through standard Linux interfaces:
   (`ptrace_scope=3`) and Landlock; seccomp; KASLR (inactive until the
   bootloader passes a seed), slab freelist randomisation and hardening, page
   allocator shuffling, `init_on_alloc`/`init_on_free`, zeroed call-used
-  registers, `FORTIFY_SOURCE`, list/SG/notifier/credential checks with
+  registers, STACKLEAK (the kernel stack wiped on every return to user
+  space; RANDSTRUCT is left out, as a per-build random layout would break
+  reproducible builds), `FORTIFY_SOURCE`, list/SG/notifier/credential checks with
   `BUG_ON_DATA_CORRUPTION`, page-table checks, KFENCE, software PAN (the
   Cortex-A53 has no hardware PAN), KPTI, a static (empty) usermode helper;
   no `/dev/mem`, kexec, hibernation, 32-bit compat, user namespaces,
@@ -498,8 +500,8 @@ Implications:
    over SSH with one-shot boot and revert.
    - **1b, kernel hardening** (done, see Kernel above). Moved to Rockchip's
      latest develop-6.1 kernel, and skvmd is sandboxed (unprivileged user,
-     seccomp and Landlock, with a root helper). Remaining: GCC plugins
-     (STACKLEAK, RANDSTRUCT) once the container has the plugin headers.
+     seccomp and Landlock, with a root helper), and the STACKLEAK GCC
+     plugin is on.
 2. **Trustworthy installs and updates** (outline below).
 3. RMQ1: userland on the stock kernel with an Axera media backend; kernel
    rebuild once GL publishes the source.
