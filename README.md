@@ -32,9 +32,12 @@ ones that are kept.
 | `docs/ARCHITECTURE.md` | Design, licensing, security model, phases |
 | `sources.lock` | Every upstream source, pinned to a commit or tag |
 | `container/` | Build environment (podman or docker) |
-| `kernel/` | Kernel config, board device tree and patches |
+| `kernel/` | Kernel config, board device trees, drivers and patches |
 | `br2-external/` | Buildroot external tree: board layers, packages, rootfs overlay |
-| `scripts/` | Build, verification and device helper scripts |
+| `skvmd/` | The KVM service (Go, with a small C layer) and its web page |
+| `keys/` | Update signing: trusted root certificates, revocations, rollback index |
+| `licenses/` | License texts the image needs that its sources don't carry |
+| `scripts/` | Build, install, signing, verification and device helper scripts |
 
 ## Building (work in progress)
 
@@ -42,11 +45,10 @@ Needs Linux with podman or docker and about 30 GB free.
 
 ```sh
 scripts/in-container.sh scripts/build-image.sh rm1pe     # or rm4pe
-SLOT=a scripts/in-container.sh scripts/kernel-build.sh   # also SLOT=b, BOARD=rm4pe
-SLOT=a scripts/in-container.sh scripts/build-fit.sh rm1pe
 ```
 
-`build-image.sh` builds a release image: SSH off, no SSH keys and the root
+This builds the root filesystem, both slots' kernels and both boot images
+into `out/<board>/`. `build-image.sh` builds a release image: SSH off, no SSH keys and the root
 account locked until the owner sets them up in the web settings. Set
 `VARIANT=dev` for a development image with diagnostic tools (`v4l2-ctl`,
 MPP tests, i2c tools), skvmd's development flags, SSH on, and your own SSH
@@ -55,7 +57,8 @@ and `device/root-password.hash`. Don't ship development images.
 
 The build needs nothing from your device. The only GL.iNet files in the
 repository are the RM1PE board device tree sources in `kernel/dts/` (the
-RM4PE's are derived from them), which GL published under GPL-2.0+ OR MIT.
+RM4PE's are derived from them) and the RM1PE kernel defconfig
+(`kernel/rm1pe_defconfig`), which GL published under GPL-2.0+ OR MIT.
 No GL.iNet binaries are used. The RM4PE's HDMI chip drivers are SecureKVM's
 own (`kernel/drivers/`).
 
@@ -101,15 +104,27 @@ shasum -a 256 -c securekvm-<board>-<version>.skvm.sha256
 ```
 
 A device shows a bundle's signer and version before you install it. Builds
-are reproducible: build the release's tag yourself and compare with
+are reproducible (so far confirmed on one build machine): build the
+release's tag yourself and compare with
 `scripts/repro-check.sh <your out/<board>> <release folder>`. See
 [keys/README.md](keys/README.md) for how the keys are kept.
 
 ## Before you flash anything
 
-Attach a 3.3 V serial console. On these boards the vendor's web failsafe and
-USB recovery don't work while the boot chain is intact, so the serial console
-is how you recover. See [docs/RECOVERY.md](docs/RECOVERY.md) for the recovery steps.
+You don't need a serial console: installing, updating and everyday use only
+need the network. The installer never writes the bootloader, factory data
+or virtual-media partitions, and stock keeps starting until SecureKVM has
+come up once from the spare slot. Keep GL's firmware image for your model
+if you may want to go back to stock (`uninstall.sh`), or let the installer
+copy the device first (`--full-backup DIR`). A failed update
+or a damaged root filesystem falls back to the other slot by itself, and a
+forgotten password is handled by the reset button.
+
+A serial console (3.3 V, needs a soldered wire) is only the last resort if
+slot A stops starting for a reason other than an update, such as an eMMC
+fault. The vendor's web failsafe and USB recovery don't work on these
+boards while the boot chain is intact, so it is the only way back in that
+case. See [docs/RECOVERY.md](docs/RECOVERY.md).
 
 ## Credits
 

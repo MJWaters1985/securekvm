@@ -7,7 +7,8 @@ PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE). Not affiliated with GL.iNet.
 ## Goals
 
 1. **Nothing phones home.** No vendor cloud, remote terminal, relay or tunnel
-   client. The only outbound traffic is NTP, and that is configurable.
+   client. The only outbound traffic is time sync (NTS-authenticated NTP,
+   configurable) and the DHCP and DNS it needs.
 2. **Small, known attack surface.** Few services, all built from source at
    pinned versions. Read-only root filesystem, and a default-deny firewall.
 3. **Verifiable.** Builds are reproducible from this repository. Releases are
@@ -40,7 +41,7 @@ blocks outbound traffic except DNS and time sync.
 | Update agent (signed A/B), firewall, hardening, provisioning |  shared
 +-------------------------------------------------------------+
 | Board layer: kernel tree + config, DTS/DTB, capture driver,  |  per board
-|   board.yaml (ports, GPIOs, LEDs, buttons, display)          |
+|   board data (GPIO lines, LED, button, display, switch)      |
 +-------------------------------------------------------------+
 | Vendor boot chain (idbloader / TF-A / U-Boot) — left as is   |  untouched
 +-------------------------------------------------------------+
@@ -55,7 +56,7 @@ The shared code talks to hardware only through standard Linux interfaces:
 | Video encode | `Encoder` interface; first backend Rockchip MPP userspace (Apache-2.0) over `/dev/mpp_service`, future backend V4L2 M2M |
 | Keyboard / mouse / touch | USB gadget configfs, `/dev/hidgN` |
 | Virtual media | configfs `mass_storage` |
-| ATX power / reset, LEDs, buttons | GPIO character device, named lines from `board.yaml` |
+| LEDs, buttons | GPIO character device, lines per board in `skvmd/settings/board.go` (ATX power control: not implemented) |
 | Port switching (RM4PE) | SecureKVM's `gsv2705` kernel driver (sysfs); the root helper switches, the viewer picks the port |
 
 ## Board support
@@ -173,7 +174,8 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
 - Build: `scripts/in-container.sh scripts/build-image.sh rm4pe` (Buildroot
   `securekvm_rm4pe_defconfig`; the board layer in
   `br2-external/board/common` is shared and takes the board name).
-- Tested on an RM4PE (2026-12-04, development image in slot B): both
+- Tested on an RM4PE (2026-12-04, first a development image in slot B,
+  now a release image installed in slot A and updated by a signed bundle): both
   chips start (each needs over a second after power-up; the GSV1127x
   probes synchronously so rkcif doesn't drop it), capture holds 3840×2160
   at 30 fps, switching moves the input (it locks again about 3 s later),
@@ -196,7 +198,7 @@ and `rockit*` are neither shipped nor copied from the device. Consequences:
   stable updates.
 - Hardening that changes struct layouts is unblocked: `CONFIG_SECURITY`, Yama,
   lockdown, module signing or `CONFIG_MODULES=n` (phase 1b).
-- Init sets `kernel.modules_disabled=1` at boot; nothing loads modules.
+- The kernel has no loadable-module support at all (`MODULES=n`).
 
 Without the open driver, the vendor `kmpp.ko` provides `mpp_service` itself;
 the in-tree driver and `kmpp` must not be used together.
@@ -275,7 +277,7 @@ Sections:
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
 | About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, glibc/GCC runtime texts in `licenses/`, Go and the vendored Go modules) |
-| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); front display (RM4PE: time and date formats, brightness, dimming periods); reset all settings |
+| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); front display (RM4PE: time and date formats, brightness, dimming periods); firmware update (signed bundle upload); reset all settings |
 
 Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.
@@ -329,9 +331,9 @@ or replaced.
 
 | Stock component | Why it goes | Replacement |
 | --- | --- | --- |
-| connman | Phones home for online checks (`ipv4.connman.net`, observed live) | ifupdown/udhcpc, no connectivity checks |
+| connman | Phones home for online checks (`ipv4.connman.net`, observed live) | `S40network` and udhcpc, no connectivity checks |
 | ntpd (all interfaces), unauthenticated public pools | Listens on UDP 123; plain NTP can be spoofed | chrony, client-only; NTS-authenticated defaults (Cloudflare, Netnod, PTB); custom servers in settings |
-| mdnsd **and** mDNSResponder | Two discovery daemons, extra UDP listeners | None by default; one optional responder |
+| mdnsd **and** mDNSResponder | Two discovery daemons, extra UDP listeners | None |
 | bluetoothd, `gl-bluetooth`, `fgb_auto` | No built-in radio, but the stack runs as root and activates with any USB Bluetooth dongle (used for GL setup and "Fingerbot" power-button robots) | Removed; Bluetooth off in kernel, so a plugged-in dongle does nothing |
 | snmpd + SNMP tools | Unneeded network service | Removed |
 | ttyd web terminal | Root shell in the browser | Removed (SSH, key-only, opt-in) |
@@ -340,9 +342,9 @@ or replaced.
 | rkipc, rkaiq_3A, librkaiq, librockit | IP-camera/ISP stack, not needed for HDMI | Removed |
 | Rockchip test tools (`mpi_*_test`, `rk_mpi_*`, `vpu_api_test`) | Debug tooling | Removed |
 | `lt6911c_upgrade` + `S23hdmi` | Rewrites the HDMI chips' flash at boot | Removed; never run |
-| ubus, eco runtime, `gl-route-monitor`, `repeater`, `gl_kvm_monitor`, `gl-hw-info.ko` | Vendor glue, closed source | Removed; board data from DT and `board.yaml` |
-| `led_event_controller`, `input-event-daemon`, `power-key.sh` | Closed or ad-hoc daemons | Small SecureKVM LED/button service |
-| `gl_kvm_gui` (RM4PE screen) | Closed source | Phase 3: own minimal status display |
+| ubus, eco runtime, `gl-route-monitor`, `repeater`, `gl_kvm_monitor`, `gl-hw-info.ko` | Vendor glue, closed source | Removed; board data from the device tree and `skvmd/settings/board.go` |
+| `led_event_controller`, `input-event-daemon`, `power-key.sh` | Closed or ad-hoc daemons | The LED and the reset button are handled by skvmd's root helper |
+| `gl_kvm_gui` (RM4PE screen) | Closed source | skvmd's own boot screen and clock (`skvmd/screen`) |
 | USB gadget extras: RNDIS network, UAC2 audio, UVC, MTP | Each one is attack surface reachable from the **managed host**, which we treat as untrusted | Compiled out of the kernel; HID only, plus read-only mass storage while an image is attached |
 | HTTP on port 80 | Plaintext login exposure | Closed by default; optional redirect-only listener (Settings → Security) |
 | Unauthenticated serial getty | CVE-2026-32291 class | Login required |
@@ -350,7 +352,7 @@ or replaced.
 | crond (+ `crond.reboot`) | Scheduled execution as root | Removed |
 | Writable overlay over the whole root, writable `/oem`, debugfs mounted | Lets malware persist anywhere | Read-only verified root; `/data` holds allowlisted config only |
 | `factory` partition mounted/readable by services | Holds device identity and vendor-cloud credentials | Not mounted; MAC address read once at boot |
-| kvmd extras (VNC, IPMI, Redfish, web terminal, shell-command GPIO) | Extra protocols and command execution | Disabled at build time |
+| kvmd extras (VNC, IPMI, Redfish, web terminal, shell-command GPIO) | Extra protocols and command execution | Not shipped; skvmd has none of them |
 
 ## Security model
 
@@ -384,8 +386,9 @@ or replaced.
   written, and each image is checked against it while it is written and
   again when read back. Bundles for another board, with unknown fields or
   members, or with a lower rollback index than the running version (unless
-  the owner overrides it) are refused. The signing key starts as an
-  encrypted file and moves to a YubiKey without any device change. The
+  the owner overrides it) are refused. Release signing keys are on two
+  YubiKeys, each certified by the root; keys can be replaced or revoked
+  without any device change. The
   verification is in the existing Go service rather than RAUC, which would
   add glib and OpenSSL to the device. MD5 is never used (cf.
   CVE-2026-32290). Root over SSH can still write unsigned images
@@ -401,14 +404,18 @@ or replaced.
   window has passed, the password can only be set over SSH or the serial
   console (`skvmd passwd`), or the window reopened by restarting the
   device. The trade-off: anyone on the network during those 15 minutes
-  could claim the device first, so set it up on a network you trust. The
-  RM1PE has no screen or button that could prove physical presence instead.
-- **Settings reset:** holding the reset button for 10 seconds (the LED
-  blinks blue and white from two seconds in; letting go cancels), or
-  Settings → System with the password and code, deletes every setting
-  (passwords, two-factor, SSH and host keys, root password, network, time,
-  LED, audio, TLS certificate) and restarts into first-run setup. The audit
-  log, with an entry for the reset, and virtual-media images are kept. The
+  could claim the device first, so set it up on a network you trust. No
+  proof of physical presence is asked for: the RM1PE has no screen, and its
+  only button is the reset.
+- **Settings reset:** holding the reset button for 10 seconds (on the
+  RM1PE the LED blinks blue and white from two seconds in; letting go
+  cancels), or Settings → System with the password and code, deletes every
+  setting in `/data` (passwords, two-factor, SSH and host keys, root
+  password, network, time, display mode, LED, audio, front display, TLS
+  certificate) and restarts into first-run setup. The audit log, with an
+  entry for the reset, and virtual-media images are kept. The RM1PE's
+  LT6911C keeps the last EDID written to its flash until the display mode
+  is set again. The
   root helper reads the button's GPIO line (GPIO5 line 28, low while
   pressed) directly, since GL's device tree wires it as an interrupt-only
   key. Someone with physical access can therefore reset the device and
@@ -464,7 +471,7 @@ Implications:
   applies as-is, rebuilt for 32-bit ARM with a tighter memory budget.
 - Capture and encode need an **Axera backend** behind the encoder interface,
   using the vendor `libax_*` libraries and modules copied from the owner's
-  device (not redistributed), like the RM1PE vendor modules.
+  device (not redistributed); the RM1PE and RM4PE need no vendor modules.
 - Kernel: phase 1 for RMQ1 keeps the stock kernel and boot chain (no source).
   A GPL source request to GL.iNet is the path to a rebuilt, hardened kernel.
 - Storage: needs an MTD/UBI flavour of the installer, backup and restore.
@@ -533,9 +540,6 @@ Implications:
   the rest (Rockchip's A/B metadata, stock's update path) is left as is.
   `slot.sh install-b` / `test-b` / `install-a` remain for testing a build
   by hand before it is installed.
-- **Back to stock:** `slot.sh restore-stock` writes the owner's verified
-  stock `boot` and `rootfs` backups to slot A (run from slot B). GL's
-  official images are a second source.
 - **Installing from stock** (`scripts/install.sh root@<kvm> <release-dir>`,
   run from a Mac or Linux computer; `scripts/release-dir.sh` makes the
   folder):
@@ -578,7 +582,8 @@ Implications:
   written, so slot A only ever gets a build that just ran. A slot A that
   breaks for another reason (eMMC fault, a change outside the updater) has
   no automatic fallback, since U-Boot has no boot counter. A serial
-  console (3.3 V UART) is the dependable recovery path then (see
+  console (3.3 V UART, soldered) is the recovery path for that case only;
+  installing, updating and the other recovery cases don't need one (see
   [RECOVERY.md](RECOVERY.md)). The vendor's
   web failsafe and USB Maskrom are unreliable on these boards while the boot
   chain is intact (see `macpit/glkvm-rm1pe-kernel` docs/recovery.md);
@@ -597,9 +602,8 @@ Implications:
 3. RMQ1: userland on the stock kernel with an Axera media backend; kernel
    rebuild once GL publishes the source.
 4. **RM4PE** (in progress): own GSV1127x and GSV2705 drivers, device tree
-   and port switcher (see RM4PE above). Installed in slot A on a device
-   and updated there with a signed bundle; the installer from stock
-   firmware is not yet tested on it.
+   and port switcher (see RM4PE above). Installed from stock with
+   `install.sh` and updated there with a signed bundle.
 5. Mainline kernel board layer and V4L2 M2M encoder backend.
 
 ### Phase 2 outline
@@ -607,7 +611,7 @@ Implications:
 Goal: a device that only runs images we built and signed, updates without
 SSH, and can never be bricked by an update.
 
-1. **Permanent A/B layout.** Done for the RM1PE (see Install and recovery):
+1. **Permanent A/B layout.** Done for the RM1PE and RM4PE (see Install and recovery):
    A on `boot`+`rootfs`, B on `recovery`+`backup`, settings on `userdata`.
    Automatic fallback: done (`skvm-update`, the `boot-recovery` bootloader
    message as a persistent switch; see Install and recovery).
@@ -624,16 +628,25 @@ SSH, and can never be bricked by an update.
    SSH) is done too: it uploads a bundle and hands it to the root helper,
    which verifies and stages it as `skvmd update install` does. The release
    root ("SecureKVM update root 2026", in `keys/update-roots/`) was made
-   offline, its key kept only on encrypted offline media; two YubiKeys
-   each hold a signing key it certified (see `keys/README.md`). Both test
-   devices have installed bundles signed by each YubiKey.
-4. **Installer.** Runs from stock firmware over SSH: refuses unknown models
-   and firmware versions, checks the boot chain against GL's published
-   hashes, backs up every partition it changes (with checksums verified on
-   the device), installs slot A, keeps stock bootable until the owner
-   confirms. A matching uninstaller restores stock.
-5. **Own device tree.** Done: the RM1PE DTS is built from source (see
-   Kernel), so release images need nothing from the owner's device. It
+   straight onto encrypted removable media, the only place its key is
+   kept, stored offline; two YubiKeys
+   each hold a signing key it certified (see `keys/README.md`). An RM1PE
+   has installed a bundle signed with one YubiKey, and an RM4PE one signed
+   with the other.
+4. **Installer.** Done (`install.sh`, `uninstall.sh`; see Install and
+   recovery): runs from stock firmware over SSH, refuses other models,
+   another partition layout and unknown data in the spare slot, writes
+   SecureKVM to the spare slot and boots it once (stock untouched), and
+   writes over stock only after SecureKVM has come up; every write is read
+   back. Backup is optional (`--full-backup`). The uninstaller restores
+   stock from GL's firmware image or that backup. Installs from stock are
+   tested on both boards; still to test: an uninstall back to stock and a
+   reinstall with the current release. Not done: refusing unknown stock firmware versions
+   (the version is shown, not checked) and checking the boot chain against
+   known hashes.
+5. **Own device tree.** Done: the RM1PE and RM4PE device trees are built
+   from source (see Kernel and RM4PE), so release images need nothing from
+   the owner's device. The RM1PE's tree
    leaves out GL's factory-data node and the hardware the RM1PE doesn't have
    or SecureKVM doesn't use (Wi-Fi, Bluetooth, touch panel, NPU, AI-ISP,
    display controller, video and JPEG decoders, USB host ports), and names
@@ -649,16 +662,15 @@ SSH, and can never be bricked by an update.
      license index). Release folders carry it with a `SHA256SUMS`, and each
      bundle gets a `.skvm.sha256`.
    - `scripts/repro-check.sh` compares two builds.
+   - The build container is pinned: the Debian base image by digest and
+     its packages to the snapshot.debian.org archive of the same date.
    - CI (`.github/workflows/check.yml`) runs on every push: gofmt, go vet
      and the Go tests, shell and Python syntax, `check-forbidden.sh` on the
      overlay, and `scripts/test-verity.sh` against veritysetup. The kernel
      hardening check runs in every image build.
 
-   Still to do:
-   - a second builder on another machine (only a clean second build on the
-     same machine has been compared so far);
-   - (done) the build container pinned: the Debian base image by digest
-     and its packages to the snapshot.debian.org archive of the same date.
+   Still to do: a second builder on another machine (only a clean second
+   build on the same machine has been compared so far).
 7. **Release images vs. development images.** Done: `build-image.sh`
    builds the release variant by default. It leaves out v4l-utils, the MPP
    test programs and busybox's hardware, module, swap, account and console

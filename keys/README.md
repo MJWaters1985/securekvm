@@ -34,7 +34,7 @@ offline root key (25 years)          root.pem in keys/update-roots/, on every de
 - All keys are ECDSA P-384 with SHA-384, which every YubiKey 5 supports in
   PIV.
 
-## Making the keys (on an offline computer)
+## Making the keys (ideally on an offline computer)
 
 ```sh
 scripts/signing.sh new-root  <root-dir>                 # root.key + root.pem

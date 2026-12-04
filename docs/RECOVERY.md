@@ -1,10 +1,13 @@
 # Recovery
 
 What to do when a SecureKVM device doesn't come up as it should, from the
-cases it handles by itself to the ones that need a serial console. Steps
+cases it handles by itself to the ones that need a serial console.
+Installing and using SecureKVM doesn't need a serial console; only the
+"Slot A doesn't start" case below does. Steps
 marked **untested** have not been carried out on an RM1PE yet; read the
 whole section before starting one. The RM4PE has the same partition layout
-and slots, so the same steps apply, but none has been tried on one yet.
+and slots, so the same steps apply; its automatic update path has run, but
+none of the manual steps has been tried on one yet.
 
 ## Handled automatically
 
@@ -22,7 +25,7 @@ and slots, so the same steps apply, but none has been tried on one yet.
 ## Locked out, device working
 
 - **Forgotten web password or lost authenticator:** hold the reset button
-  for 10 seconds (the LED blinks while it counts). This deletes every
+  for 10 seconds (on the RM1PE the LED blinks while it counts). This deletes every
   setting, including the network settings, and restarts into first-run
   setup, which stays open for 15 minutes. Virtual-media images and the
   audit log are kept.
