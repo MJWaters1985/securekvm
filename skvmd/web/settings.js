@@ -38,7 +38,27 @@ function kv(dl, pairs) {
 }
 
 const lines = (t) => t.split(/[\n,]/).map((l) => l.trim()).filter(Boolean);
-const fmtDate = (s) => (s ? s.replace('T', ' ').replace(/\..*$|Z$/, '') + ' UTC' : '');
+// Times from the device are UTC; they are shown in the device's time zone.
+let deviceTZ = 'UTC';
+let dateFmt = null;
+function fmtDate(s) {
+  if (!s) return '';
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  if (!dateFmt || dateFmt.resolvedOptions().timeZone !== (deviceTZ === 'UTC' ? 'UTC' : deviceTZ)) {
+    try {
+      dateFmt = new Intl.DateTimeFormat('en-GB', {
+        timeZone: deviceTZ, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
+      });
+    } catch {
+      dateFmt = null;
+      return s.replace('T', ' ').replace(/\..*$|Z$/, '') + ' UTC';
+    }
+  }
+  const p = Object.fromEntries(dateFmt.formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${p.timeZoneName}`;
+}
 function fmtDuration(sec) {
   sec = Math.floor(sec);
   const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
@@ -62,6 +82,7 @@ async function loadSettings() {
   if (r.status === 401) { stopViewer(); show('login'); return; }
   if (!r.ok) return;
   current = await r.json();
+  deviceTZ = current.time.timezone || 'UTC';
   renderNetwork(current.network);
   renderTime(current.time);
   renderSecurity(current.security);
@@ -108,6 +129,65 @@ function renderVideo(v) {
     ['Audio', AUDIO_STATUS[v.audioStatus] || v.audioStatus],
   ]);
   $('audio-enabled').checked = v.audio;
+  renderDisplay(v.display);
+}
+
+// Display mode: the EDID, i.e. which resolutions the computer offers. One
+// per computer on the four-port model; written to the HDMI bridge's flash
+// on the one-port model (only when changed).
+function renderDisplay(d) {
+  $('display-section').hidden = !d || !d.present;
+  if (!d || !d.present) return;
+  $('display-flash-note').hidden = !d.flash;
+  $('display-switch-note').hidden = d.modes.length < 2;
+  const box = $('display-modes');
+  if (box.contains(document.activeElement)) return; // don't disturb a choice in progress
+  box.replaceChildren();
+  d.modes.forEach((mode, i) => {
+    const port = i + 1;
+    const row = document.createElement('div');
+    row.className = 'inline-form';
+    const label = document.createElement('label');
+    label.htmlFor = `display-mode-${port}`;
+    label.textContent = d.modes.length > 1 ? `Computer ${port}` : 'Resolution';
+    const sel = document.createElement('select');
+    sel.id = `display-mode-${port}`;
+    const opt = (value, text) => {
+      const o = document.createElement('option');
+      o.value = value;
+      o.textContent = text;
+      sel.append(o);
+    };
+    if (!mode) opt('', 'As it was set before SecureKVM');
+    opt('auto', "Let the computer choose (all resolutions; 1920 × 1080, 60 Hz preferred)");
+    for (const c of d.choices) opt(c.id, c.label);
+    sel.value = mode || '';
+    sel.dataset.saved = sel.value;
+    sel.addEventListener('change', () => saveDisplayMode(port, sel, d.flash));
+    row.append(label, sel);
+    box.append(row);
+  });
+}
+
+async function saveDisplayMode(port, sel, flash) {
+  const mode = sel.value;
+  if (!mode) return;
+  if (flash && !window.confirm('Write this display mode to the HDMI bridge? The screen goes blank for about 10 seconds.')) {
+    sel.value = sel.dataset.saved;
+    return;
+  }
+  for (const s of $('display-modes').querySelectorAll('select')) s.disabled = true;
+  $('display-msg').textContent = flash ? 'Writing to the HDMI bridge…' : 'Saving…';
+  try {
+    const res = await call('/api/settings/display', { port, mode }, $('display-msg'));
+    if (!res) { sel.value = sel.dataset.saved; return; }
+    sel.dataset.saved = mode;
+    $('display-msg').textContent = res.redetect
+      ? 'Saved. The computer is detecting the new display mode; its picture returns in a few seconds.'
+      : (flash ? 'Saved; the HDMI bridge already had it.' : `Saved. Computer ${port} gets it when you switch to it.`);
+  } finally {
+    for (const s of $('display-modes').querySelectorAll('select')) s.disabled = false;
+  }
 }
 
 $('audio-enabled').addEventListener('change', async (e) => {
@@ -230,6 +310,45 @@ function textToServers(text) {
   });
 }
 
+const browserTZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();
+
+function renderTimezone(tz) {
+  const sel = $('tz-select');
+  if (document.activeElement === sel) return;
+  if (sel.options.length < 2) {
+    let zones = [];
+    try { zones = Intl.supportedValuesOf('timeZone'); } catch { /* old browser: UTC and the current zone */ }
+    for (const z of ['UTC', ...zones.filter((z) => z !== 'UTC')]) {
+      const o = document.createElement('option');
+      o.value = z;
+      o.textContent = z.replaceAll('_', ' ');
+      sel.append(o);
+    }
+  }
+  if (![...sel.options].some((o) => o.value === tz)) {
+    const o = document.createElement('option');
+    o.value = tz;
+    o.textContent = tz.replaceAll('_', ' ');
+    sel.append(o);
+  }
+  sel.value = tz;
+  const useBrowser = $('tz-browser');
+  useBrowser.hidden = !browserTZ || browserTZ === tz;
+  useBrowser.textContent = `Use this browser's zone (${(browserTZ || '').replaceAll('_', ' ')})`;
+}
+
+async function saveTimezone(zone) {
+  if (!await call('/api/settings/timezone', { zone }, $('tz-msg'))) {
+    $('tz-select').value = deviceTZ;
+    return;
+  }
+  $('tz-msg').textContent = 'Saved.';
+  deviceTZ = zone;
+  loadSettings();
+}
+$('tz-select').addEventListener('change', (e) => saveTimezone(e.target.value));
+$('tz-browser').addEventListener('click', () => saveTimezone(browserTZ));
+
 function renderTime(t) {
   const s = t.sync;
   kv($('time-status'), [
@@ -237,6 +356,7 @@ function renderTime(t) {
     ['Status', s.synced ? `synchronised to ${s.source} (stratum ${s.stratum})` : (s.leap || 'not synchronised')],
     ['Offset', s.synced ? (s.offset * 1000).toFixed(3) + ' ms' : ''],
   ]);
+  renderTimezone(t.timezone || 'UTC');
   $('ntp-defaults').textContent = t.ntp.defaults.map((d) => d.host).join(', ');
   if (document.activeElement !== $('ntp-servers')) {
     $('ntp-servers').value = t.ntp.custom ? serversToText(t.ntp.servers) : '';
@@ -516,7 +636,7 @@ async function loadAudit() {
     const tr = document.createElement('tr');
     const when = e.uptime
       ? `before time sync (${Math.round(e.uptime)} s after boot)`
-      : e.time.replace('T', ' ').replace(/\..*$|Z$/, '');
+      : fmtDate(e.time);
     for (const v of [when, e.event, e.addr || '', e.detail || '']) {
       const td = document.createElement('td');
       td.textContent = v;

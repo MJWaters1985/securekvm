@@ -66,7 +66,7 @@ The shared code talks to hardware only through standard Linux interfaces:
 | HDMI front end | LT6911C → MIPI CSI-2 → rkcif | GSV2705 (4-port HDMI switch) → GSV1127x → MIPI CSI-2 → rkcif |
 | USB to the managed computer | direct | RS2274 multiplexer and per-port switches, moved with the HDMI port |
 | Kernel source | `rockchip-linux/kernel` develop-6.1 + GL's board DTS (see below) | the same kernel; SecureKVM's own GSV1127x and GSV2705 drivers and a DTS derived from the RM1PE's (see RM4PE below) |
-| Status | phase 1 | tested in slot B (drivers, viewer, switching); not yet installed |
+| Status | phase 1 | phase 1 (installed and tested on a device) |
 
 ### Kernel
 
@@ -196,9 +196,26 @@ the in-tree driver and `kmpp` must not be used together.
   DV timings (`VIDIOC_SUBDEV_QUERY_DV_TIMINGS`) when the stream starts and
   once a second, and reopens capture and encoder when the mode changes. The
   bitrate scales with the pixel rate (6 Mbit/s at 1080p60, ¼× to 2×); H.264
-  level 4.2 up to 1080p60, 5.1 above. Interlaced input is refused. The EDID
-  (the modes the managed computer offers) lives in the bridge's own flash and
-  is not changed (see the `S23hdmi` hazard).
+  level 4.2 up to 1080p60, 5.1 above. Interlaced input is refused.
+- Display mode (EDID, the modes the managed computer offers): SecureKVM
+  builds the EDID itself (`skvmd/settings/edid.go`): either "chosen by the
+  computer" (a list of common modes, 1080p60 preferred) or one fixed mode
+  (resolution and refresh rate, plus 640×480 for firmware screens), all
+  within the capture's 300 MHz pixel clock. RM4PE: one setting per computer;
+  the GSV1127x keeps the EDID in RAM (loaded through its mailbox by our
+  driver's write-only `edid` sysfs file) and the switch passes it to all four
+  ports, so the selected computer's EDID is loaded when switching, only when
+  it differs (a load makes the computers re-detect the display; the viewer
+  shows "switching" until video is back). Unset computers use "chosen by
+  the computer". RM1PE: one setting; the LT6911C keeps its EDID in its SPI
+  flash (0x18000), which our driver patch writes, reads back and verifies
+  only when the owner changes the setting (and only if it differs). Firmware
+  and HDCP key areas of the flash are never written, and with no setting the
+  bridge's existing EDID is left alone.
+- Time zone: `/etc/localtime` links to `/data/localtime`, which links to
+  the chosen IANA zone in the image's `/usr/share/zoneinfo` (no link: UTC).
+  The system log and the web page's times follow it; the clock itself stays
+  UTC.
 - HDMI audio: 48 kHz stereo from the bridge's I2S output, Opus 128 kbit/s in
   20 ms packets, sent as a second track of the same WebRTC stream (so the
   browser lip-syncs it), only while a viewer is connected and the setting is
@@ -226,10 +243,10 @@ Sections:
 
 | Section | Settings |
 | --- | --- |
-| Video & audio | Current HDMI input mode and stream state; HDMI audio on/off (on by default; viewers unmute with the Sound button) |
+| Video & audio | Current HDMI input mode and stream state; display mode (EDID) per computer; HDMI audio on/off (on by default; viewers unmute with the Sound button) |
 | Virtual media | Upload, list, attach (read-only), detach and delete images |
 | Network | Hostname; IPv4 DHCP or static (address/prefix, gateway); DNS servers (override DHCP). Address changes are applied on trial and revert after 120 s unless confirmed from the new address. |
-| Time | NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
+| Time | Time zone; NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
 | About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, glibc/GCC runtime texts in `licenses/`, Go and the vendored Go modules) |
@@ -258,7 +275,7 @@ follows in the next section.
 | VNC, IPMI and Redfish servers | Extra network protocols with weaker or separate authentication | The HTTPS web page only |
 | User scripts run as root at boot, scheduled reboots and cron jobs | Ready-made places for malware to persist and run | None; the root filesystem is read-only |
 | SNMP and network discovery (mDNS) | Unauthenticated listeners that advertise the device | None by default |
-| Rewriting the HDMI bridge's flash (EDID/firmware updater at boot) | Can leave the HDMI input unusable, and runs closed tools against hardware the KVM depends on | The bridge's own EDID is used unchanged |
+| Rewriting the HDMI bridge's flash (EDID/firmware updater at boot) | Can leave the HDMI input unusable, and runs closed tools against hardware the KVM depends on | The bridge firmware is never written; the EDID is written by SecureKVM's own driver only when the owner changes the display mode, then verified |
 | Online firmware update checks | Contacts a vendor server; updates were checked with MD5 (CVE-2026-32290) | Signed update bundles, uploaded on the web page (Settings → System) or over SSH (`skvmd update`), checked and installed on the device |
 | Plain HTTP login, password SSH, a serial console without a password | Credentials in the clear, brute force, physical access without a password | HTTPS only (optional redirect from port 80), key-only SSH, password on the serial console |
 

@@ -32,6 +32,12 @@ rm -rf "$TARGET/etc/dropbear"
 ln -sfn /data/dropbear "$TARGET/etc/dropbear"
 
 
+# Time zone: set in the web settings (skvmd settings/timezone.go); without
+# the link in /data, glibc uses UTC.
+rm -f "$TARGET/etc/timezone"
+ln -sfn /data/localtime "$TARGET/etc/localtime"
+[ -d "$TARGET/usr/share/zoneinfo" ] || { echo "post-build: no zoneinfo (BR2_TARGET_TZ_INFO)" >&2; exit 1; }
+
 # Hostname and DNS are set at run time from the network settings
 ln -sf ../tmp/hosts "$TARGET/etc/hosts"
 rm -f "$TARGET/etc/network/interfaces"

@@ -99,9 +99,15 @@ func privd(args []string) {
 		event("network_reverted", "unconfirmed change found at start")
 	}
 
-	// RM4PE: select the port that was in use before the restart.
+	// RM4PE: select the port that was in use before the restart (and load
+	// that computer's EDID). Then the display mode (EDID) of the connected
+	// computer: loaded into RAM on the RM4PE, written to the HDMI bridge's
+	// flash on the RM1PE only if the setting changed.
 	if err := settings.RestoreSwitchPort(); err != nil {
 		logger.Printf("port switch: %v", err)
+	}
+	if err := settings.RestoreDisplay(); err != nil {
+		logger.Printf("display mode: %v", err)
 	}
 
 	ledShow := func() error {
@@ -187,7 +193,17 @@ func privd(args []string) {
 			return nil, settings.SetNTP(s) // validates
 		},
 		"time.sync": none(func() any { return settings.TimeSync() }),
-		"system":    none(func() any { return settings.System() }),
+		"tz.get":    none(func() any { return settings.Timezone() }),
+		"tz.set": func(raw json.RawMessage) (any, error) {
+			var a struct {
+				Zone string `json:"zone"`
+			}
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			return nil, settings.SetTimezone(a.Zone) // validates
+		},
+		"system": none(func() any { return settings.System() }),
 
 		// SSH and the root account
 		"ssh.get": none(func() any { return settings.SSH() }),
@@ -270,7 +286,22 @@ func privd(args []string) {
 			if err := priv.Args(raw, &a); err != nil {
 				return nil, err
 			}
-			return nil, settings.SetSwitchPort(a.Port)
+			redetect, err := settings.SetSwitchPort(a.Port)
+			return redetect, err
+		},
+
+		// Display mode (EDID): per computer on the RM4PE, one on the RM1PE.
+		"display.get": none(func() any { return settings.Display() }),
+		"display.set": func(raw json.RawMessage) (any, error) {
+			var a struct {
+				Port int    `json:"port"`
+				Mode string `json:"mode"`
+			}
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			redetect, err := settings.SetDisplayMode(a.Port, a.Mode) // validates
+			return redetect, err
 		},
 
 		// USB gadget (virtual media)

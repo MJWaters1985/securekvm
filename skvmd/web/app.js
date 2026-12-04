@@ -152,6 +152,7 @@ function waitForIce(conn) {
 }
 
 function stopViewer() {
+  window.endSwitch?.();
   input.releaseAll();
   if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
   if (pc) { pc.close(); pc = null; }
@@ -207,6 +208,7 @@ async function pollStatus() {
   lastAudio = s.audio || 'unavailable';
   renderStatus();
   window.renderSwitch?.(s.switch); // switch.js
+  window.switchProgress?.(s.video);
 }
 
 // Settings live in settings.js.

@@ -21,6 +21,18 @@
  *
  * The chip has no interrupt line on the RM4PE, so the input is polled once
  * a second, as GL's firmware does.
+ *
+ * EDID: the chip keeps the EDID it presents to the computer in RAM (lost at
+ * power-off), loaded through a mailbox, the same way as GL's
+ * gsv1127x_upgrade -e:
+ *
+ *   0xff19     command/status: 0x90 + n loads 64-byte block n (0-3) from
+ *              0xff40-0xff7f, then reads back 2 when done; 0x98 applies,
+ *              then 0x01 and 0x00 finish. Applying makes the computer read
+ *              the new EDID (the chip pulses hot-plug itself).
+ *
+ * sysfs, root only: "edid" takes a 256-byte EDID (base block and one
+ * extension) and loads it.
  */
 
 #include <linux/clk.h>
@@ -55,6 +67,13 @@
 #define REG_VBP			0x3a
 #define REG_CHIP_ID		0x3c
 #define REG_FW_VERSION		0x3e
+#define REG_EDID_CMD		0x19
+#define  EDID_CMD_LOAD		0x90	/* + block 0-3 */
+#define  EDID_CMD_APPLY		0x98
+#define  EDID_DONE		0x02
+#define REG_EDID_DATA		0x40
+#define EDID_SIZE		256
+#define EDID_BLOCK		64
 #define REG_STREAM		0x69
 #define  STREAM_ON		0x00
 #define  STREAM_OFF		0x20
@@ -89,6 +108,7 @@ struct gsv1127x {
 	struct gpio_desc *pwdnn_gpio;
 	struct delayed_work poll;
 	struct mutex lock;		/* timings, locked, streaming */
+	struct mutex edid_lock;		/* one EDID load at a time */
 	struct v4l2_dv_timings timings;	/* last valid input timings */
 	unsigned int fps;
 	bool locked;			/* input present and timings valid */
@@ -144,6 +164,70 @@ static int gsv_write(struct gsv1127x *gsv, u8 reg, u8 val)
 	}
 	return 0;
 }
+
+static int gsv_write_block(struct gsv1127x *gsv, u8 reg, const u8 *val, int n)
+{
+	u8 buf[2 + EDID_BLOCK] = { REG_PAGE, reg };
+	struct i2c_msg msg = { .addr = gsv->client->addr, .len = 2 + n, .buf = buf };
+	int ret;
+
+	if (n > EDID_BLOCK)
+		return -EINVAL;
+	memcpy(buf + 2, val, n);
+	ret = i2c_transfer(gsv->client->adapter, &msg, 1);
+	return ret == 1 ? 0 : ret < 0 ? ret : -EIO;
+}
+
+/* Loads a 256-byte EDID into the chip's RAM (see the top of the file). */
+static int gsv_load_edid(struct gsv1127x *gsv, const u8 *edid)
+{
+	int i, n, ret;
+	u8 st;
+
+	mutex_lock(&gsv->edid_lock);
+	ret = gsv_write(gsv, REG_EDID_CMD, EDID_CMD_LOAD);
+	for (i = 0; !ret && i < EDID_SIZE / EDID_BLOCK; i++) {
+		ret = gsv_write_block(gsv, REG_EDID_DATA, edid + i * EDID_BLOCK, EDID_BLOCK);
+		if (!ret)
+			ret = gsv_write(gsv, REG_EDID_CMD, EDID_CMD_LOAD + i);
+		for (n = 0; !ret; n++) {
+			ret = gsv_read(gsv, REG_EDID_CMD, &st, 1);
+			if (ret || st == EDID_DONE)
+				break;
+			if (n >= 2000) {	/* about two seconds */
+				ret = -ETIMEDOUT;
+				break;
+			}
+			usleep_range(500, 1000);
+		}
+	}
+	if (!ret) {
+		ret = gsv_write(gsv, REG_EDID_CMD, EDID_CMD_APPLY);
+		usleep_range(10000, 11000);
+	}
+	/* Leave the mailbox idle even after an error. */
+	gsv_write(gsv, REG_EDID_CMD, 0x01);
+	usleep_range(10000, 11000);
+	gsv_write(gsv, REG_EDID_CMD, 0x00);
+	mutex_unlock(&gsv->edid_lock);
+	if (ret)
+		dev_err(&gsv->client->dev, "EDID load failed (%d)\n", ret);
+	return ret;
+}
+
+static ssize_t edid_write(struct file *f, struct kobject *kobj,
+			  struct bin_attribute *attr, char *buf, loff_t off, size_t count)
+{
+	struct gsv1127x *gsv = to_gsv(i2c_get_clientdata(to_i2c_client(kobj_to_dev(kobj))));
+	int ret;
+
+	/* The whole EDID in one write. */
+	if (off != 0 || count != EDID_SIZE)
+		return -EINVAL;
+	ret = gsv_load_edid(gsv, buf);
+	return ret ? ret : count;
+}
+static BIN_ATTR_WO(edid, EDID_SIZE);
 
 static void gsv_output(struct gsv1127x *gsv, bool on)
 {
@@ -537,6 +621,7 @@ static int gsv1127x_probe(struct i2c_client *client)
 		return -ENOMEM;
 	gsv->client = client;
 	mutex_init(&gsv->lock);
+	mutex_init(&gsv->edid_lock);
 	INIT_DELAYED_WORK(&gsv->poll, gsv_poll);
 
 	ret = gsv_parse_dt(gsv);
@@ -580,6 +665,9 @@ static int gsv1127x_probe(struct i2c_client *client)
 	if (ret)
 		goto err_entity;
 
+	ret = device_create_bin_file(dev, &bin_attr_edid);
+	if (ret)
+		dev_warn(dev, "no edid file (%d)\n", ret);
 	schedule_delayed_work(&gsv->poll, 0);
 	return 0;
 
@@ -595,6 +683,7 @@ static void gsv1127x_remove(struct i2c_client *client)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct gsv1127x *gsv = to_gsv(sd);
 
+	device_remove_bin_file(&client->dev, &bin_attr_edid);
 	cancel_delayed_work_sync(&gsv->poll);
 	v4l2_async_unregister_subdev(sd);
 	media_entity_cleanup(&sd->entity);

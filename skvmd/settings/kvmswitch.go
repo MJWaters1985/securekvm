@@ -93,18 +93,25 @@ func parseSwitchPorts(text string) ([]SwitchPort, error) {
 }
 
 // SetSwitchPort selects port (1-4) for HDMI and USB and remembers it.
-func SetSwitchPort(port int) error {
+// First it loads that computer's EDID if it differs from the loaded one
+// (display.go); redetect reports that, so the viewer expects the computer
+// to take a few seconds longer to show a picture.
+func SetSwitchPort(port int) (redetect bool, err error) {
 	if port < 1 || port > SwitchPorts {
-		return fmt.Errorf("port must be 1 to %d", SwitchPorts)
+		return false, fmt.Errorf("port must be 1 to %d", SwitchPorts)
 	}
 	d := switchDir()
 	if d == "" {
-		return errors.New("this device has no port switch")
+		return false, errors.New("this device has no port switch")
+	}
+	redetect, err = applyEDID(port, false)
+	if err != nil {
+		return false, err
 	}
 	if err := selectPort(d, port); err != nil {
-		return err
+		return redetect, err
 	}
-	return writeAtomic(switchPortFile, []byte(strconv.Itoa(port)+"\n"), 0o600)
+	return redetect, writeAtomic(switchPortFile, []byte(strconv.Itoa(port)+"\n"), 0o600)
 }
 
 // selectPort moves the switch with the USB device port disconnected, so
@@ -142,6 +149,9 @@ func RestoreSwitchPort() error {
 	port, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || port < 1 || port > SwitchPorts {
 		return fmt.Errorf("%s: bad port %q", switchPortFile, b)
+	}
+	if _, err := applyEDID(port, false); err != nil {
+		return err
 	}
 	return selectPort(d, port)
 }

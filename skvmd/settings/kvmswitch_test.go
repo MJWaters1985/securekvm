@@ -27,7 +27,19 @@ func fakeSwitch(t *testing.T, ports string) (dir, udc string) {
 	udcGlob = filepath.Join(root, "udc", "*", "soft_connect")
 	switchPortFile = filepath.Join(root, "switch-port")
 	switchUSBGap = 0
+	noEDID(t)
 	return dir, udc
+}
+
+// noEDID points the EDID files at nothing (display_test.go adds them).
+func noEDID(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	ramEDIDGlob = filepath.Join(root, "none", "edid")
+	flashEDIDGlob = filepath.Join(root, "none", "edid")
+	displayModesFile = filepath.Join(root, "display-modes")
+	displayWrittenFile = filepath.Join(root, "display-edid-written")
+	loadedEDID = nil
 }
 
 func TestSwitchState(t *testing.T) {
@@ -48,12 +60,13 @@ func TestSwitchState(t *testing.T) {
 }
 
 func TestSwitchAbsent(t *testing.T) {
+	noEDID(t)
 	switchGlob = filepath.Join(t.TempDir(), "none", "*-0058")
 	switchPortFile = filepath.Join(t.TempDir(), "switch-port")
 	if s, err := Switch(); err != nil || s.Present {
 		t.Fatalf("state %+v, %v", s, err)
 	}
-	if err := SetSwitchPort(2); err == nil {
+	if _, err := SetSwitchPort(2); err == nil {
 		t.Fatal("SetSwitchPort without a switch succeeded")
 	}
 	if err := RestoreSwitchPort(); err != nil {
@@ -73,11 +86,11 @@ func TestSwitchBadPorts(t *testing.T) {
 func TestSetAndRestoreSwitchPort(t *testing.T) {
 	dir, udc := fakeSwitch(t, "1 0 0\n2 0 0\n3 0 0\n4 0 0\n")
 	for _, bad := range []int{0, 5, -1} {
-		if err := SetSwitchPort(bad); err == nil {
+		if _, err := SetSwitchPort(bad); err == nil {
 			t.Errorf("port %d accepted", bad)
 		}
 	}
-	if err := SetSwitchPort(3); err != nil {
+	if _, err := SetSwitchPort(3); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "port")); string(b) != "3" {

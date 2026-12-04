@@ -117,7 +117,19 @@
         <div class="panel" data-panel="video" hidden>
           <h1>Video &amp; audio</h1>
           <dl id="video-status" class="kv"></dl>
-          <p class="muted small">The capture follows the managed computer's resolution and refresh rate; change them in its display settings.</p>
+          <p class="muted small">The capture follows the managed computer's resolution and refresh rate.</p>
+          <div id="display-section" hidden>
+            <h2>Display mode</h2>
+            <p class="muted small">Which resolutions the KVM offers the computer, as a monitor would.
+              “Let the computer choose” offers all of them, up to 3840 × 2160 at 30 Hz; a single mode makes the computer use that one.</p>
+            <div id="display-modes"></div>
+            <p id="display-msg" class="muted small" role="status"></p>
+            <p id="display-flash-note" class="muted small" hidden>The mode is stored in the HDMI bridge, so it is written only
+              when you change it; the screen goes blank for about 10 seconds while it is.</p>
+            <p id="display-switch-note" class="muted small" hidden>The four computers share one HDMI input, so when two computers
+              have different modes, switching between them makes every connected computer detect the display again,
+              and the picture takes a few seconds longer to appear.</p>
+          </div>
           <h2>HDMI audio</h2>
           <label class="check"><input type="checkbox" id="audio-enabled"> Pass the managed computer's HDMI audio to the viewer</label>
           <span id="audio-msg" class="muted small" role="status"></span>
@@ -146,7 +158,7 @@
           <p id="vm-upload-msg" class="muted" role="status"></p>
 
           <h2>Stored images</h2>
-          <div class="audit-wrap"><table id="vm-table"><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Uploaded (UTC)</th><th></th></tr></thead><tbody></tbody></table></div>
+          <div class="audit-wrap"><table id="vm-table"><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Uploaded</th><th></th></tr></thead><tbody></tbody></table></div>
           <p id="vm-empty" class="muted" hidden>No images yet.</p>
         </div>
 
@@ -193,6 +205,15 @@
         <div class="panel" data-panel="time">
           <h1>Time</h1>
           <dl id="time-status" class="kv"></dl>
+          <h2>Time zone</h2>
+          <p class="muted">Used for the device's local time: the system log, the shell and the times shown here.
+            Daylight saving time follows the zone's rules.</p>
+          <div class="inline-form">
+            <label for="tz-select" class="visually-hidden">Time zone</label>
+            <select id="tz-select"></select>
+            <button type="button" id="tz-browser" class="secondary" hidden></button>
+          </div>
+          <p id="tz-msg" class="muted small" role="status"></p>
           <h2>Time servers</h2>
           <p class="muted">Default: NTS-authenticated time from <span id="ntp-defaults"></span>.
             Custom servers replace the defaults. One per line; add <code>nts</code> after a host to require NTS.</p>
@@ -342,7 +363,7 @@
         <div class="panel" data-panel="audit">
           <h1>Audit log</h1>
           <p class="row"><button type="button" id="audit-refresh" class="secondary">Refresh</button></p>
-          <div class="audit-wrap"><table id="audit"><thead><tr><th>Time (UTC)</th><th>Event</th><th>Address</th><th>Detail</th></tr></thead><tbody></tbody></table></div>
+          <div class="audit-wrap"><table id="audit"><thead><tr><th>Time</th><th>Event</th><th>Address</th><th>Detail</th></tr></thead><tbody></tbody></table></div>
         </div>
 
         <!-- System -->
@@ -435,6 +456,11 @@
   <section id="viewer" hidden>
     <video id="screen" autoplay muted playsinline></video>
     <p id="hint" class="hint" hidden>Click the screen to use keyboard and mouse</p>
+    <div id="switching" class="switching" hidden role="status" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="switching-text">SecureKVM is switching sources…</p>
+      <p id="switching-sub" class="small"></p>
+    </div>
   </section>
 
   <div id="keys-menu" popover aria-label="Send keys">

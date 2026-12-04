@@ -20,6 +20,10 @@ BR2_TARGET_GENERIC_GETTY_BAUDRATE_KEEP=y
 # Root password comes from a local, git-ignored hash file (post-build.sh)
 BR2_TARGET_ENABLE_ROOT_LOGIN=y
 # BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW is not set
+# Time zones: /etc/localtime links to the setting in /data (post-build.sh)
+BR2_TARGET_TZ_INFO=y
+BR2_TARGET_TZ_ZONELIST="default"
+BR2_TARGET_LOCALTIME=""
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/rootfs-overlay"
 BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/post-fakeroot.sh"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/post-build.sh"

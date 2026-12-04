@@ -88,8 +88,26 @@ func (p *privAPI) LED() (s ledState)    { p.get("led.get", &s); return }
 func (p *privAPI) SetLED(on bool) error { return p.c.Call("led.set", map[string]bool{"on": on}, nil) }
 func (p *privAPI) LEDReady() error      { return p.c.Call("led.ready", nil, nil) }
 
-func (p *privAPI) SetSwitchPort(port int) error {
-	return p.c.Call("switch.set", map[string]int{"port": port}, nil)
+// SetSwitchPort selects a computer; redetect: its EDID was loaded, so it
+// takes a few seconds longer to show a picture.
+func (p *privAPI) SetSwitchPort(port int) (redetect bool, err error) {
+	err = p.c.Call("switch.set", map[string]int{"port": port}, &redetect)
+	return
+}
+
+func (p *privAPI) Display() (s settings.DisplayState) { p.get("display.get", &s); return }
+func (p *privAPI) SetDisplayMode(port int, mode string) (redetect bool, err error) {
+	err = p.c.Call("display.set", map[string]any{"port": port, "mode": mode}, &redetect)
+	return
+}
+
+func (p *privAPI) Timezone() (tz string) {
+	tz = settings.DefaultTimezone
+	p.get("tz.get", &tz)
+	return
+}
+func (p *privAPI) SetTimezone(zone string) error {
+	return p.c.Call("tz.set", map[string]string{"zone": zone}, nil)
 }
 
 func (p *privAPI) ResetSettings() error { return p.c.Call("settings.reset", nil, nil) }

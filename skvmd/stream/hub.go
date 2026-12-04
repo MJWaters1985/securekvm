@@ -549,7 +549,7 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 			au, _, ok, err := src.Next(time.Second, force)
 			if r, ok := err.(restarter); ok && r.Restart() {
 				h.log.Printf("video: %v", err)
-				h.status.Store("changing resolution")
+				h.status.Store("input changed, restarting video")
 				src.Close()
 				break
 			}

@@ -129,6 +129,8 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/tls/install", s.requireAuth(s.handleTLSInstall))
 	mux.HandleFunc("POST /api/settings/http-redirect", s.requireAuth(s.handleHTTPRedirect))
 	mux.HandleFunc("POST /api/settings/audio", s.requireAuth(s.handleSetAudio))
+	mux.HandleFunc("POST /api/settings/display", s.requireAuth(s.handleSetDisplay))
+	mux.HandleFunc("POST /api/settings/timezone", s.requireAuth(s.handleSetTimezone))
 	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
 	mux.HandleFunc("POST /api/settings/reset", s.requireAuth(s.handleReset))
 	mux.HandleFunc("PUT /api/settings/firmware", s.requireAuth(s.handleFirmwareUpload))
@@ -411,9 +413,10 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"network": netw,
 		"time": map[string]any{
-			"ntp":  map[string]any{"custom": custom, "servers": servers, "defaults": defaults},
-			"sync": s.priv.TimeSync(),
-			"now":  time.Now().UTC(),
+			"ntp":      map[string]any{"custom": custom, "servers": servers, "defaults": defaults},
+			"sync":     s.priv.TimeSync(),
+			"now":      time.Now().UTC(),
+			"timezone": s.priv.Timezone(),
 		},
 		"security": map[string]any{
 			"totp":         s.auth.TOTPEnabled(),
@@ -428,6 +431,7 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"audio":       s.priv.AudioEnabled(),
 			"audioStatus": s.hub.AudioStatus(),
 			"viewers":     s.hub.Viewers(),
+			"display":     s.priv.Display(),
 		},
 		"system":   s.priv.System(),
 		"firmware": s.firmwareInfo(),
@@ -761,11 +765,52 @@ func (s *server) handleSetSwitch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("port must be 1 to %d", settings.SwitchPorts))
 		return
 	}
-	if err := s.priv.SetSwitchPort(req.Port); err != nil {
+	redetect, err := s.priv.SetSwitchPort(req.Port)
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.audit.Record("port_switched", clientAddr(r), fmt.Sprintf("port %d", req.Port))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "redetect": redetect})
+}
+
+// ---- video: display mode (EDID) ----
+
+func (s *server) handleSetDisplay(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Port int    `json:"port"`
+		Mode string `json:"mode"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if !settings.ValidMode(req.Mode) {
+		writeErr(w, http.StatusBadRequest, "unknown display mode")
+		return
+	}
+	redetect, err := s.priv.SetDisplayMode(req.Port, req.Mode)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("settings_display", clientAddr(r), fmt.Sprintf("computer %d: %s", req.Port, req.Mode))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "redetect": redetect})
+}
+
+// ---- time zone ----
+
+func (s *server) handleSetTimezone(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Zone string `json:"zone"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.priv.SetTimezone(req.Zone); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("settings_timezone", clientAddr(r), req.Zone)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

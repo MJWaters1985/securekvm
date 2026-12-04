@@ -100,6 +100,29 @@ func (e *InputChanged) Error() string {
 // Restart marks the error as a request to reopen the source at once.
 func (e *InputChanged) Restart() bool { return true }
 
+// InputReturned is returned by Follower.Next when the input came back in the
+// same mode after a loss (e.g. the RM4PE switched computers), or frames
+// stopped although the bridge reports a signal: the capture doesn't resume by
+// itself and must be opened again.
+type InputReturned struct {
+	Mode    Mode
+	Stalled bool
+}
+
+func (e *InputReturned) Error() string {
+	if e.Stalled {
+		return fmt.Sprintf("no frames from the %s input, reopening the capture", e.Mode)
+	}
+	return fmt.Sprintf("input back at %s, reopening the capture", e.Mode)
+}
+
+// Restart marks the error as a request to reopen the source at once.
+func (e *InputReturned) Restart() bool { return true }
+
+// stallRestart is how long frames may stop while the bridge reports a usable
+// input before the capture is reopened.
+const stallRestart = 3 * time.Second
+
 // Bitrate scales base (the rate for 1080p60) to the mode's pixel rate,
 // between a quarter and twice base.
 func Bitrate(base int, m Mode) int {
@@ -115,6 +138,9 @@ type Follower struct {
 	subdev string
 	mode   Mode
 	check  time.Time
+	lost   bool      // the input was lost since the capture was opened
+	quiet  time.Time // when frames stopped (zero while they arrive)
+	signal bool      // the last mode check found a usable input
 }
 
 // OpenFollower opens capture at the input's current mode (fallback when the
@@ -140,13 +166,35 @@ func (f *Follower) Mode() Mode { return f.mode }
 // Describe is shown in the viewer's status line.
 func (f *Follower) Describe() string { return f.mode.String() }
 
-// Next is Encoder.Next, plus a once-a-second check of the input mode.
+// Next is Encoder.Next, plus a once-a-second check of the input mode: the
+// capture is reopened when the mode changes, when the input comes back after
+// a loss, and when frames stop although the input is there.
 func (f *Follower) Next(timeout time.Duration, forceIDR bool) ([]byte, bool, bool, error) {
-	if now := time.Now(); now.After(f.check) {
+	now := time.Now()
+	if now.After(f.check) {
 		f.check = now.Add(time.Second)
-		if m, err := QueryInput(f.subdev); err == nil && !m.Same(f.mode) {
+		m, err := QueryInput(f.subdev)
+		f.signal = err == nil
+		switch {
+		case errors.Is(err, ErrNoSignal):
+			f.lost = true
+		case err != nil:
+			// interlaced: leave the capture as it is
+		case !m.Same(f.mode):
 			return nil, false, false, &InputChanged{From: f.mode, To: m}
+		case f.lost:
+			return nil, false, false, &InputReturned{Mode: m}
 		}
 	}
-	return f.Encoder.Next(timeout, forceIDR)
+	au, key, ok, err := f.Encoder.Next(timeout, forceIDR)
+	if err != nil || ok {
+		f.quiet = time.Time{}
+		return au, key, ok, err
+	}
+	if f.quiet.IsZero() {
+		f.quiet = now
+	} else if f.signal && time.Since(f.quiet) >= stallRestart {
+		return nil, false, false, &InputReturned{Mode: f.mode, Stalled: true}
+	}
+	return au, key, ok, err
 }
