@@ -6,6 +6,10 @@ testing).
 
 **Status: early development. Not ready to flash.**
 
+Not tested yet: the GL-RM4PE's local console (a monitor, keyboard and mouse
+plugged into the KVM itself, and the button that changes between the local
+and remote session). Treat it as unsupported until it is tested.
+
 Not affiliated with or endorsed by GL.iNet. "GL.iNet" and "Comet" are used
 only to identify compatible hardware.
 

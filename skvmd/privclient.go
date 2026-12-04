@@ -154,3 +154,9 @@ func (g privGadget) Detach() error {
 	g.dev.Suspend()
 	return errors.Join(g.p.c.Call("gadget.detach", nil, nil), g.dev.Resume())
 }
+
+// Screen is the front display setting (RM4PE).
+func (p *privAPI) Screen() (s screenState) { p.get("screen.get", &s); return }
+func (p *privAPI) SetScreen(c settings.ScreenConfig) error {
+	return p.c.Call("screen.set", c, nil)
+}

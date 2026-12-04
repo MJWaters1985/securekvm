@@ -3,9 +3,16 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
 body { display: flex; flex-direction: column; }
-header { display: flex; align-items: center; gap: 1rem; padding: .5rem 1rem; border-bottom: 1px solid color-mix(in srgb, var(--fg) 12%, transparent); }
-.brand { font-weight: 600; }
-.status { color: var(--muted); font-size: .9rem; flex: 1; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .5rem 1rem; border-bottom: 1px solid color-mix(in srgb, var(--fg) 12%, transparent); }
+.brand { font-weight: 600; white-space: nowrap; }
+header button, .ports { flex-shrink: 0; white-space: nowrap; }
+/* The buttons on one row (wrapping on narrow screens), the status on its own row below. */
+.status { color: var(--muted); font-size: .85rem; order: 10; flex: 1 1 100%; min-width: 0; }
+.status:empty { display: none; }
+@media (max-width: 720px) {
+  header { gap: .5rem .6rem; }
+  header button { padding: .4rem .75rem; }
+}
 main { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
 section { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
 #setup-form, #setup-closed, #login form, #updating-box { max-width: 26rem; padding: 2rem; background: var(--card); border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.15); height: auto; display: block; }
@@ -45,7 +52,7 @@ td:last-child { white-space: normal; word-break: break-all; }
 #code-row { margin-top: .75rem; }
 
 /* settings */
-.settings-layout { display: flex; gap: 1.5rem; width: 100%; max-width: 68rem; margin: 1.5rem; align-items: flex-start; }
+.settings-layout { display: flex; gap: 1.5rem; width: calc(100% - 3rem); max-width: 68rem; margin: 1.5rem; align-items: flex-start; }
 .settings-nav { display: flex; flex-direction: column; gap: .15rem; min-width: 10rem; position: sticky; top: 1rem; }
 .settings-nav a { padding: .45rem .75rem; border-radius: 6px; color: var(--fg); text-decoration: none; }
 .settings-nav a:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
@@ -79,7 +86,8 @@ details input[type=file] { border: 0; padding: .25rem 0; }
 button.danger { background: var(--err); }
 .form-grid [hidden] { display: none !important; }
 @media (max-width: 720px) {
-  .settings-layout { flex-direction: column; margin: .75rem; }
+  .settings-layout { flex-direction: column; align-items: stretch; width: calc(100% - 1.5rem); margin: .75rem; }
+  .settings-body .panel { padding: 1rem 1.1rem; }
   .settings-nav { flex-direction: row; flex-wrap: wrap; position: static; }
   .form-grid { grid-template-columns: 1fr; }
 }
@@ -134,3 +142,20 @@ select { padding: .45rem .6rem; font: inherit; border: 1px solid color-mix(in sr
 #display-modes .inline-form { margin-bottom: .5rem; }
 #display-modes label { min-width: 6.5rem; margin: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#screen-form h3 { margin: 1rem 0 .35rem; font-size: .9rem; font-weight: 600; }
+#screen-dim { width: auto; margin-bottom: .25rem; }
+#screen-dim td { vertical-align: middle; }
+#screen-form output { min-width: 3rem; display: inline-block; }
+#screen-form input[type="range"] { width: auto; flex: 1; min-width: 6rem; padding: 0; }
+#screen-form .row { flex-wrap: nowrap; }
+#screen-dim input[type="time"] { width: auto; }
+@media (max-width: 720px) {
+  #screen-dim, #screen-dim tbody { display: block; width: 100%; }
+  #screen-dim thead { display: none; }
+  #screen-dim tr { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
+  #screen-dim td { padding: 0; border: 0; }
+  #screen-dim td:nth-child(3) { flex: 1 1 100%; order: 1; }
+  #screen-dim td.actions { margin-left: auto; text-align: right; }
+  #screen-dim td.actions button { margin: 0; }
+}

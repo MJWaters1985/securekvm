@@ -1,8 +1,11 @@
 #!/bin/sh
 # Pack our kernel and the board device tree we build (kernel/dts) into a FIT
 # boot image. U-Boot reads the device tree both from the FIT and from the
-# Rockchip resource image inside it (rk-kernel.dtb), so it goes in both; no
-# boot logos (the KVM has no display). Nothing comes from the stock firmware.
+# Rockchip resource image inside it (rk-kernel.dtb), so it goes in both. On
+# the RM4PE the resource also holds the boot logo U-Boot shows on the front
+# display (logo.bmp, kept by the kernel as logo_kernel.bmp until skvmd draws),
+# drawn by skvmd's own screen code (cmd/mklogo). Nothing comes from the stock
+# firmware.
 # Layout and mkimage flags follow macpit/glkvm-rm1pe-kernel scripts/build-fit.sh
 # (GPL-2.0): external payloads at 0x800, header aligned to 0x200.
 #   SLOT=a|b scripts/in-container.sh scripts/build-fit.sh [board]
@@ -23,7 +26,14 @@ done
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 cp "$DTB" "$W/fdt"
-python3 scripts/mkresource.py "$W/resource" rk-kernel.dtb="$DTB"
+LOGOS=
+if [ "$BOARD" = rm4pe ]; then
+    (cd skvmd && GOCACHE=/src/work/gocache GOFLAGS=-mod=vendor GOTOOLCHAIN=local CGO_ENABLED=0 \
+        go run ./cmd/mklogo "$W/logo.bmp")
+    LOGOS="logo.bmp=$W/logo.bmp logo_kernel.bmp=$W/logo.bmp"
+fi
+# shellcheck disable=SC2086 # LOGOS is a list of NAME=FILE words
+python3 scripts/mkresource.py "$W/resource" rk-kernel.dtb="$DTB" $LOGOS
 cp "$KERNEL" "$W/kernel"
 
 cat > "$W/boot.its" <<'ITS'

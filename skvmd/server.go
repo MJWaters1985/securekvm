@@ -131,6 +131,7 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/audio", s.requireAuth(s.handleSetAudio))
 	mux.HandleFunc("POST /api/settings/display", s.requireAuth(s.handleSetDisplay))
 	mux.HandleFunc("POST /api/settings/timezone", s.requireAuth(s.handleSetTimezone))
+	mux.HandleFunc("POST /api/settings/screen", s.requireAuth(s.handleSetScreen))
 	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
 	mux.HandleFunc("POST /api/settings/reset", s.requireAuth(s.handleReset))
 	mux.HandleFunc("PUT /api/settings/firmware", s.requireAuth(s.handleFirmwareUpload))
@@ -436,6 +437,7 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"system":   s.priv.System(),
 		"firmware": s.firmwareInfo(),
 		"led":      s.priv.LED(),
+		"screen":   s.priv.Screen(),
 	})
 }
 
@@ -811,6 +813,30 @@ func (s *server) handleSetTimezone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record("settings_timezone", clientAddr(r), req.Zone)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- front display (RM4PE) ----
+
+func (s *server) handleSetScreen(w http.ResponseWriter, r *http.Request) {
+	var c settings.ScreenConfig
+	if !readJSON(w, r, 4<<10, &c) {
+		return
+	}
+	if err := c.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.priv.SetScreen(c); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	periods := make([]string, len(c.Dim))
+	for i, p := range c.Dim {
+		periods[i] = fmt.Sprintf("%s-%s %d%%", p.From, p.To, p.Level)
+	}
+	s.audit.Record("settings_screen", clientAddr(r), fmt.Sprintf("time %s, date %s, brightness %d%%, dim [%s]",
+		c.TimeFormat, c.DateFormat, c.Brightness, strings.Join(periods, ", ")))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

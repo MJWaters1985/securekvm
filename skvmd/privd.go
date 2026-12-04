@@ -23,6 +23,7 @@ import (
 	"skvmd/led"
 	"skvmd/priv"
 	"skvmd/sandbox"
+	"skvmd/screen"
 	"skvmd/settings"
 	"skvmd/vmedia"
 )
@@ -109,6 +110,8 @@ func privd(args []string) {
 	if err := settings.RestoreDisplay(); err != nil {
 		logger.Printf("display mode: %v", err)
 	}
+	// RM4PE front display: the boot screen until skvmd serves, then the clock.
+	front := screen.Start(logger)
 
 	ledShow := func() error {
 		if statusLED == nil {
@@ -201,7 +204,9 @@ func privd(args []string) {
 			if err := priv.Args(raw, &a); err != nil {
 				return nil, err
 			}
-			return nil, settings.SetTimezone(a.Zone) // validates
+			err := settings.SetTimezone(a.Zone) // validates
+			front.Refresh()
+			return nil, err
 		},
 		"system": none(func() any { return settings.System() }),
 
@@ -275,7 +280,27 @@ func privd(args []string) {
 			}
 			return nil, ledShow()
 		},
-		"led.ready": func(json.RawMessage) (any, error) { return nil, ledShow() },
+		"led.ready": func(json.RawMessage) (any, error) { front.Ready(); return nil, ledShow() },
+
+		// Front display (RM4PE): date and time formats, backlight levels.
+		"screen.get": none(func() any {
+			return screenState{Present: front != nil, Config: settings.Screen(),
+				TimeFormats: settings.TimeFormats, DateFormats: settings.DateFormats}
+		}),
+		"screen.set": func(raw json.RawMessage) (any, error) {
+			var c settings.ScreenConfig
+			if err := priv.Args(raw, &c); err != nil {
+				return nil, err
+			}
+			if front == nil {
+				return nil, errors.New("this device has no front display")
+			}
+			if err := settings.SetScreen(c); err != nil {
+				return nil, err
+			}
+			front.Refresh()
+			return nil, nil
+		},
 
 		// Port switch (RM4PE): which computer gets the HDMI capture and USB.
 		// skvmd reads the state itself (settings.Switch: world-readable sysfs).
@@ -457,4 +482,11 @@ type ntpState struct {
 type ledState struct {
 	Present bool `json:"present"`
 	Enabled bool `json:"enabled"`
+}
+
+type screenState struct {
+	Present     bool                    `json:"present"`
+	Config      settings.ScreenConfig   `json:"config"`
+	TimeFormats []settings.FormatChoice `json:"time_formats"`
+	DateFormats []settings.FormatChoice `json:"date_formats"`
 }

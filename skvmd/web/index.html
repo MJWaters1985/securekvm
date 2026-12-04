@@ -377,6 +377,34 @@
             <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
           </div>
 
+          <form id="screen-form" hidden>
+            <h2>Front display</h2>
+            <p class="muted small">The screen on the device shows "SecureKVM" while it starts, then the date and time
+              in the device's time zone (Settings → Time).</p>
+            <div class="form-grid">
+              <label for="screen-time">Time</label>
+              <select id="screen-time"></select>
+              <label for="screen-date">Date</label>
+              <select id="screen-date"></select>
+              <label for="screen-brightness">Brightness</label>
+              <span class="row"><input type="range" id="screen-brightness" min="0" max="100" step="5">
+                <output id="screen-brightness-out" for="screen-brightness"></output></span>
+            </div>
+            <h3 class="small">Dimming periods</h3>
+            <p class="muted small">Other brightness levels for parts of the day, such as dimmer at night (0% turns the
+              screen off). A period that ends before it starts runs past midnight; the first period that covers the
+              current time applies.</p>
+            <table id="screen-dim">
+              <thead><tr><th>From</th><th>To</th><th>Brightness</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <p class="row">
+              <button type="button" id="screen-add" class="secondary">Add period</button>
+              <button type="submit">Save</button>
+              <span id="screen-msg" class="muted small" role="status"></span>
+            </p>
+          </form>
+
           <h2>Firmware update</h2>
           <dl id="fw-info" class="kv"></dl>
           <p class="muted small">Upload a signed SecureKVM update (.skvm). The device checks its signature before

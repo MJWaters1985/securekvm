@@ -143,8 +143,33 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
   on its RM4PE pin, and the RM4PE's GPIO lines. Kernel fragment
   `kernel/rm4pe.config` on top of the RM1PE's.
 - The RM4PE has the RM1PE's reset button but no status LED on its lines,
-  so the root helper drives no LED there (`settings/board.go`). Its touch
-  screen and display are not used yet.
+  so the root helper drives no LED there (`settings/board.go`).
+- Front display: a 172×640 MIPI-DSI panel (one lane, the stock firmware's
+  init sequence and timings) with a PWM backlight, mounted as a 640×172
+  landscape strip; pages are drawn in landscape and turned a quarter
+  clockwise (`skvmd/screen`). U-Boot shows the boot logo from the boot
+  image's resource (`logo.bmp`, drawn at build time by `cmd/mklogo` with the
+  same code) and the kernel keeps it until the root helper takes the display
+  (plain DRM/KMS: one dumb buffer on the DSI connector). Differences from
+  the stock tree that this needs: the panel reset is active low (stock relies
+  on U-Boot leaving it released), the panel controller's touch reset is held
+  released by a GPIO hog (no touch driver), and the backlight PWM also lists
+  the stock `rockchip,rk3576-pwm` name, the only one GL's U-Boot knows. The helper shows
+  "SecureKVM / Starting…" until skvmd serves, "Waiting for the time" until
+  the clock is set, then the date and time in the device's time zone. The
+  setting (Settings → System → Front display, `/data/screen.json`) picks the
+  time format (24 or 12 hour, with or without seconds), the date format (or
+  none), the brightness, and up to eight dimming periods (from/to times and
+  a level; 0% turns the backlight off). Text uses the Go fonts
+  (golang.org/x/image, BSD). The panel's touch controller (axs15205) is not
+  used.
+- Local console (monitor, keyboard and mouse plugged into the KVM itself,
+  with a button to change between the local and remote session): the stock
+  firmware supports it. SecureKVM sets the related lines as the stock
+  firmware leaves them at start (HDMI output enable, the local USB host
+  routing), but **the local console has not been tested** and nothing in
+  SecureKVM drives the button yet. Treat it as unsupported until it is
+  tested.
 - Build: `scripts/in-container.sh scripts/build-image.sh rm4pe` (Buildroot
   `securekvm_rm4pe_defconfig`; the board layer in
   `br2-external/board/common` is shared and takes the board name).
@@ -250,7 +275,7 @@ Sections:
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
 | About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, glibc/GCC runtime texts in `licenses/`, Go and the vendored Go modules) |
-| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); reset all settings |
+| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); front display (RM4PE: time and date formats, brightness, dimming periods); reset all settings |
 
 Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.

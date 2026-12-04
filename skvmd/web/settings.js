@@ -91,6 +91,7 @@ async function loadSettings() {
   renderVideo(current.video);
   $('led-row').hidden = !current.led.present;
   $('led-enabled').checked = current.led.enabled;
+  renderScreen(current.screen);
 }
 
 $('reset-form').addEventListener('submit', async (e) => {
@@ -111,6 +112,98 @@ $('led-enabled').addEventListener('change', async (e) => {
     $('led-msg').textContent = on ? 'On.' : 'Off.';
   } else {
     e.target.checked = !on;
+  }
+});
+
+// ---- front display (RM4PE) ----
+
+const MAX_DIM = 8;
+
+function fillSelect(sel, choices, value) {
+  if (sel.options.length !== choices.length) {
+    sel.replaceChildren(...choices.map((c) => {
+      const o = document.createElement('option');
+      o.value = c.id;
+      o.textContent = c.example;
+      return o;
+    }));
+  }
+  sel.value = value;
+}
+
+function brightnessText(v) { return Number(v) === 0 ? 'off' : v + '%'; }
+
+function dimRow(p) {
+  const tr = document.createElement('tr');
+  const cell = (el) => { const td = document.createElement('td'); td.append(el); tr.append(td); return el; };
+  const from = cell(Object.assign(document.createElement('input'), { type: 'time', value: p.from, required: true }));
+  from.setAttribute('aria-label', 'From');
+  from.className = 'dim-from';
+  const to = cell(Object.assign(document.createElement('input'), { type: 'time', value: p.to, required: true }));
+  to.setAttribute('aria-label', 'To');
+  to.className = 'dim-to';
+  const span = document.createElement('span');
+  span.className = 'row';
+  const lvl = Object.assign(document.createElement('input'), { type: 'range', min: 0, max: 100, step: 5, value: p.level });
+  lvl.className = 'dim-level';
+  lvl.setAttribute('aria-label', 'Brightness');
+  const out = document.createElement('output');
+  out.textContent = brightnessText(p.level);
+  lvl.addEventListener('input', () => { out.textContent = brightnessText(lvl.value); });
+  span.append(lvl, out);
+  cell(span);
+  const del = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary', textContent: 'Remove' });
+  del.addEventListener('click', () => { tr.remove(); updateDimAdd(); });
+  const td = document.createElement('td');
+  td.className = 'actions';
+  td.append(del);
+  tr.append(td);
+  return tr;
+}
+
+function updateDimAdd() {
+  const n = $('screen-dim').tBodies[0].rows.length;
+  $('screen-add').disabled = n >= MAX_DIM;
+  $('screen-dim').hidden = n === 0;
+}
+
+function renderScreen(s) {
+  const form = $('screen-form');
+  form.hidden = !s || !s.present;
+  if (form.hidden || form.contains(document.activeElement)) return;
+  const c = s.config;
+  fillSelect($('screen-time'), s.time_formats, c.time_format);
+  fillSelect($('screen-date'), s.date_formats, c.date_format);
+  $('screen-brightness').value = c.brightness;
+  $('screen-brightness-out').textContent = brightnessText(c.brightness);
+  $('screen-dim').tBodies[0].replaceChildren(...(c.dim || []).map(dimRow));
+  updateDimAdd();
+}
+
+$('screen-brightness').addEventListener('input', (e) => {
+  $('screen-brightness-out').textContent = brightnessText(e.target.value);
+});
+$('screen-add').addEventListener('click', () => {
+  $('screen-dim').tBodies[0].append(dimRow({ from: '22:00', to: '07:00', level: 10 }));
+  updateDimAdd();
+});
+$('screen-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const dim = [...$('screen-dim').tBodies[0].rows].map((tr) => ({
+    from: tr.querySelector('.dim-from').value,
+    to: tr.querySelector('.dim-to').value,
+    level: Number(tr.querySelector('.dim-level').value),
+  }));
+  const body = {
+    time_format: $('screen-time').value,
+    date_format: $('screen-date').value,
+    brightness: Number($('screen-brightness').value),
+    dim,
+  };
+  if (await call('/api/settings/screen', body, $('screen-msg'))) {
+    $('screen-msg').textContent = 'Saved.';
+    document.activeElement?.blur();
+    loadSettings();
   }
 });
 
