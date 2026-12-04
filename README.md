@@ -77,6 +77,34 @@ To go back: `scripts/uninstall.sh root@<kvm-address> <GL firmware .img>`
 (GL's download for the same model; needs SSH on in SecureKVM with your key). See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#install-and-recovery).
 
+## Updating
+
+An installed device takes signed update bundles (`.skvm`) from Settings →
+System → Firmware update. It checks the signature before installing, runs
+the new version once from its spare slot, and installs it only if that
+works; otherwise it goes back to the version it had.
+
+## Verifying a release
+
+Releases are signed under one root certificate,
+[`keys/update-roots/securekvm-root-2026.pem`](keys/update-roots/), which
+every image trusts. Its SHA-256 fingerprint is:
+
+```
+D2:6E:10:86:C0:87:5A:D5:43:2B:92:E3:0B:61:52:C8:82:34:83:C6:DE:DF:9F:49:F0:27:F9:49:C9:7A:6C:CB
+```
+
+```sh
+openssl x509 -in keys/update-roots/securekvm-root-2026.pem -noout -fingerprint -sha256
+shasum -a 256 -c SHA256SUMS                       # in a release folder
+shasum -a 256 -c securekvm-<board>-<version>.skvm.sha256
+```
+
+A device shows a bundle's signer and version before you install it. Builds
+are reproducible: build the release's tag yourself and compare with
+`scripts/repro-check.sh <your out/<board>> <release folder>`. See
+[keys/README.md](keys/README.md) for how the keys are kept.
+
 ## Before you flash anything
 
 Attach a 3.3 V serial console. On these boards the vendor's web failsafe and

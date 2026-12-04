@@ -1,11 +1,25 @@
 # Build environment for SecureKVM. Works with podman or docker.
-# Pin the base image by digest before the first release (scripts/pin-base.sh).
-FROM docker.io/library/debian:12
+#
+# Pinned for reproducible builds: the base image by digest (the multi-arch
+# index of debian:12, image date 2026-11-23) and its packages to the
+# Debian snapshot of the same date, so every builder gets the same
+# compilers and tools. To move forward, change both together: the image's
+# /etc/apt/sources.list.d/debian.sources names its own snapshot date.
+FROM docker.io/library/debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+ARG SNAPSHOT=20261123T000000Z
 
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 TZ=UTC
 # gcc-12-plugin-dev-aarch64-linux-gnu and libgmp-dev: the kernel's GCC
 # plugins (STACKLEAK) are built against the cross-compiler's plugin headers.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Packages come from snapshot.debian.org (still checked against Debian's
+# archive keys; old snapshots' Release files are past their Valid-Until).
+RUN sed -i -e "s|^URIs: http://deb.debian.org/debian-security|URIs: http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}|" \
+        -e "s|^URIs: http://deb.debian.org/debian\$|URIs: http://snapshot.debian.org/archive/debian/${SNAPSHOT}|" \
+        /etc/apt/sources.list.d/debian.sources \
+    && grep -q "snapshot.debian.org/archive/debian/${SNAPSHOT}" /etc/apt/sources.list.d/debian.sources \
+    && grep -q "snapshot.debian.org/archive/debian-security/${SNAPSHOT}" /etc/apt/sources.list.d/debian.sources \
+    && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/10snapshot \
+    && apt-get update && apt-get install -y --no-install-recommends \
         bc bison build-essential ca-certificates cpio curl device-tree-compiler \
         file flex gcc-aarch64-linux-gnu git kmod libelf-dev libncurses-dev \
         libssl-dev patch perl python3 rsync u-boot-tools unzip wget xz-utils \

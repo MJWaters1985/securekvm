@@ -25,9 +25,9 @@ offline root key (25 years)          root.pem in keys/update-roots/, on every de
 
 - The **root key** only issues signing certificates. It stays offline,
   encrypted with a passphrase, with an offline backup.
-- The **signing key** signs releases. It starts as an encrypted key file;
-  later it moves to a YubiKey (PIV slot 9c), and the root issues a
-  certificate for the YubiKey's key. Devices need no change for that, or to
+- The **signing key** signs releases. Release signing keys live on
+  YubiKeys (PIV slot 9c, generated on the key, PIN and touch for every
+  signature), two of them, each with its own certificate from the root. Devices need no change for that, or to
   replace or revoke a signing key: they check that the signing certificate
   chains to a root they trust, allows code signing, and is not listed in
   `update-revoked`.

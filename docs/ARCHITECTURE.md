@@ -597,8 +597,9 @@ Implications:
 3. RMQ1: userland on the stock kernel with an Axera media backend; kernel
    rebuild once GL publishes the source.
 4. **RM4PE** (in progress): own GSV1127x and GSV2705 drivers, device tree
-   and port switcher (see RM4PE above). Tested on a device from slot B;
-   a full install is next.
+   and port switcher (see RM4PE above). Installed in slot A on a device
+   and updated there with a signed bundle; the installer from stock
+   firmware is not yet tested on it.
 5. Mainline kernel board layer and V4L2 M2M encoder backend.
 
 ### Phase 2 outline
@@ -621,8 +622,11 @@ SSH, and can never be bricked by an update.
    manifest signed by a key certified by an offline root (ECDSA P-384), and
    a rollback index. The **System → Firmware update** settings page (no
    SSH) is done too: it uploads a bundle and hands it to the root helper,
-   which verifies and stages it as `skvmd update install` does. Still to
-   do: the release root key itself (made by the owner offline).
+   which verifies and stages it as `skvmd update install` does. The release
+   root ("SecureKVM update root 2026", in `keys/update-roots/`) was made
+   offline, its key kept only on encrypted offline media; two YubiKeys
+   each hold a signing key it certified (see `keys/README.md`). Both test
+   devices have installed bundles signed by each YubiKey.
 4. **Installer.** Runs from stock firmware over SSH: refuses unknown models
    and firmware versions, checks the boot chain against GL's published
    hashes, backs up every partition it changes (with checksums verified on
@@ -653,7 +657,8 @@ SSH, and can never be bricked by an update.
    Still to do:
    - a second builder on another machine (only a clean second build on the
      same machine has been compared so far);
-   - the Debian base image pinned by digest.
+   - (done) the build container pinned: the Debian base image by digest
+     and its packages to the snapshot.debian.org archive of the same date.
 7. **Release images vs. development images.** Done: `build-image.sh`
    builds the release variant by default. It leaves out v4l-utils, the MPP
    test programs and busybox's hardware, module, swap, account and console
