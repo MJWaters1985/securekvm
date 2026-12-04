@@ -10,3 +10,4 @@
 /work/gomod/
 /.version
 .DS_Store
+/.source-date-epoch

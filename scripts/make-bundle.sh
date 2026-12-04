@@ -4,7 +4,7 @@
 # Make a signed update bundle from a build (see skvmd/update/bundle.go for
 # the format and keys/README.md for the keys):
 #   scripts/make-bundle.sh <signer-key> <signer.pem> [board]
-#       -> out/release/securekvm-<board>-<version>.skvm
+#       -> out/release/securekvm-<board>-<version>.skvm (and .skvm.sha256)
 # Needs out/<board>/{rootfs.squashfs,boot-a.img,boot-b.img,securekvm-release,verity}
 # from one build (scripts/build-image.sh). <signer-key> is a key file (openssl asks for its
 # passphrase). SIGN_CMD replaces the signing step for a key that lives in a
@@ -78,4 +78,6 @@ fi
 	die "unexpected members in $OUT"
 echo "$OUT ($(size "$OUT") bytes): SecureKVM $V for $BOARD, rollback index $RB"
 echo "signed by: $(openssl x509 -in "$CERT" -noout -subject)"
-echo "sha256 $(sha "$OUT")"
+h=$(sha "$OUT")
+printf '%s  %s\n' "$h" "$(basename "$OUT")" > "$OUT.sha256" # published with the bundle
+echo "sha256 $h (also in $OUT.sha256)"

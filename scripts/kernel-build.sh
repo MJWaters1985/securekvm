@@ -41,6 +41,11 @@ SLOTCFG=work/kernel-slot-$SLOT.config # outside $B, which may be started over be
 printf 'CONFIG_CMDLINE="%s"\n' "$CMDLINE" > "$SLOTCFG"
 DEFCONFIG=securekvm_rm1pe_defconfig
 DTB=rockchip/rv1126bp-gl-rm1-poe.dtb
+# Reproducible: the version string's build time comes from SOURCE_DATE_EPOCH
+# and its build number is fixed (Kbuild counts builds in the build directory).
+: "${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH not set (run through scripts/in-container.sh)}"
+export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S UTC')"
+export KBUILD_BUILD_VERSION=1
 MAKE="make -C $K O=$PWD/$B ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=securekvm KBUILD_BUILD_HOST=securekvm"
 
 scripts/kernel-prepare.sh   # no-op when the tree is current
@@ -72,6 +77,9 @@ if [ -s "$B/hardening-missing" ]; then
     exit 1
 fi
 
+# Kbuild doesn't notice a new KBUILD_BUILD_TIMESTAMP for the built-in
+# initramfs, whose entries carry it: make it again every time.
+rm -f "$B"/usr/initramfs_data.cpio*
 $MAKE -j"${JOBS:-$(nproc)}" Image "$DTB"
 
 mkdir -p "$O"

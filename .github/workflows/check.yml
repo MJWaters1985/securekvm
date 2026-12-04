@@ -1,0 +1,65 @@
+# Fast checks on every push and pull request. The full image build
+# (Buildroot, kernel) runs on a build machine: scripts/in-container.sh
+# scripts/build-image.sh, and scripts/repro-check.sh to compare builders.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: skvmd/go.mod
+          cache: false
+
+      - name: Go format
+        working-directory: skvmd
+        run: |
+          out=$(gofmt -l $(find . -name '*.go' -not -path './vendor/*'))
+          [ -z "$out" ] || { echo "not gofmt-formatted:"; echo "$out"; exit 1; }
+
+      # The main package, media (MPP, ALSA) and stream need the target's C
+      # libraries; everything else builds and is tested without cgo.
+      - name: Go vet and tests
+        working-directory: skvmd
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -mod=vendor
+        run: |
+          pkgs=$(go list -e ./... | grep -vxE 'skvmd|skvmd/media|skvmd/stream')
+          go vet $pkgs
+          go test $pkgs
+
+      - name: Shell syntax
+        run: |
+          for f in scripts/*.sh br2-external/board/common/*.sh \
+                   br2-external/board/common/rootfs-overlay/usr/sbin/* \
+                   br2-external/board/common/rootfs-overlay/etc/init.d/*; do
+            [ -f "$f" ] || continue
+            head -n1 "$f" | grep -q '^#!/bin/sh' || continue
+            dash -n "$f" || { echo "syntax error: $f"; exit 1; }
+          done
+
+      - name: Python syntax
+        run: python3 -m py_compile scripts/*.py
+
+      - name: No cloud components in the root filesystem overlay
+        run: scripts/check-forbidden.sh br2-external/board/common/rootfs-overlay
+
+      - name: dm-verity hash tree matches veritysetup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin
+          scripts/test-verity.sh

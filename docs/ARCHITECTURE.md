@@ -538,10 +538,26 @@ SSH, and can never be bricked by an update.
    Kernel), so release images need nothing from the owner's device. Still
    to do: remove nodes for hardware the RM1PE doesn't use (Wi-Fi, Bluetooth,
    touch, NPU) and GL's factory-data node, and set our own model string.
-6. **Reproducible builds and CI.** Container-pinned toolchain,
-   `SOURCE_DATE_EPOCH`, two independent builders producing identical images,
-   published hashes and an SBOM per release. CI also runs the Go tests,
-   `check-forbidden.sh` and a config check that every hardening option stuck.
+6. **Reproducible builds and CI.** Done so far:
+   - Every timestamp comes from `SOURCE_DATE_EPOCH`, the last commit's
+     time (or `.source-date-epoch` in a copy without `.git`). That covers
+     Buildroot (`BR2_REPRODUCIBLE`), the kernel's version string (with a
+     fixed build number) and mkimage. Go is built with `-trimpath` and no
+     build ID, and the verity salt comes from the image.
+   - The build container is tagged by its Containerfile's hash.
+   - Each build writes an SPDX 2.3 SBOM (`sbom.spdx.json`, from the
+     license index). Release folders carry it with a `SHA256SUMS`, and each
+     bundle gets a `.skvm.sha256`.
+   - `scripts/repro-check.sh` compares two builds.
+   - CI (`.github/workflows/check.yml`) runs on every push: gofmt, go vet
+     and the Go tests, shell and Python syntax, `check-forbidden.sh` on the
+     overlay, and `scripts/test-verity.sh` against veritysetup. The kernel
+     hardening check runs in every image build.
+
+   Still to do:
+   - a second builder on another machine (only a clean second build on the
+     same machine has been compared so far);
+   - the Debian base image pinned by digest.
 7. **Release images vs. development images.** Done: `build-image.sh`
    builds the release variant by default. It leaves out v4l-utils, the MPP
    test programs and busybox's hardware, module, swap, account and console

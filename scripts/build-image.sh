@@ -33,13 +33,16 @@ make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
 # them from Buildroot's legal-info, the kernel and the Go modules, then let
 # the post-build hook install them and rebuild the root filesystem.
 make -C "$BR" O="$O" legal-info >/dev/null
-KREL=$(cat out/kernel-a/kernelrelease 2>/dev/null || cat out/kernel-b/kernelrelease)
+# The kernel is built later (its command line carries this root filesystem's
+# hash), so take its version from the prepared source tree.
+scripts/kernel-prepare.sh >/dev/null
+KREL=$(make -s -C work/kernel kernelversion)
 python3 scripts/collect-licenses.py "$O/legal-info" work/kernel "$KREL" "$(go env GOROOT)" "$O/host/opt/ext-toolchain" "out/$BOARD/legal"
 make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
 [ -s "$O/target/usr/share/securekvm/legal/index.json" ] || { echo "license index missing from the image" >&2; exit 1; }
 
 mkdir -p out/$BOARD
-rm -f out/$BOARD/verity out/$BOARD/boot-a.img out/$BOARD/boot-b.img # nothing stale from another build
+rm -f out/$BOARD/verity out/$BOARD/boot-a.img out/$BOARD/boot-b.img out/$BOARD/sbom.spdx.json # nothing stale from another build
 cp "$O/images/rootfs.squashfs" out/$BOARD/
 sed -n 's/^SECUREKVM_VERSION=//p' "$O/target/etc/securekvm-release" > out/$BOARD/version
 cp "$O/target/etc/securekvm-release" out/$BOARD/securekvm-release # board, version, rollback (make-bundle.sh)
@@ -58,3 +61,7 @@ size=$(stat -c%s out/$BOARD/rootfs.squashfs)
 echo "rootfs.squashfs with its hash tree ($VARIANT): $size bytes, root hash $(sed -n 's/^ROOT_HASH=//p' out/$BOARD/verity)"
 # Slot B's root partition ('backup') is the smaller one, 32 MiB.
 [ "$size" -le $((32 * 1024 * 1024)) ] || { echo "rootfs too big for the backup partition" >&2; exit 1; }
+
+# Software bill of materials: every component with its version and
+# license, and the image files with their SHA-256.
+python3 scripts/sbom.py out/$BOARD > out/$BOARD/sbom.spdx.json

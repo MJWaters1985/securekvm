@@ -5,14 +5,15 @@
 #   scripts/release-dir.sh [board]   -> out/release/<board>-<version>/
 # Needs out/<board>/boot-a.img, boot-b.img, rootfs.squashfs and verity from
 # the same build (build-image.sh).
-# The folder also carries install.sh, uninstall.sh and rkfw-list.py, and a
-# SHA256SUMS over everything. Signed update bundles for installed devices
-# come from scripts/make-bundle.sh.
+# The folder also carries install.sh, uninstall.sh and rkfw-list.py, the
+# software bill of materials (sbom.spdx.json) and a SHA256SUMS over
+# everything. Signed update bundles for installed devices come from
+# scripts/make-bundle.sh.
 set -eu
 cd "$(dirname "$0")/.."
 BOARD=${1:-rm1pe}
 O=out/$BOARD
-for f in boot-a.img boot-b.img rootfs.squashfs version; do
+for f in boot-a.img boot-b.img rootfs.squashfs version sbom.spdx.json; do
 	[ -s "$O/$f" ] || { echo "release-dir: $O/$f missing" >&2; exit 1; }
 done
 scripts/check-image.sh "$O"
@@ -20,7 +21,7 @@ v=$(git describe --always --dirty 2>/dev/null || head -n1 .version 2>/dev/null |
 R=out/release/$BOARD-$v
 rm -rf "$R"
 mkdir -p "$R"
-cp "$O/boot-a.img" "$O/boot-b.img" "$O/rootfs.squashfs" "$O/version" "$R/"
+cp "$O/boot-a.img" "$O/boot-b.img" "$O/rootfs.squashfs" "$O/version" "$O/sbom.spdx.json" "$R/"
 cp scripts/install.sh scripts/uninstall.sh scripts/rkfw-list.py "$R/"
 chmod 755 "$R/install.sh" "$R/uninstall.sh" "$R/rkfw-list.py"
 (cd "$R" && for f in *; do
