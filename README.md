@@ -74,7 +74,7 @@ To go back: `scripts/uninstall.sh root@<kvm-address> <GL firmware .img>`
 
 Attach a 3.3 V serial console. On these boards the vendor's web failsafe and
 USB recovery don't work while the boot chain is intact, so the serial console
-is how you recover.
+is how you recover. See [docs/RECOVERY.md](docs/RECOVERY.md) for the recovery steps.
 
 ## Credits
 

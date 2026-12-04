@@ -485,7 +485,8 @@ Implications:
   written, so slot A only ever gets a build that just ran. A slot A that
   breaks for another reason (eMMC fault, a change outside the updater) has
   no automatic fallback, since U-Boot has no boot counter. A serial
-  console (3.3 V UART) is the dependable recovery path then. The vendor's
+  console (3.3 V UART) is the dependable recovery path then (see
+  [RECOVERY.md](RECOVERY.md)). The vendor's
   web failsafe and USB Maskrom are unreliable on these boards while the boot
   chain is intact (see `macpit/glkvm-rm1pe-kernel` docs/recovery.md);
   Maskrom must be forced in hardware.
@@ -548,7 +549,8 @@ SSH, and can never be bricked by an update.
    development flags such as `-no-sandbox`. `VARIANT=dev` adds them back
    (`configs/dev.fragment`, Go build tag `dev`), and its version string
    ends in `-dev`, shown on the About page.
-8. **Recovery.** Settings reset: done (see Security model). Remaining: a
-   documented serial-console recovery path. Optional, owner-only
-   instructions for Rockchip secure boot (OTP fuses: irreversible, never done
-   by the installer).
+8. **Recovery.** Settings reset: done (see Security model). Recovery steps
+   are in [RECOVERY.md](RECOVERY.md); still to do there: test the U-Boot
+   step on a board, document the serial pinout and how to force Loader
+   mode. Secure boot (OTP fuses: irreversible, never done by the installer)
+   first needs SecureKVM to build and sign its own loader and U-Boot.
