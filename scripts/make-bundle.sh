@@ -10,7 +10,7 @@
 # passphrase). SIGN_CMD replaces the signing step for a key that lives in a
 # token: it is run with the manifest on stdin and must print the DER
 # ECDSA P-384/SHA-384 signature, e.g. with a YubiKey:
-#   SIGN_CMD='yubico-piv-tool -a verify-pin -a sign -s 9c -A ECCP384 -H SHA384 -i - -o -'
+#   SIGN_CMD='uv run --script scripts/piv-sign.py'
 set -eu
 cd "$(dirname "$0")/.."
 die() { echo "make-bundle: $*" >&2; exit 1; }

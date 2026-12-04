@@ -44,22 +44,26 @@ scripts/signing.sh new-signer <root-dir> <signer-dir>   # signer.key + signer.pe
 Each asks for a passphrase. Copy `root.pem` (never `root.key`) into
 `keys/update-roots/` and commit it; the next image trusts it.
 
-For a key generated on a YubiKey instead of in a file:
+For a key generated on a YubiKey instead of in a file (with Yubico's
+`ykman`, e.g. `uv tool install yubikey-manager`; set a new PIN, PUK and a
+PIN-protected management key first with `ykman piv access`):
 
 ```sh
-yubico-piv-tool -a generate -s 9c -A ECCP384 -o pub.pem
-yubico-piv-tool -a verify-pin -a request-certificate -s 9c -S '/CN=SecureKVM release signing 2027/' -i pub.pem -o signer.csr
-scripts/signing.sh issue <root-dir> signer.csr signer.pem
-yubico-piv-tool -a import-certificate -s 9c -i signer.pem
+ykman piv keys generate -a eccp384 --pin-policy always --touch-policy always 9c pub.pem
+ykman piv certificates request -a sha384 -s 'CN=SecureKVM release signing 2026 A' 9c pub.pem signer.csr
+scripts/signing.sh issue <root-dir> signer.csr signer.pem     # offline, with the root
+ykman piv certificates import 9c signer.pem
 ```
+
+Keep two YubiKeys, each with its own key and certificate, so losing one
+only means revoking its certificate.
 
 ## Signing a release
 
 ```sh
 scripts/make-bundle.sh <signer-dir>/signer.key <signer-dir>/signer.pem
 # with a YubiKey:
-SIGN_CMD='yubico-piv-tool -a verify-pin -a sign -s 9c -A ECCP384 -H SHA384 -i - -o -' \
-    scripts/make-bundle.sh - signer.pem
+SIGN_CMD='uv run --script scripts/piv-sign.py' scripts/make-bundle.sh - signer.pem
 ```
 
 This writes `out/release/securekvm-<board>-<version>.skvm` and checks the
