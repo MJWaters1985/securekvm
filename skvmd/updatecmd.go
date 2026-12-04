@@ -209,9 +209,31 @@ func partition(name string) (string, error) {
 	return "", fmt.Errorf("partition %s not found", name)
 }
 
-func mounted(dev string) bool {
+// inUse: mounted, or held by another device (dm-verity maps the running
+// root partition, so /proc/mounts names only the mapped device).
+func inUse(dev string) bool {
 	b, _ := os.ReadFile("/proc/mounts")
-	return strings.Contains("\n"+string(b), "\n"+dev+" ")
+	if strings.Contains("\n"+string(b), "\n"+dev+" ") {
+		return true
+	}
+	holders, _ := os.ReadDir(filepath.Join("/sys/class/block", filepath.Base(dev), "holders"))
+	return len(holders) > 0
+}
+
+// runningRoot is the partition the running system's root filesystem is on:
+// skvm.root= (root= is the dm-verity device), or root= on older images.
+func runningRoot() string {
+	b, _ := os.ReadFile("/proc/cmdline")
+	root := ""
+	for _, f := range strings.Fields(string(b)) {
+		if v, ok := strings.CutPrefix(f, "skvm.root="); ok {
+			return v
+		}
+		if v, ok := strings.CutPrefix(f, "root="); ok && strings.HasPrefix(v, "/dev/mmcblk") {
+			root = v
+		}
+	}
+	return root
 }
 
 // installBundle verifies the bundle, writes it to slot B and hands over to
@@ -238,11 +260,10 @@ func installBundle(path string, p update.Policy, log *audit.Log, digest, via str
 	if err != nil {
 		return "", err
 	}
-	cmdline, _ := os.ReadFile("/proc/cmdline")
-	if !strings.Contains(" "+strings.TrimSpace(string(cmdline))+" ", " root="+rootfs+" ") {
+	if runningRoot() != rootfs {
 		return "", errors.New("updates are installed from the installed version (slot A); this is the test slot")
 	}
-	if mounted(backup) {
+	if inUse(backup) {
 		return "", fmt.Errorf("slot B's root filesystem (%s) is in use", backup)
 	}
 	if _, err := os.Stat(filepath.Join(updateDir, "state")); err == nil {

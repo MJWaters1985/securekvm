@@ -263,8 +263,26 @@ or replaced.
 
 ## Security model
 
-- **Root filesystem:** squashfs with dm-verity. The root hash lives in the
-  signed FIT image.
+- **Root filesystem:** read-only squashfs, checked by dm-verity on every
+  read. The hash tree follows the squashfs on the same partition
+  (`scripts/verity.py`: SHA-256, 4 KiB blocks, no superblock, the salt
+  derived from the image so builds stay reproducible), and its root hash is
+  on each slot's built-in kernel command line, where `dm-mod.create` maps
+  the partition before the root is mounted (no initramfs). A kernel
+  therefore mounts only the root filesystem it was built with, and a
+  changed block anywhere fails the read and restarts the device: slot A's
+  kernel restarts into slot B once (`dm_verity.restart_cmd=recovery`, a
+  small kernel patch), which still holds a good copy, so the device keeps
+  working and records `slot_b_running`; slot B's kernel restarts normally,
+  into slot A. An update is installed only if slot B's root filesystem is
+  mounted through dm-verity. `scripts/check-image.sh` refuses to pack a
+  release or bundle whose boot images don't carry its root filesystem's
+  hash. Tested on an RM1PE: an update installed and checked itself under
+  dm-verity; one flipped byte in slot B's data, and separately in its hash
+  tree, made slot B restart into slot A before its services started, while
+  the intact slot B kept running. The slot-A fallback was checked by its
+  setting only (`/sys/module/dm_verity/parameters/restart_cmd`), as
+  corrupting the running slot risks a restart loop if it failed.
 - **Updates:** signed bundles (`skvmd update`; format in
   `skvmd/update/bundle.go`, keys in `keys/README.md`), installed to A/B
   slots with automatic fallback. The device trusts offline root
@@ -370,9 +388,13 @@ Implications:
   | B (test) | `recovery` | `backup` (p5) | once, with the Rockchip reboot reason `recovery` |
 
   The kernel command line is built in (`CMDLINE_FORCE`), so the two slots
-  are separate kernel builds that differ only in `root=`
-  (`kernel/slot-a.config`, `kernel/slot-b.config`; `SLOT=a|b` for
-  `kernel-build.sh` and `build-fit.sh`). Settings (`userdata`) and
+  are separate kernel builds that differ only in the command line, which
+  `kernel-build.sh` writes for each slot (`SLOT=a|b`) from the build's
+  dm-verity parameters: the root partition, the root hash and what to do on
+  corruption. `root=` is the mapped device (`/dev/dm-0`), and `skvm.root=`
+  names the partition, which is how the scripts and `skvm-update` tell the
+  slots apart. `build-image.sh` builds the root filesystem, both kernels
+  and both boot images together. Settings (`userdata`) and
   virtual-media images (`media`) are shared and survive both.
 - **Updating, with automatic fallback** (`skvm-update` on the device;
   `skvmd update install <bundle>` verifies a signed bundle and stages it;
@@ -493,11 +515,11 @@ SSH, and can never be bricked by an update.
    A on `boot`+`rootfs`, B on `recovery`+`backup`, settings on `userdata`.
    Automatic fallback: done (`skvm-update`, the `boot-recovery` bootloader
    message as a persistent switch; see Install and recovery).
-2. **dm-verity root.** The squashfs gets a verity hash tree; its root hash
-   goes on the built-in kernel command line (`dm-mod.create=`, no initramfs),
-   so kernel and root filesystem are bound together inside one FIT. Any
-   modified block makes the read fail and the device restart into the other
-   slot.
+2. **dm-verity root.** Done: the squashfs carries a verity hash tree and
+   its root hash is on the built-in kernel command line (`dm-mod.create=`,
+   no initramfs), so kernel and root filesystem are bound together. A
+   modified block makes the read fail and the device restart, from slot A
+   into slot B (see Security model).
 3. **Signed update bundles.** Bundles and signing done (`skvmd update`,
    `scripts/make-bundle.sh`, `scripts/signing.sh`, `keys/README.md`):
    one file per release with both kernels, the root filesystem and a

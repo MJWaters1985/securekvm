@@ -1,17 +1,44 @@
 #!/bin/sh
 # Build the RM1PE kernel from work/kernel (see kernel-prepare.sh) into
 # out/kernel-<slot>. SLOT=a: installed system (root on 'rootfs'); SLOT=b
-# (default): test slot (root on 'backup'). They differ only in the root= on
-# the built-in command line.
+# (default): test slot (root on 'backup'). They differ only in the built-in
+# command line, which names the root partition and carries the dm-verity
+# root hash of the root filesystem it was built for (VERITY, written by
+# scripts/verity.py from build-image.sh), so a kernel only mounts that exact
+# root filesystem.
 set -eu
 cd "$(dirname "$0")/.."
 
 K=work/kernel
 B=work/kernel-build
 SLOT=${SLOT:-b}
-case "$SLOT" in a|b) ;; *) echo "SLOT must be a or b" >&2; exit 2 ;; esac
+VERITY=${VERITY:-out/rm1pe/verity}
+case "$SLOT" in
+    a) ROOTDEV=/dev/mmcblk0p6 # 'rootfs'
+       # Corruption in the installed slot restarts into slot B once (the
+       # Rockchip "recovery" reboot mode; kernel/patches/0003).
+       ONFAIL="dm_verity.restart_cmd=recovery" ;;
+    b) ROOTDEV=/dev/mmcblk0p5 # 'backup'
+       ONFAIL= ;;             # a normal restart, which starts slot A
+    *) echo "SLOT must be a or b" >&2; exit 2 ;;
+esac
 O=out/kernel-$SLOT
-SLOTCFG=kernel/slot-$SLOT.config
+[ -s "$VERITY" ] || { echo "$VERITY missing: build the root filesystem first (build-image.sh)" >&2; exit 1; }
+DATA_BLOCKS= HASH_START= ROOT_HASH= SALT=
+. "./$VERITY"
+case "$DATA_BLOCKS$HASH_START" in ''|*[!0-9]*) echo "$VERITY: bad block counts" >&2; exit 1 ;; esac
+echo "$ROOT_HASH$SALT" | grep -qxE '[0-9a-f]{128}' || { echo "$VERITY: bad root hash or salt" >&2; exit 1; }
+
+# The root filesystem is mapped through dm-verity before it is mounted
+# (dm-mod.create, no initramfs): every 4 KiB block is checked against the
+# hash tree after the data on the same partition, and a block that doesn't
+# match restarts the device (restart_on_corruption). skvm.root names the
+# partition for scripts and skvm-update, as root= is the mapped device.
+TABLE="vroot,,,ro,0 $((DATA_BLOCKS * 8)) verity 1 $ROOTDEV $ROOTDEV 4096 4096 $DATA_BLOCKS $HASH_START sha256 $ROOT_HASH $SALT 1 restart_on_corruption"
+CMDLINE="console=ttyFIQ0 earlycon=uart8250,mmio32,0x20810000 dm-mod.create=\\\"$TABLE\\\" dm-mod.waitfor=$ROOTDEV root=/dev/dm-0 skvm.root=$ROOTDEV rootfstype=squashfs ro rootwait${ONFAIL:+ $ONFAIL} coherent_pool=32K panic=10"
+mkdir -p work
+SLOTCFG=work/kernel-slot-$SLOT.config # outside $B, which may be started over below
+printf 'CONFIG_CMDLINE="%s"\n' "$CMDLINE" > "$SLOTCFG"
 DEFCONFIG=securekvm_rm1pe_defconfig
 DTB=rockchip/rv1126bp-gl-rm1-poe.dtb
 MAKE="make -C $K O=$PWD/$B ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=securekvm KBUILD_BUILD_HOST=securekvm"

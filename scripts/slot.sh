@@ -77,7 +77,7 @@ copy() { # from to
 	echo "   verified $a"
 }
 
-running_root() { $SSH "tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p'"; }
+running_root() { $SSH "tr ' ' '\n' < /proc/cmdline | sed -n -e 's/^skvm\.root=//p' -e 's/^root=\(\/dev\/mmcblk\)/\1/p'"; }
 
 case "$CMD" in
 status)

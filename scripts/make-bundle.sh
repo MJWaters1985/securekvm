@@ -5,8 +5,8 @@
 # the format and keys/README.md for the keys):
 #   scripts/make-bundle.sh <signer-key> <signer.pem> [board]
 #       -> out/release/securekvm-<board>-<version>.skvm
-# Needs out/<board>/{rootfs.squashfs,boot-a.img,boot-b.img,securekvm-release}
-# from one build. <signer-key> is a key file (openssl asks for its
+# Needs out/<board>/{rootfs.squashfs,boot-a.img,boot-b.img,securekvm-release,verity}
+# from one build (scripts/build-image.sh). <signer-key> is a key file (openssl asks for its
 # passphrase). SIGN_CMD replaces the signing step for a key that lives in a
 # token: it is run with the manifest on stdin and must print the DER
 # ECDSA P-384/SHA-384 signature, e.g. with a YubiKey:
@@ -20,6 +20,7 @@ O=out/$BOARD
 for f in rootfs.squashfs boot-b.img boot-a.img securekvm-release; do
 	[ -s "$O/$f" ] || die "$O/$f missing"
 done
+scripts/check-image.sh "$O"
 [ -s "$CERT" ] || die "$CERT missing"
 rel() { sed -n "s/^$1=//p" "$O/securekvm-release"; }
 V=$(rel SECUREKVM_VERSION) B=$(rel SECUREKVM_BOARD) RB=$(rel SECUREKVM_ROLLBACK)

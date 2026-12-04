@@ -3,8 +3,8 @@
 #
 # Gather a built image into a folder the installer takes:
 #   scripts/release-dir.sh [board]   -> out/release/<board>-<version>/
-# Needs out/<board>/boot-a.img, boot-b.img and rootfs.squashfs from the same
-# build (build-image.sh, then kernel-build.sh + build-fit.sh for SLOT=a and b).
+# Needs out/<board>/boot-a.img, boot-b.img, rootfs.squashfs and verity from
+# the same build (build-image.sh).
 # The folder also carries install.sh, uninstall.sh and rkfw-list.py, and a
 # SHA256SUMS over everything. Signed update bundles for installed devices
 # come from scripts/make-bundle.sh.
@@ -15,6 +15,7 @@ O=out/$BOARD
 for f in boot-a.img boot-b.img rootfs.squashfs version; do
 	[ -s "$O/$f" ] || { echo "release-dir: $O/$f missing" >&2; exit 1; }
 done
+scripts/check-image.sh "$O"
 v=$(git describe --always --dirty 2>/dev/null || head -n1 .version 2>/dev/null || echo unknown)
 R=out/release/$BOARD-$v
 rm -rf "$R"

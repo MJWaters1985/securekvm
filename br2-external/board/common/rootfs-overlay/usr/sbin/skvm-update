@@ -45,7 +45,7 @@ part() {
 }
 
 running_slot() {
-	r=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p')
+	r=$(tr ' ' '\n' < /proc/cmdline | sed -n -e 's/^skvm\.root=//p' -e 's/^root=\(\/dev\/mmcblk\)/\1/p')
 	case "$r" in "$(part rootfs)") echo A ;; "$(part backup)") echo B ;; *) echo "?" ;; esac
 }
 
@@ -84,6 +84,8 @@ healthy() {
 	want=$(get VERSION)
 	have=$(sed -n 's/^SECUREKVM_VERSION=//p' /etc/securekvm-release)
 	[ "$have" = "$want" ] || { why="running version '$have', expected '$want'"; return 1; }
+	[ "$(cat /sys/class/block/dm-0/dm/name 2>/dev/null)" = vroot ] ||
+		{ why="its root filesystem is not mounted through dm-verity"; return 1; }
 	end=$(( $(cut -d. -f1 /proc/uptime) + 180 ))
 	while :; do
 		pids=$(pidof skvmd)
@@ -148,6 +150,12 @@ boot)
 		if [ -n "$(switch_get | tr -d '\000')" ]; then
 			switch_clear && log "cleared a leftover bootloader switch"
 			[ "$slot" = B ] && restart
+		fi
+		# Slot B without an update: started by hand (boot_test_slot is the
+		# last event), during installation, or because slot A's root
+		# filesystem failed verification (its kernel then starts slot B).
+		if [ "$slot" = B ] && ! grep -v '"service_start"' "$AUDIT" 2>/dev/null | tail -n 1 | grep -q '"boot_test_slot"'; then
+			audit slot_b_running "running from slot B without an update in progress: slot A's root filesystem may have failed verification (or SecureKVM is being installed)"
 		fi
 		exit 0
 	fi

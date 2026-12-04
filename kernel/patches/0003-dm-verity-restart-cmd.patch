@@ -1,0 +1,36 @@
+From: SecureKVM
+Subject: [PATCH] dm verity: make the restart_on_corruption reboot command a parameter
+
+With restart_on_corruption the kernel restarts with a fixed reboot command,
+so a device whose root filesystem is damaged restarts into the same damage.
+dm_verity.restart_cmd sets the command instead: on Rockchip, "recovery"
+starts the other A/B slot once.
+
+---
+--- a/drivers/md/dm-verity-target.c
++++ b/drivers/md/dm-verity-target.c
+@@ -45,6 +45,15 @@
+ 
+ module_param_named(prefetch_cluster, dm_verity_prefetch_cluster, uint, S_IRUGO | S_IWUSR);
+ 
++/*
++ * The reboot command for restart_on_corruption. SecureKVM's installed slot
++ * sets dm_verity.restart_cmd=recovery, the Rockchip reboot mode that starts
++ * the other slot once, so a corrupted root filesystem falls back to the
++ * other copy instead of restarting into the same damage.
++ */
++static char *dm_verity_restart_cmd = "dm-verity device corrupted";
++module_param_named(restart_cmd, dm_verity_restart_cmd, charp, 0444);
++
+ static DEFINE_STATIC_KEY_FALSE(use_tasklet_enabled);
+ 
+ struct dm_verity_prefetch_work {
+@@ -260,7 +269,7 @@
+ 		return 0;
+ 
+ 	if (v->mode == DM_VERITY_MODE_RESTART)
+-		kernel_restart("dm-verity device corrupted");
++		kernel_restart(dm_verity_restart_cmd);
+ 
+ 	if (v->mode == DM_VERITY_MODE_PANIC)
+ 		panic("dm-verity device corrupted");

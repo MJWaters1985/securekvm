@@ -283,7 +283,7 @@ wait_ssh() { # seconds
 	return 1
 }
 wait_ssh 300 || die "SecureKVM didn't come up in the spare slot within 5 minutes"
-b_root=$($SKVM "tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p'")
+b_root=$($SKVM "tr ' ' '\n' < /proc/cmdline | sed -n -e 's/^skvm\.root=//p' -e 's/^root=\(\/dev\/mmcblk\)/\1/p'")
 [ "$b_root" = "$(dev backup)" ] || die "the device came back on '$b_root', not the spare slot"
 $SKVM 'for i in $(seq 1 30); do [ "$(pidof skvmd | wc -w)" -ge 2 ] && exit 0; sleep 2; done; exit 1' ||
 	die "SecureKVM started, but its services did not"
@@ -298,7 +298,7 @@ say "== Making the normal boot start SecureKVM from the spare slot"
 put "$SKVM" boot "$REL/boot-b.img"
 $SKVM 'sync; (sleep 1; reboot) </dev/null >/dev/null 2>&1 &' || true
 wait_ssh 300 || die "SecureKVM didn't come back after a normal reboot"
-b_root=$($SKVM "tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p'")
+b_root=$($SKVM "tr ' ' '\n' < /proc/cmdline | sed -n -e 's/^skvm\.root=//p' -e 's/^root=\(\/dev\/mmcblk\)/\1/p'")
 [ "$b_root" = "$(dev backup)" ] || die "after a normal reboot the device runs from '$b_root', not the spare slot"
 say "   a normal boot now starts SecureKVM"
 

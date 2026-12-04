@@ -85,7 +85,7 @@ OEM=
 # ---- the device ----
 info=$($SSH "$PARTFN"'
 	sed -n "s/^SECUREKVM_VERSION=/version=/p" /etc/securekvm-release 2>/dev/null
-	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n "s/^root=//p")"
+	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n -e "s/^skvm\.root=//p" -e "s/^root=\(\/dev\/mmcblk\)/\1/p")"
 	for n in boot recovery backup rootfs oem; do echo "part_$n=$(part $n)"; done
 ') || die "can't reach $HOST over SSH (is SSH turned on in SecureKVM, with your key?)"
 get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
@@ -112,7 +112,7 @@ if [ "$(get root)" != "$(get part_backup)" ]; then
 	end=$(( $(date +%s) + 300 ))
 	ok=
 	while [ "$(date +%s)" -lt "$end" ]; do
-		r=$($SSH "tr ' ' '\\n' < /proc/cmdline | sed -n 's/^root=//p'" 2>/dev/null) && { ok=1; break; }
+		r=$($SSH "tr ' ' '\\n' < /proc/cmdline | sed -n -e 's/^skvm\.root=//p' -e 's/^root=\(\/dev\/mmcblk\)/\1/p'" 2>/dev/null) && { ok=1; break; }
 		sleep 5
 	done
 	[ -n "$ok" ] || die "the device didn't come back within 5 minutes"

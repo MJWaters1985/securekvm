@@ -1,5 +1,7 @@
 #!/bin/sh
-# Build the SecureKVM root filesystem with Buildroot (run inside the container).
+# Build a SecureKVM image (run inside the container): the root filesystem
+# with Buildroot and its dm-verity hash tree, then both slots' kernels and
+# boot images, which carry its root hash.
 #   [VARIANT=dev] scripts/in-container.sh scripts/build-image.sh [board]
 # VARIANT=release (default) is what ships; dev adds diagnostic tools
 # (br2-external/configs/dev.fragment) and skvmd's development flags. Each
@@ -37,10 +39,22 @@ make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
 [ -s "$O/target/usr/share/securekvm/legal/index.json" ] || { echo "license index missing from the image" >&2; exit 1; }
 
 mkdir -p out/$BOARD
+rm -f out/$BOARD/verity out/$BOARD/boot-a.img out/$BOARD/boot-b.img # nothing stale from another build
 cp "$O/images/rootfs.squashfs" out/$BOARD/
 sed -n 's/^SECUREKVM_VERSION=//p' "$O/target/etc/securekvm-release" > out/$BOARD/version
 cp "$O/target/etc/securekvm-release" out/$BOARD/securekvm-release # board, version, rollback (make-bundle.sh)
+
+# dm-verity: the hash tree goes after the squashfs in the same file (and
+# partition), and its root hash into both slots' kernels, so each kernel
+# mounts only this root filesystem. Then the boot images for both slots.
+python3 scripts/verity.py out/$BOARD/rootfs.squashfs > out/$BOARD/verity.new
+mv out/$BOARD/verity.new out/$BOARD/verity
+for s in a b; do
+    SLOT=$s VERITY=out/$BOARD/verity scripts/kernel-build.sh
+    SLOT=$s scripts/build-fit.sh "$BOARD"
+done
+
 size=$(stat -c%s out/$BOARD/rootfs.squashfs)
-echo "rootfs.squashfs ($VARIANT): $size bytes"
-# Phase 1 test layout puts the root on the 32 MiB 'backup' partition.
+echo "rootfs.squashfs with its hash tree ($VARIANT): $size bytes, root hash $(sed -n 's/^ROOT_HASH=//p' out/$BOARD/verity)"
+# Slot B's root partition ('backup') is the smaller one, 32 MiB.
 [ "$size" -le $((32 * 1024 * 1024)) ] || { echo "rootfs too big for the backup partition" >&2; exit 1; }
