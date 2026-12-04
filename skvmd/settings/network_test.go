@@ -14,7 +14,7 @@ import (
 func TestNetworkValidate(t *testing.T) {
 	ok := []Network{
 		{Mode: "dhcp"},
-		{Hostname: "office-kvm", Mode: "dhcp", DNS: []string{"192.0.2.53"}},
+		{Hostname: "kvm-test", Mode: "dhcp", DNS: []string{"192.0.2.53"}},
 		{Mode: "static", Address: "192.0.2.10/24", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53"}},
 		{Mode: "static", Address: "10.1.2.3/8", DNS: []string{"10.0.0.1"}},
 	}
@@ -49,13 +49,13 @@ func TestNetworkValidate(t *testing.T) {
 
 func TestEncodeDecode(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "network.conf")
-	n := Network{Hostname: "office-kvm", Mode: "static", Address: "192.0.2.10/24", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53", "192.0.2.54"}}
+	n := Network{Hostname: "kvm-test", Mode: "static", Address: "192.0.2.10/24", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53", "192.0.2.54"}}
 	if err := n.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(p, n.encode(), 0o644)
 	got := decodeNetwork(p)
-	if got.Address != n.Address || got.Gateway != n.Gateway || strings.Join(got.DNS, ",") != "192.0.2.53,192.0.2.54" || got.Hostname != "office-kvm" {
+	if got.Address != n.Address || got.Gateway != n.Gateway || strings.Join(got.DNS, ",") != "192.0.2.53,192.0.2.54" || got.Hostname != "kvm-test" {
 		t.Fatalf("%+v", got)
 	}
 	os.WriteFile(p, []byte("MODE=static\nADDRESS=garbage\n"), 0o644)
@@ -118,11 +118,11 @@ func TestTrialRevertAndHostnameOnly(t *testing.T) {
 	if m.Saved().Mode != "dhcp" || reason == "" {
 		t.Fatalf("saved %+v reason %q", m.Saved(), reason)
 	}
-	trial, err := m.Apply(Network{Hostname: "office-kvm", Mode: "dhcp"})
+	trial, err := m.Apply(Network{Hostname: "kvm-test", Mode: "dhcp"})
 	if err != nil || trial {
 		t.Fatalf("hostname-only: %v %v", trial, err)
 	}
-	if m.Saved().Hostname != "office-kvm" {
+	if m.Saved().Hostname != "kvm-test" {
 		t.Fatal("hostname not saved")
 	}
 	mu.Lock()
