@@ -147,6 +147,7 @@ info=$($STOCK "$PARTFN"'
 	echo "backup_magic=$(head -c 4 $(part backup) | od -An -tx1 | tr -d " \n")"
 	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n "s/^root=//p")"
 	echo "mac=$(cat /sys/class/net/eth0/address 2>/dev/null)"
+	echo "ipv4=$(ip -4 -o addr show eth0 2>/dev/null | awk "{ split(\$4, a, \"/\"); print a[1]; exit }")"
 	ud=$(part userdata) && echo "userdata_mnt=$(awk -v d=$ud "\$1 == d { print \$2; exit }" /proc/mounts)"
 ') || die "can't reach $HOST over SSH"
 get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
@@ -169,6 +170,9 @@ case "$(get root)" in "$(dev rootfs)"|/dev/mmcblk0p6|PARTUUID=*) ;; *) die "stoc
 [ "$(get recovery_magic)" = d00dfeed ] || die "the recovery partition doesn't hold a boot image; refusing to overwrite unknown data"
 case "$(get backup_magic)" in 00000000|68737173) ;; *) die "the backup partition holds unknown data" ;; esac
 MAC=$(get mac | tr A-F a-f)
+# Stock's IPv4 address: where to look for the device by its MAC address if
+# it comes back elsewhere (ADDR may be a name).
+NETADDR=$(get ipv4)
 UD=$(get userdata_mnt)
 [ -n "$UD" ] || die "stock's userdata partition is not mounted"
 if $STOCK "[ -e '$UD/securekvm' ]"; then
@@ -259,10 +263,11 @@ libc.syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, ctypes.c_char_p(b\"recovery
 ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
 
 # The device's address after a restart: normally unchanged; if it doesn't
-# answer there, look for its MAC address on the local /24.
+# answer there, look for its MAC address on the local /24. Prints every
+# address the MAC address has (the ARP cache may still hold the old one).
 find_by_mac() {
-	case "$ADDR" in *.*.*.*) ;; *) return 1 ;; esac
-	net=${ADDR%.*}
+	case "$NETADDR" in *.*.*.*) ;; *) return 1 ;; esac
+	net=${NETADDR%.*}
 	if [ "$(uname)" = Darwin ]; then wait1="-t 1"; else wait1="-W 1"; fi
 	i=1
 	while [ $i -le 254 ]; do ping -c 1 $wait1 "$net.$i" >/dev/null 2>&1 & i=$((i + 1)); done
@@ -280,7 +285,7 @@ find_by_mac() {
 			if (ip == "" && f ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ip = f
 			if (f ~ /^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/) mac = f
 		}
-		if (ip != "" && mac != "" && norm(mac) == norm(want)) { print ip; exit }
+		if (ip != "" && mac != "" && norm(mac) == norm(want)) print ip
 	}' | grep .
 }
 wait_ssh() { # seconds
@@ -291,11 +296,13 @@ wait_ssh() { # seconds
 		skvm true 2>/dev/null && return 0
 		if [ -n "$MAC" ] && [ "$(date +%s)" -ge "$next_scan" ]; then
 			next_scan=$(( $(date +%s) + 60 ))
-			if new=$(find_by_mac) && [ "$new" != "$ADDR" ] && ADDR=$new skvm true 2>/dev/null; then
-				say "   the device is now at $new (a new address from DHCP)"
-				ADDR=$new HOST=root@$new
-				return 0
-			fi
+			for new in $(find_by_mac); do
+				if [ "$new" != "$ADDR" ] && ADDR=$new skvm true 2>/dev/null; then
+					say "   the device is now at $new (a new address from DHCP)"
+					ADDR=$new HOST=root@$new
+					return 0
+				fi
+			done
 		fi
 		sleep 5
 	done
@@ -367,10 +374,15 @@ while [ "$(date +%s)" -lt "$end" ]; do
 	case "$s" in *'"passwordSet"'*) up=$s; break ;; esac
 	if [ -n "$MAC" ] && [ "$(date +%s)" -ge "$next_scan" ]; then
 		next_scan=$(( $(date +%s) + 60 ))
-		if new=$(find_by_mac) && [ "$new" != "$ADDR" ]; then
-			say "   the device is now at $new (a new address from DHCP)"
-			ADDR=$new
-		fi
+		for new in $(find_by_mac); do
+			s=$(curl -sk --max-time 5 "https://$new/api/session" 2>/dev/null || true)
+			case "$s" in *'"passwordSet"'*)
+				say "   the device is now at $new (a new address from DHCP)"
+				ADDR=$new up=$s
+				break ;;
+			esac
+		done
+		[ -z "$up" ] || break
 	fi
 	sleep 5
 done
