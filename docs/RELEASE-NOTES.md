@@ -1,6 +1,6 @@
 # SecureKVM release notes
 
-## <version> (draft)
+## 0.1.0 (2026-12-04)
 
 The first public release of SecureKVM: hardened, auditable firmware for
 the GL.iNet Comet PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE), built
@@ -78,6 +78,6 @@ machine): build this tag yourself and compare with `scripts/repro-check.sh`.
 
 ### Source
 
-`securekvm-<version>-source.tar`, published with each release, holds the
+`securekvm-v0.1.0-source.tar`, published with this release, holds the
 complete source of the images: this repository, the pinned Buildroot and
 kernel, and every package's source and patches.
