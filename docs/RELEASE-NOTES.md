@@ -35,7 +35,7 @@ the full list and the reasons.
 
 Linux 6.1.193 (Rockchip's 6.1 tree with the upstream stable fixes merged),
 Buildroot 2025.02.20 with its own glibc 2.41 and GCC 13.4 toolchain,
-BusyBox 1.37.0, dropbear 2025.88, chrony 4.6.1, GnuTLS 3.8.11, nftables
+BusyBox 1.37.0, dropbear 2026.93, chrony 4.6.1, GnuTLS 3.8.13, nftables
 1.1.0 and Go 1.27.4 for skvmd. The full list with versions and licenses is
 in each release's `sbom.spdx.json`.
 

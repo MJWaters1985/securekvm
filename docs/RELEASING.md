@@ -15,6 +15,10 @@ Linux with podman or docker; signing needs a release YubiKey
   older release could be used to reopen (keys/README.md, "Rollback index").
 - `docs/RELEASE-NOTES.md` has this release's section, with the version
   filled in.
+- `sources.lock` pins the newest Buildroot 2025.02.x release and the newest
+  6.1 stable merge (`kernel/stable/README.md`), and Go is the newest
+  release; check Buildroot's `2025.02.x` branch for security bumps not yet
+  released.
 - `scripts/stock-firmware.txt` lists any new stock version GL has
   published, added from GL's own image (see the file's header).
 
