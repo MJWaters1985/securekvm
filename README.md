@@ -78,22 +78,34 @@ own (`kernel/drivers/`).
   `ssh root@<kvm-address>` first: that checks it and records the device's
   host key, which the installer relies on.
 - A macOS or Linux computer on the same network (the same /24 subnet), with
-  `ssh`, `ssh-keygen` and `curl`.
+  `ssh`, `ssh-keygen`, `curl` and `openssl` (all are there by default on
+  macOS and most Linux systems).
 - GL's firmware image for your model (GL's download page), if you may want
   to go back to stock later.
 
 ### Steps
 
 1. From the [releases page](https://github.com/MJWaters1985/securekvm/releases),
-   download the install folder for your model:
-   `rm1pe-<version>.tar` for the Comet PoE (GL-RM1PE) or
-   `rm4pe-<version>.tar` for the Comet PoE 4-port (GL-RM4PE).
-2. Unpack it, and run the installer inside it:
+   download two files for your model: the install folder
+   (`rm1pe-<version>.tar` for the Comet PoE, GL-RM1PE, or
+   `rm4pe-<version>.tar` for the Comet PoE 4-port, GL-RM4PE) and the signed
+   images (`securekvm-rm1pe-<version>.skvm` or
+   `securekvm-rm4pe-<version>.skvm`).
+2. Unpack the folder, and run its installer on the signed images:
 
    ```sh
-   tar -xf rm1pe-v0.1.0.tar
-   sh rm1pe-v0.1.0/install.sh root@<kvm-address> rm1pe-v0.1.0
+   tar -xf rm1pe-<version>.tar
+   sh rm1pe-<version>/install.sh root@<kvm-address> securekvm-rm1pe-<version>.skvm
    ```
+
+   Before it connects, the installer checks the `.skvm` the way a device
+   checks an update: the signature, that the signing certificate chains to
+   the SecureKVM root certificate, and every image against the signed list.
+   It prints the root's fingerprint; compare it with the one under
+   [Verifying a release](#verifying-a-release). (v0.1.0's install folder
+   predates this check: give it the folder instead,
+   `sh rm1pe-v0.1.0/install.sh root@<kvm-address> rm1pe-v0.1.0`, which
+   installs the folder's own images, checked against its `SHA256SUMS`.)
 
    Add `--ssh-key ~/.ssh/id_ed25519.pub` (your public key) to keep SSH on
    for that key. You need SSH to run `uninstall.sh` later, though you can
@@ -120,16 +132,19 @@ own (`kernel/drivers/`).
 Options: `--remove-stock` also deletes the stock firmware's settings and
 vendor files (by default they stay, so going back to stock restores your
 GL settings); `--full-backup DIR` copies every partition except media to
-DIR first (about 2.3 GB); `sh rm1pe-v0.1.0/install.sh --help` lists them
-all. If the installer stops, it says what state the device is in.
+DIR first (about 2.3 GB); `sh rm1pe-<version>/install.sh --help` lists
+them all. If the installer stops, it says what state the device is in.
 
 To go back to stock, with SSH on in SecureKVM and Python 3 on your computer:
-`sh rm1pe-v0.1.0/uninstall.sh root@<kvm-address> <GL firmware .img>`, with
+`sh rm1pe-<version>/uninstall.sh root@<kvm-address> <GL firmware .img>`, with
 GL's firmware download for the same model. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#install-and-recovery).
 
 From a build of your own instead of a release: `scripts/release-dir.sh
-<board>` makes the same folder in `out/release/`.
+<board>` makes the same folder in `out/release/`, and
+`scripts/make-bundle.sh` a signed bundle (with your own signing key, which
+the installer accepts only if its root is in `update-roots/`; otherwise
+install from the folder).
 
 ## Updating
 
@@ -152,7 +167,17 @@ D2:6E:10:86:C0:87:5A:D5:43:2B:92:E3:0B:61:52:C8:82:34:83:C6:DE:DF:9F:49:F0:27:F9
 openssl x509 -in keys/update-roots/securekvm-root-2026.pem -noout -fingerprint -sha256
 shasum -a 256 -c SHA256SUMS                       # in a release folder
 shasum -a 256 -c securekvm-<board>-<version>.skvm.sha256
+sh verify-bundle.sh securekvm-<board>-<version>.skvm   # in a release folder, or scripts/
 ```
+
+`verify-bundle.sh` checks a signed bundle as a device does before
+installing it (the installer runs it too): only the expected files, a valid
+signature from a P-384 code-signing certificate that chains to a root in
+`update-roots/` and isn't revoked, a manifest in the expected format, and
+each image's size and SHA-256 against it. The root comes with the same
+download, so compare the fingerprint it prints with the one above. It
+needs `openssl` and works with
+OpenSSL and LibreSSL. Install folders from v0.1.1 on carry it.
 
 A device shows a bundle's signer and version before you install it. Builds
 are reproducible (so far confirmed on one build machine): build the

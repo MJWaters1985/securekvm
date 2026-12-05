@@ -4,12 +4,16 @@
 # Install SecureKVM on a GL.iNet GL-RM1PE or GL-RM4PE running the stock
 # firmware, over SSH.
 #
-#   sh install.sh [options] root@<kvm-address> <release-dir>
+#   sh install.sh [options] root@<kvm-address> <bundle.skvm | release-dir>
 #
 # (install.sh is in each release folder, and in scripts/ of the repository.)
 #
+# <bundle.skvm> is a signed update bundle: its signature and signing
+# certificate are checked on this computer first, against the SecureKVM root
+# certificate (update-roots/), with verify-bundle.sh; needs openssl.
 # <release-dir> holds boot-a.img, boot-b.img, rootfs.squashfs and SHA256SUMS,
-# and securekvm-release naming the board it was built for (release-dir.sh).
+# and securekvm-release naming the board it was built for (release-dir.sh);
+# it is only checked against SHA256SUMS.
 # Options:
 #   --remove-stock     also wipe the stock firmware's settings and vendor files
 #                      (the oem partition and stock's files on userdata)
@@ -74,13 +78,13 @@ while [ $# -gt 0 ]; do
 	--any-stock) ANY_STOCK=1 ;;
 	--reset-settings) RESET=1 ;;
 	--yes) YES=1 ;;
-	-h|--help) sed -n '3,44p' "$0"; exit 0 ;;
+	-h|--help) sed -n '3,48p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) break ;;
 	esac
 	shift
 done
-[ $# -eq 2 ] || { sed -n '3,25p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,29p' "$0" >&2; exit 2; }
 HOST=$1 REL=$2
 ADDR=${HOST#*@}
 for c in ssh ssh-keygen curl; do command -v $c >/dev/null || die "$c is needed on this computer"; done
@@ -88,6 +92,32 @@ for c in ssh ssh-keygen curl; do command -v $c >/dev/null || die "$c is needed o
 # scripts/ and in a release folder).
 KNOWN=$(dirname "$0")/stock-firmware.txt
 [ -f "$KNOWN" ] || die "$KNOWN is missing"
+
+TMP=$(mktemp -d)
+CTL="$TMP/stock.ctl"
+# The one-time key is kept until the install finishes, so a failed install
+# can still be reached over SSH: $KEYDIR/id.
+KEYDIR="$HOME/.securekvm-install/$ADDR"
+cleanup() {
+	ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
+	rm -rf "$TMP"
+}
+trap cleanup EXIT
+# Ctrl-C or a closed terminal stops the install like any failure: die says
+# what state the device is in (and removes the unused one-time key).
+trap 'echo >&2; die interrupted' INT TERM HUP
+
+# A signed update bundle (.skvm) instead of a release folder: check its
+# signature, signing certificate and images here first (verify-bundle.sh,
+# next to this script), then install the images it holds.
+if [ -f "$REL" ]; then
+	VERIFY=$(dirname "$0")/verify-bundle.sh
+	[ -f "$VERIFY" ] || die "$VERIFY is missing"
+	command -v openssl >/dev/null || die "openssl is needed on this computer to check $REL"
+	say "Checking the signed bundle $REL:"
+	sh "$VERIFY" --extract "$TMP/release" "$REL" || die "$REL failed its checks; nothing was changed"
+	REL=$TMP/release
+fi
 
 # ---- release files ----
 for f in boot-a.img boot-b.img rootfs.squashfs SHA256SUMS; do
@@ -118,19 +148,6 @@ if [ -n "$SSH_KEY" ]; then
 	ssh-keygen -l -f "$SSH_KEY" >/dev/null 2>&1 || die "$SSH_KEY is not a valid public key"
 fi
 
-TMP=$(mktemp -d)
-CTL="$TMP/stock.ctl"
-# The one-time key is kept until the install finishes, so a failed install
-# can still be reached over SSH: $KEYDIR/id.
-KEYDIR="$HOME/.securekvm-install/$ADDR"
-cleanup() {
-	ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
-	rm -rf "$TMP"
-}
-trap cleanup EXIT
-# Ctrl-C or a closed terminal stops the install like any failure: die says
-# what state the device is in (and removes the unused one-time key).
-trap 'echo >&2; die interrupted' INT TERM HUP
 
 # Stock: your own known_hosts, one connection reused (one password prompt).
 STOCK="ssh ${INSTALL_SSH_OPTS:-} -o ControlMaster=auto -o ControlPath=$CTL -o ControlPersist=900 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes $HOST"

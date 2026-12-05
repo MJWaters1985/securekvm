@@ -7,9 +7,10 @@
 # the same build (build-image.sh).
 # securekvm-release names the board (the installer checks it). The folder
 # also carries install.sh (with stock-firmware.txt), uninstall.sh, rkfw-list.py
-# and squashfs-cat.py,
-# the software bill of materials (sbom.spdx.json) and a SHA256SUMS over
-# everything. Signed update bundles for installed devices come from
+# and squashfs-cat.py, verify-bundle.sh with the update root certificates
+# (update-roots/, and update-revoked if there is one) so install.sh can check
+# a signed bundle, the software bill of materials (sbom.spdx.json) and a
+# SHA256SUMS over everything. Signed update bundles for installed devices come from
 # scripts/make-bundle.sh.
 set -eu
 cd "$(dirname "$0")/.."
@@ -25,9 +26,13 @@ R=out/release/$BOARD-$v
 rm -rf "$R"
 mkdir -p "$R"
 cp "$O/boot-a.img" "$O/boot-b.img" "$O/rootfs.squashfs" "$O/version" "$O/securekvm-release" "$O/sbom.spdx.json" "$R/"
-cp scripts/install.sh scripts/stock-firmware.txt scripts/uninstall.sh scripts/rkfw-list.py scripts/squashfs-cat.py "$R/"
-chmod 755 "$R/install.sh" "$R/uninstall.sh" "$R/rkfw-list.py" "$R/squashfs-cat.py"
-(cd "$R" && for f in *; do
+cp scripts/install.sh scripts/stock-firmware.txt scripts/uninstall.sh scripts/rkfw-list.py scripts/squashfs-cat.py scripts/verify-bundle.sh "$R/"
+chmod 755 "$R/install.sh" "$R/uninstall.sh" "$R/rkfw-list.py" "$R/squashfs-cat.py" "$R/verify-bundle.sh"
+mkdir "$R/update-roots"
+cp keys/update-roots/*.pem "$R/update-roots/"
+[ ! -f keys/update-revoked ] || cp keys/update-revoked "$R/"
+(cd "$R" && for f in * update-roots/*; do
+	[ -f "$f" ] || continue
 	printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"
 done) > "$R.sums"
 mv "$R.sums" "$R/SHA256SUMS"

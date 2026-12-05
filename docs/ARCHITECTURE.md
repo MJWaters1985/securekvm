@@ -542,9 +542,15 @@ Implications:
   the rest (Rockchip's A/B metadata, stock's update path) is left as is.
   `slot.sh install-b` / `test-b` / `install-a` remain for testing a build
   by hand before it is installed.
-- **Installing from stock** (`scripts/install.sh root@<kvm> <release-dir>`,
-  run from a Mac or Linux computer; `scripts/release-dir.sh` makes the
-  folder):
+- **Installing from stock** (`scripts/install.sh root@<kvm> <bundle.skvm |
+  release-dir>`, run from a Mac or Linux computer; `scripts/release-dir.sh`
+  makes the folder). A signed bundle is first checked on the computer by
+  `scripts/verify-bundle.sh` (with `openssl`) against the same rules as
+  `skvmd/update/bundle.go`: members and order, the signing certificate's
+  chain to `keys/update-roots`, CodeSigning, not a CA, not revoked, P-384,
+  the signature over the manifest, the manifest's format and board, and
+  each image's size and SHA-256. Its images then go through the same steps
+  as a folder's:
   1. Checks the device: a stock RM1PE or RM4PE (`/etc/version`) matching
      the release's board (`securekvm-release`), the exact partition
      sizes, a boot image in `recovery` and an empty or SecureKVM `backup`.

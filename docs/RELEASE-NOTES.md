@@ -1,5 +1,13 @@
 # SecureKVM release notes
 
+## Unreleased
+
+- The installer takes the signed update bundle (`.skvm`) in place of the
+  install folder's images, and checks it on your computer first: the
+  signature, the signing certificate against the SecureKVM root, and every
+  image against the signed manifest. `verify-bundle.sh` does the same check
+  on its own. Both are in the install folder, with the root certificate.
+
 ## 0.1.0 (2026-12-04)
 
 The first public release of SecureKVM: hardened, auditable firmware for

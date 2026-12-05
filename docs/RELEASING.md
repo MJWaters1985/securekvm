@@ -69,6 +69,14 @@ SIGN_CMD='uv run --script scripts/piv-sign.py' scripts/make-bundle.sh - <signer.
 (`ykman list` shows its serial); `make-bundle.sh` refuses a mismatch. Each
 signature asks for the PIN and a touch.
 
+Check each bundle the way a user's installer will, from its release
+folder:
+
+```sh
+sh out/release/rm1pe-<version>/verify-bundle.sh out/release/securekvm-rm1pe-<version>.skvm rm1pe
+sh out/release/rm4pe-<version>/verify-bundle.sh out/release/securekvm-rm4pe-<version>.skvm rm4pe
+```
+
 Then install each bundle on a device of that board (Settings → System →
 Firmware update) to check it before publishing.
 
