@@ -202,6 +202,12 @@ fault. The vendor's web failsafe and USB recovery don't work on these
 boards while the boot chain is intact, so it is the only way back in that
 case. See [docs/RECOVERY.md](docs/RECOVERY.md).
 
+## Reporting security problems
+
+Privately, through GitHub's **Report a vulnerability** (Security tab), not
+in a public issue. [SECURITY.md](SECURITY.md) has the details and what is
+in scope.
+
 ## Credits
 
 Kernel source: [rockchip-linux/kernel](https://github.com/rockchip-linux/kernel)
