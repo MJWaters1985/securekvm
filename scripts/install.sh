@@ -4,7 +4,9 @@
 # Install SecureKVM on a GL.iNet GL-RM1PE or GL-RM4PE running the stock
 # firmware, over SSH.
 #
-#   scripts/install.sh [options] root@<kvm-address> <release-dir>
+#   sh install.sh [options] root@<kvm-address> <release-dir>
+#
+# (install.sh is in each release folder, and in scripts/ of the repository.)
 #
 # <release-dir> holds boot-a.img, boot-b.img, rootfs.squashfs and SHA256SUMS,
 # and securekvm-release naming the board it was built for (release-dir.sh).
@@ -34,7 +36,7 @@
 #   4. With --remove-stock, wipes stock's settings and vendor files.
 #   5. Reboots and waits for the first-run setup page.
 # It never writes uboot, misc, factory or media. Every write is read back and
-# compared. To go back to stock: scripts/uninstall.sh.
+# compared. To go back to stock: uninstall.sh (next to this script).
 #
 # Extra ssh options for reaching stock (a known_hosts file, a key) can be
 # given in INSTALL_SSH_OPTS. The device is reached as root over SSH. Stock asks for its root password (or
@@ -56,7 +58,7 @@ die() {
 	boot-b|slot-a)
 		echo "install: the device now starts SecureKVM from the spare slot by default; stock is (partly) replaced." >&2
 		echo "install: reach it with: ssh -i $KEYDIR/id root@$ADDR" >&2
-		echo "install: and finish with scripts/slot.sh install-a (see docs), or ask for help with the log above." >&2 ;;
+		echo "install: and finish with scripts/slot.sh install-a from the SecureKVM repository (docs/ARCHITECTURE.md), or ask for help with the log above." >&2 ;;
 	esac
 	exit 1
 }
@@ -72,13 +74,13 @@ while [ $# -gt 0 ]; do
 	--any-stock) ANY_STOCK=1 ;;
 	--reset-settings) RESET=1 ;;
 	--yes) YES=1 ;;
-	-h|--help) sed -n '3,42p' "$0"; exit 0 ;;
+	-h|--help) sed -n '3,44p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) break ;;
 	esac
 	shift
 done
-[ $# -eq 2 ] || { sed -n '3,23p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,25p' "$0" >&2; exit 2; }
 HOST=$1 REL=$2
 ADDR=${HOST#*@}
 for c in ssh ssh-keygen curl; do command -v $c >/dev/null || die "$c is needed on this computer"; done
@@ -172,7 +174,7 @@ info=$($STOCK "$PARTFN"'
 	ud=$(part userdata) && echo "userdata_mnt=$(awk -v d=$ud "\$1 == d { print \$2; exit }" /proc/mounts)"
 ') || die "can't reach $HOST over SSH"
 get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
-[ "$(get running)" != securekvm ] || die "the device already runs SecureKVM; update it with scripts/slot.sh instead"
+[ "$(get running)" != securekvm ] || die "the device already runs SecureKVM; update it from its web page (Settings -> System -> Firmware update) with a signed .skvm bundle"
 case "$(get model)" in
 "$MODEL") ;;
 RM1PE|RM4PE) die "this release is for the GL-$MODEL; the device is a GL-$(get model)" ;;
@@ -232,7 +234,7 @@ fi
 [ -n "$BACKUP_DIR" ] && say "  - first, every partition except media is copied to $BACKUP_DIR"
 say "  - virtual-media images and the factory data (MAC address, serial) are kept"
 say "  - SSH will be $( [ -n "$SSH_KEY" ] && echo "on, for the key in $SSH_KEY" || echo off)"
-say "To return to stock later: scripts/uninstall.sh with GL's firmware download."
+say "To return to stock later: uninstall.sh (next to install.sh) with GL's firmware download."
 if [ $YES = 0 ]; then
 	printf 'Type "install" to go ahead: '
 	read -r answer

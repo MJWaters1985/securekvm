@@ -67,31 +67,74 @@ own (`kernel/drivers/`).
 
 ## Installing
 
-From a computer on the same network as a GL-RM1PE or GL-RM4PE running the stock firmware
-(with SSH on in the stock web page):
+### What you need
 
-```sh
-scripts/release-dir.sh rm1pe                             # after building, or use a release download
-scripts/install.sh root@<kvm-address> out/release/rm1pe-<version>
-```
+- A GL-RM1PE or GL-RM4PE running GL's stock firmware, at a version listed in
+  [`scripts/stock-firmware.txt`](scripts/stock-firmware.txt) (GL-RM1PE:
+  V1.5.1 or V1.10.3; GL-RM4PE: V1.10.3). The installer reads the version
+  from the device and refuses others unless you add `--any-stock`.
+- SSH to the stock firmware. It is on by default; the login is `root` with
+  the admin password you set in GL's web page. Log in once with
+  `ssh root@<kvm-address>` first: that checks it and records the device's
+  host key, which the installer relies on.
+- A macOS or Linux computer on the same network (the same /24 subnet), with
+  `ssh`, `ssh-keygen` and `curl`.
+- GL's firmware image for your model (GL's download page), if you may want
+  to go back to stock later.
 
-It checks the device, asks before changing anything, and ends at the
-first-run setup page (open it within 15 minutes). Options: `--remove-stock`
-wipes the stock firmware's settings and vendor files, `--ssh-key FILE`
-leaves SSH on for your key, `--full-backup DIR` copies the device first.
-SecureKVM starts with DHCP and the hostname `securekvm` (stock's static
-address isn't carried over); the installer finds the device by its MAC
-address if its address changes, and the first-run page can set a static one.
-It installs only over stock versions it knows (`scripts/stock-firmware.txt`;
-`--any-stock` for others) and refuses a device whose bootloader isn't GL's.
-To go back: `scripts/uninstall.sh root@<kvm-address> <GL firmware .img>`
-(GL's download for the same model; needs SSH on in SecureKVM with your key). See
+### Steps
+
+1. From the [releases page](https://github.com/MJWaters1985/securekvm/releases),
+   download the install folder for your model:
+   `rm1pe-<version>.tar` for the Comet PoE (GL-RM1PE) or
+   `rm4pe-<version>.tar` for the Comet PoE 4-port (GL-RM4PE).
+2. Unpack it, and run the installer inside it:
+
+   ```sh
+   tar -xf rm1pe-v0.1.0.tar
+   sh rm1pe-v0.1.0/install.sh root@<kvm-address> rm1pe-v0.1.0
+   ```
+
+   Add `--ssh-key ~/.ssh/id_ed25519.pub` (your public key) to keep SSH on
+   for that key. You need SSH to run `uninstall.sh` later, though you can
+   also add a key in Settings → Security after installing.
+3. Type stock's root password when asked. The installer checks the device
+   (model, stock version, partition layout, and that the bootloader is GL's
+   own), shows what it will do, and changes nothing until you type
+   `install`.
+4. Wait about 5–10 minutes while it writes SecureKVM to the spare slot,
+   starts it once, and then writes it over stock. The device restarts twice.
+   Until SecureKVM has started once, stock is untouched and unplugging the
+   device brings stock back; after that, don't unplug it until the
+   installer finishes.
+5. Open the address it prints (`https://<address>/`) within 15 minutes and
+   create the admin password. The browser warns about the certificate at
+   first: SecureKVM makes its own (self-signed) certificate until you
+   install one in Settings → Security. If you miss the 15 minutes, restart
+   the device to get another 15.
+6. Setup continues in Settings → Network: SecureKVM starts with DHCP and
+   the hostname `securekvm`, since stock's static address and hostname
+   aren't carried over. If the address changes during the install, the
+   installer finds the device by its MAC address and prints the new one.
+
+Options: `--remove-stock` also deletes the stock firmware's settings and
+vendor files (by default they stay, so going back to stock restores your
+GL settings); `--full-backup DIR` copies every partition except media to
+DIR first (about 2.3 GB); `sh rm1pe-v0.1.0/install.sh --help` lists them
+all. If the installer stops, it says what state the device is in.
+
+To go back to stock, with SSH on in SecureKVM and Python 3 on your computer:
+`sh rm1pe-v0.1.0/uninstall.sh root@<kvm-address> <GL firmware .img>`, with
+GL's firmware download for the same model. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#install-and-recovery).
+
+From a build of your own instead of a release: `scripts/release-dir.sh
+<board>` makes the same folder in `out/release/`.
 
 ## Updating
 
-An installed device takes signed update bundles (`.skvm`) from Settings →
-System → Firmware update. It checks the signature before installing, runs
+An installed device takes signed update bundles (`securekvm-<board>-<version>.skvm`
+from the releases page) in Settings → System → Firmware update. It checks the signature before installing, runs
 the new version once from its spare slot, and installs it only if that
 works; otherwise it goes back to the version it had.
 

@@ -4,7 +4,9 @@
 # Put the stock GL.iNet firmware back on a GL-RM1PE or GL-RM4PE running
 # SecureKVM.
 #
-#   scripts/uninstall.sh [options] root@<kvm-address> <stock-source>
+#   sh uninstall.sh [options] root@<kvm-address> <stock-source>
+#
+# (uninstall.sh is in each release folder, and in scripts/ of the repository.)
 #
 # <stock-source> is either GL's firmware download for the device's model (a
 # Rockchip update image, *.img) or a folder made by install.sh --full-backup;
@@ -40,13 +42,13 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--keep-settings) KEEP=1 ;;
 	--yes) YES=1 ;;
-	-h|--help) sed -n '3,23p' "$0"; exit 0 ;;
+	-h|--help) sed -n '3,25p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) break ;;
 	esac
 	shift
 done
-[ $# -eq 2 ] || { sed -n '3,17p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,18p' "$0" >&2; exit 2; }
 HOST=$1 SRC=$2
 ADDR=${HOST#*@}
 HERE=$(cd "$(dirname "$0")" && pwd)

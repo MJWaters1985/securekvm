@@ -41,17 +41,25 @@ in each release's `sbom.spdx.json`.
 
 ### Installing
 
-From a device running the stock firmware, with SSH on in the stock web
-page:
+On a GL-RM1PE or GL-RM4PE running GL's stock firmware (GL-RM1PE V1.5.1 or
+V1.10.3, GL-RM4PE V1.10.3), from a macOS or Linux computer on the same
+network. SSH to stock is on by default: `root` with the admin password set
+in GL's web page. Download `rm1pe-v0.1.0.tar` or `rm4pe-v0.1.0.tar` for
+your model, then:
 
 ```sh
-scripts/install.sh root@<kvm-address> <release folder>
+tar -xf rm1pe-v0.1.0.tar
+sh rm1pe-v0.1.0/install.sh root@<kvm-address> rm1pe-v0.1.0
 ```
 
-The installer changes nothing until you confirm, never writes the
-bootloader, factory or virtual-media partitions, and ends at the first-run
-setup page (open it within 15 minutes). No serial console is needed. See
-the README ("Installing" and "Before you flash anything").
+The installer changes nothing until you type `install`, never writes the
+bootloader, factory or virtual-media partitions, takes about 5–10 minutes,
+and ends with the address of the first-run setup page (open it within 15
+minutes; restarting the device gives another 15). No serial console is
+needed. The README's "Installing" section has every step and option.
+
+Devices already running SecureKVM: install `securekvm-<board>-v0.1.0.skvm`
+in Settings → System → Firmware update.
 
 ### Verifying
 
