@@ -125,7 +125,10 @@ cleanup() {
 	ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
 	rm -rf "$TMP"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# Ctrl-C or a closed terminal stops the install like any failure: die says
+# what state the device is in (and removes the unused one-time key).
+trap 'echo >&2; die interrupted' INT TERM HUP
 
 # Stock: your own known_hosts, one connection reused (one password prompt).
 STOCK="ssh ${INSTALL_SSH_OPTS:-} -o ControlMaster=auto -o ControlPath=$CTL -o ControlPersist=900 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes $HOST"
@@ -193,7 +196,8 @@ MAC=$(get mac | tr A-F a-f)
 NETADDR=$(get ipv4)
 UD=$(get userdata_mnt)
 [ -n "$UD" ] || die "stock's userdata partition is not mounted"
-if $STOCK "[ -e '$UD/securekvm' ]"; then
+# uninstall.sh leaves the folder itself, empty: only files in it count.
+if $STOCK "[ -n \"\$(ls -A '$UD/securekvm' 2>/dev/null)\" ]"; then
 	[ $RESET = 1 ] || die "$UD/securekvm holds settings from an earlier SecureKVM install; use --reset-settings to move them aside"
 fi
 say "   GL-$MODEL, stock firmware $(get version), partition layout as expected"
@@ -276,7 +280,7 @@ say "== Preparing SecureKVM's settings folder (one-time install key, SSH on duri
 pub=$(cat "$KEYDIR/id.pub")
 $STOCK "set -e; umask 077
 	D='$UD/securekvm'
-	if [ -e \"\$D\" ]; then mv \"\$D\" \"\$D.old-\$(date +%Y%m%d%H%M%S)\"; fi
+	if [ -e \"\$D\" ]; then rmdir \"\$D\" 2>/dev/null || mv \"\$D\" \"\$D.old-\$(date +%Y%m%d%H%M%S)\"; fi
 	mkdir -p \"\$D\"
 	echo '$pub' > \"\$D/authorized_keys\"
 	echo on > \"\$D/ssh-service\"

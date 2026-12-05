@@ -76,6 +76,9 @@ It checks the device, asks before changing anything, and ends at the
 first-run setup page (open it within 15 minutes). Options: `--remove-stock`
 wipes the stock firmware's settings and vendor files, `--ssh-key FILE`
 leaves SSH on for your key, `--full-backup DIR` copies the device first.
+SecureKVM starts with DHCP and the hostname `securekvm` (stock's static
+address isn't carried over); the installer finds the device by its MAC
+address if its address changes, and the first-run page can set a static one.
 It installs only over stock versions it knows (`scripts/stock-firmware.txt`;
 `--any-stock` for others) and refuses a device whose bootloader isn't GL's.
 To go back: `scripts/uninstall.sh root@<kvm-address> <GL firmware .img>`

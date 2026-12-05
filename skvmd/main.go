@@ -163,6 +163,17 @@ func serve(args []string) {
 	if err != nil {
 		logger.Fatal(err)
 	}
+	// The clock is usually unset at boot (no battery-backed clock), so a
+	// self-signed certificate made then is replaced once time sync has run,
+	// and any self-signed one before it expires.
+	go func() {
+		for {
+			if _, err := certStore.RenewSelfSigned(); err != nil {
+				logger.Printf("tls: renewing the self-signed certificate: %v", err)
+			}
+			time.Sleep(time.Minute)
+		}
+	}()
 
 	if *bridge == "auto" {
 		*bridge = media.FindBridge()

@@ -19,7 +19,8 @@ for f in boot-a.img boot-b.img rootfs.squashfs version securekvm-release sbom.sp
 	[ -s "$O/$f" ] || { echo "release-dir: $O/$f missing" >&2; exit 1; }
 done
 scripts/check-image.sh "$O"
-v=$(git describe --always --dirty 2>/dev/null || head -n1 .version 2>/dev/null || echo unknown)
+# Named after the version the images were built as, not the checkout now.
+v=$(head -n1 "$O/version")
 R=out/release/$BOARD-$v
 rm -rf "$R"
 mkdir -p "$R"

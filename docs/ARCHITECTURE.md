@@ -573,7 +573,10 @@ Implications:
   The device may get a new DHCP address (stock and SecureKVM can be seen as
   different DHCP clients); the installer then finds it by its MAC address
   on the local /24. SecureKVM's DHCP client sends no client identifier, so
-  most servers keep the stock lease. Every write is read back and compared;
+  most servers keep the stock lease. Stock's static address and hostname
+  are not carried over: SecureKVM starts with DHCP and the hostname
+  `securekvm` until they are set in Settings → Network (or the first-run
+  page). Every write is read back and compared;
   `uboot`, `misc`, `factory` and `media` are never written. No backup is
   made by default, since GL's firmware download restores everything the
   installer changes; `--full-backup DIR` copies every partition except
@@ -584,7 +587,10 @@ Implications:
   refuses stock for the other model (`RK_MODEL` in the stock root
   filesystem, read by `squashfs-cat.py`), boots slot B once, writes stock's `rootfs`, `oem` (if present),
   `recovery` and finally `boot`, deletes SecureKVM's settings (unless
-  `--keep-settings`), and reboots into stock. `backup` keeps SecureKVM's
+  `--keep-settings`) and reboots into stock in the same SSH connection
+  (deleting the settings removes the SSH keys). Stock comes back with its
+  own settings if they were kept at install time (no `--remove-stock`),
+  including a static address; otherwise with factory defaults. `backup` keeps SecureKVM's
   root filesystem (stock doesn't use it); stock's SSH host key differs.
   `slot.sh restore-stock` remains for a developer's own backups.
 - **Remaining risk:** an update is proven in slot B before slot A is
@@ -649,8 +655,8 @@ SSH, and can never be bricked by an update.
    writes over stock only after SecureKVM has come up; every write is read
    back. Backup is optional (`--full-backup`). The uninstaller restores
    stock from GL's firmware image or that backup. Installs from stock are
-   tested on both boards; still to test: an uninstall back to stock and a
-   reinstall with the current release. The installer refuses stock versions it
+   tested on both boards, and an uninstall back to stock followed by a
+   reinstall on the GL-RM1PE (2026-12-04). The installer refuses stock versions it
    doesn't know and a `uboot` partition that isn't GL's image of the running
    version (`scripts/stock-firmware.txt`); the factory loader can't be checked
    that way, as it differs between production batches.

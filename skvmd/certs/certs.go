@@ -35,6 +35,15 @@ import (
 
 const selfSignedOrg = "SecureKVM (self-signed)"
 
+// clockFloor: no SecureKVM image ran before this, so an earlier clock is
+// unset (the device has no battery-backed clock and starts in 1970 until
+// time sync). Certificates are never based on such a clock.
+var clockFloor = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// selfSignedRenewBefore: a self-signed certificate is replaced this long
+// before it expires.
+const selfSignedRenewBefore = 30 * 24 * time.Hour
+
 const (
 	maxChain   = 6
 	maxPEMSize = 64 << 10
@@ -279,6 +288,11 @@ func (s *Store) SelfSign(names []string) error {
 		cn = dns[0]
 	}
 	now := s.now()
+	if now.Before(clockFloor) {
+		// Before time sync: valid from the floor, and RenewSelfSigned
+		// replaces it once the clock is set.
+		now = clockFloor
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: cn, Organization: []string{selfSignedOrg}},
@@ -296,6 +310,37 @@ func (s *Store) SelfSign(names []string) error {
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	return s.save(certPEM, keyPEM)
+}
+
+// RenewSelfSigned replaces the certificate with a new self-signed one for
+// the same names if it is self-signed and expired, not yet valid, or within
+// selfSignedRenewBefore of expiring. Certificates the owner installed are
+// never touched. It does nothing while the clock is unset.
+func (s *Store) RenewSelfSigned() (bool, error) {
+	now := s.now()
+	if now.Before(clockFloor) {
+		return false, nil
+	}
+	s.mu.RLock()
+	c := s.cert
+	s.mu.RUnlock()
+	if c == nil || c.Leaf == nil || !isSelfSigned(c.Leaf) {
+		return false, nil
+	}
+	l := c.Leaf
+	if now.After(l.NotBefore) && now.Add(selfSignedRenewBefore).Before(l.NotAfter) {
+		return false, nil
+	}
+	names := certNames(l)
+	if len(names) == 0 {
+		names = nil
+	}
+	if err := s.SelfSign(names); err != nil {
+		return false, err
+	}
+	s.log.Printf("tls: replaced the self-signed certificate (it was valid %s to %s)",
+		l.NotBefore.UTC().Format("2006-01-02"), l.NotAfter.UTC().Format("2006-01-02"))
+	return true, nil
 }
 
 // save writes the pair and activates it. The key is written first: if the

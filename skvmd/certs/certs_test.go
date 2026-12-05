@@ -168,3 +168,72 @@ func TestNames(t *testing.T) {
 		t.Fatalf("%v %v %v", dns, ips, err)
 	}
 }
+
+// A certificate made before time sync is based on clockFloor, not 1970,
+// and replaced once the clock is set; a current one is left alone.
+func TestSelfSignedUnsetClock(t *testing.T) {
+	boot := time.Unix(60, 0)
+	s, err := Open(t.TempDir(), quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return boot }
+	if err := s.SelfSign([]string{"kvm.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	first := s.Info()
+	if first.NotAfter.Before(clockFloor) {
+		t.Fatalf("certificate made at boot expires %s, before the clock floor", first.NotAfter)
+	}
+	if renewed, err := s.RenewSelfSigned(); err != nil || renewed {
+		t.Fatalf("renewed with the clock unset: %v %v", renewed, err)
+	}
+
+	synced := time.Now()
+	s.now = func() time.Time { return synced }
+	if synced.Add(selfSignedRenewBefore).Before(first.NotAfter) {
+		// Not near expiry yet: nothing to do.
+		if renewed, _ := s.RenewSelfSigned(); renewed {
+			t.Fatal("renewed a current certificate")
+		}
+	}
+	s.now = func() time.Time { return first.NotAfter.Add(-time.Hour) }
+	renewed, err := s.RenewSelfSigned()
+	if err != nil || !renewed {
+		t.Fatalf("expiring certificate not renewed: %v %v", renewed, err)
+	}
+	inf := s.Info()
+	if inf.Fingerprint == first.Fingerprint || !inf.SelfSigned {
+		t.Fatal("certificate not replaced by a self-signed one")
+	}
+	if strings.Join(inf.Names, ",") != "kvm.example.com" {
+		t.Fatalf("names changed: %v", inf.Names)
+	}
+	if renewed, _ := s.RenewSelfSigned(); renewed {
+		t.Fatal("renewed the new certificate again")
+	}
+}
+
+// An installed (CA-issued) certificate is never replaced, even expiring.
+func TestRenewLeavesInstalledCertificate(t *testing.T) {
+	ca := newCA(t)
+	s, err := Open(t.TempDir(), quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := s.CreateRequest([]string{"kvm.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Install(ca.issue(t, csr, time.Now().Add(12*time.Hour)), nil); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Info().Fingerprint
+	s.now = func() time.Time { return time.Now().Add(365 * 24 * time.Hour) }
+	if renewed, err := s.RenewSelfSigned(); err != nil || renewed {
+		t.Fatalf("installed certificate touched: %v %v", renewed, err)
+	}
+	if s.Info().Fingerprint != before {
+		t.Fatal("installed certificate replaced")
+	}
+}

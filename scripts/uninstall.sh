@@ -52,7 +52,8 @@ ADDR=${HOST#*@}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"' EXIT
+trap 'echo >&2; die interrupted' INT TERM HUP
 SSH="ssh -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=8 ${INSTALL_SSH_OPTS:-} $HOST"
 PARTFN='part() { for u in /sys/class/block/mmcblk0p*/uevent; do grep -qx "PARTNAME=$1" "$u" && { echo /dev/$(sed -n "s/^DEVNAME=//p" "$u"); return 0; }; done; return 1; }'
 
@@ -66,7 +67,6 @@ if [ -d "$SRC" ]; then
 elif [ -f "$SRC" ]; then
 	command -v python3 >/dev/null || die "python3 is needed to read GL's firmware file"
 	python3 -I "$HERE/rkfw-list.py" "$SRC" "$TMP/pkg" > "$TMP/pkg.txt" || die "$SRC is not a Rockchip firmware image"
-	sed -n 's/^RKAF model=/GL firmware for /p' "$TMP/pkg.txt"
 	D=$TMP/pkg
 else
 	die "$SRC not found"
@@ -89,10 +89,12 @@ python3 -I "$HERE/squashfs-cat.py" "$D/rootfs.img" /etc/version > "$TMP/version"
 	die "can't read the stock firmware's model"
 STOCK_MODEL=$(sed -n "s/^RK_MODEL=//p" "$TMP/version" | head -n1)
 case "$STOCK_MODEL" in RM1PE|RM4PE) ;; *) die "the stock firmware is for an unknown model '$STOCK_MODEL'" ;; esac
+[ -f "$SRC" ] && say "GL firmware for the GL-$STOCK_MODEL: $(basename "$SRC")"
 
 # ---- the device ----
 info=$($SSH "$PARTFN"'
 	sed -n "s/^SECUREKVM_VERSION=/version=/p;s/^SECUREKVM_BOARD=/board=/p" /etc/securekvm-release 2>/dev/null
+	sed -n "s/^MODE=/netmode=/p" /data/network.conf 2>/dev/null
 	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n -e "s/^skvm\.root=//p" -e "s/^root=\(\/dev\/mmcblk\)/\1/p")"
 	for n in boot recovery backup rootfs oem; do echo "part_$n=$(part $n)"; done
 ') || die "can't reach $HOST over SSH (is SSH turned on in SecureKVM, with your key?)"
@@ -108,6 +110,8 @@ say "  - stock's boot, root and recovery partitions$( [ -n "$OEM" ] && echo ", a
 if [ $KEEP = 1 ]; then say "  - SecureKVM's settings stay on the device"
 else say "  - SecureKVM's settings (password hashes, SSH and TLS keys) are deleted"; fi
 say "  - virtual-media images and the factory data are kept"
+[ "$(get netmode)" = static ] &&
+	say "  - stock uses DHCP, so the device may get a different address"
 if [ $YES = 0 ]; then
 	printf 'Type "uninstall" to go ahead: '
 	read -r answer
@@ -150,20 +154,30 @@ put recovery "$D/recovery.img"
 put boot "$D/boot.img"
 STAGE=done
 
+# Deleting the settings also deletes the SSH keys, so the restart has to be
+# in the same connection.
 if [ $KEEP = 0 ]; then
-	say "== Deleting SecureKVM's settings"
-	$SSH 'cd /data && rm -rf -- * .[!.]* ..?* 2>/dev/null; sync; [ -z "$(ls -A /data)" ]' ||
-		say "   (some files couldn't be deleted)"
+	say "== Deleting SecureKVM's settings and restarting into the stock firmware"
+	CLEAN='cd /data && rm -rf -- * .[!.]* ..?* 2>/dev/null; sync; [ -z "$(ls -A /data)" ] || echo "   (some files couldn'"'"'t be deleted)"; '
+else
+	say "== Restarting into the stock firmware"
+	CLEAN=
 fi
-say "== Restarting into the stock firmware"
-$SSH 'sync; (sleep 1; reboot) </dev/null >/dev/null 2>&1 &' || true
+$SSH "$CLEAN"'sync; (sleep 1; reboot) </dev/null >/dev/null 2>&1 &' ||
+	die "couldn't restart the device: the stock firmware is written, so restart it yourself (Settings -> System, or power it off and on)"
+say ""
+# SecureKVM's page goes away, then stock's answers.
 sleep 40
-end=$(( $(date +%s) + 300 ))
+end=$(( $(date +%s) + 300 )) up=
 while [ "$(date +%s)" -lt "$end" ]; do
-	curl -sk --max-time 5 -o /dev/null "https://$ADDR/" 2>/dev/null && break
+	p=$(curl -sk --max-time 5 "https://$ADDR/" 2>/dev/null) && ! echo "$p" | grep -q '<title>SecureKVM' && { up=1; break; }
 	sleep 5
 done
-say ""
-say "The stock firmware is back on $ADDR. Its SSH host key differs from SecureKVM's,"
-say "so ssh will warn about a changed host key: remove the old entry with ssh-keygen -R $ADDR."
+if [ -n "$up" ]; then say "The stock firmware is back on $ADDR."
+elif [ "$(get netmode)" = static ]; then
+	say "Stock didn't answer at $ADDR within 6 minutes. It uses DHCP, so look for the device's new"
+	say "address in your DHCP server's leases."
+else say "Stock didn't answer at $ADDR within 6 minutes; if SecureKVM still answers there, restart the device."; fi
+say "Its SSH host key differs from SecureKVM's, so ssh will warn about a changed host key:"
+say "remove the old entry with ssh-keygen -R <address>."
 say "The spare-slot partition (backup) still holds SecureKVM's root filesystem; stock doesn't use it."

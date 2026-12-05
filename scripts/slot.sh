@@ -36,6 +36,9 @@ die() { echo "slot.sh: $*" >&2; exit 1; }
 [ $# -ge 2 ] || { sed -n '2,31p' "$0" >&2; exit 2; }
 CMD=$1 HOST=$2
 shift 2
+# set -e stops on a failed command without a word (an SSH connection that
+# drops, say): say so.
+trap 'rc=$?; [ $rc = 0 ] || echo "slot.sh: $CMD stopped (exit $rc): a command failed or the connection to $HOST dropped; check the device before retrying" >&2' EXIT
 SSH="ssh -o BatchMode=yes -o ForwardAgent=no -o ServerAliveInterval=5 -o ServerAliveCountMax=3 ${SLOT_SSH_OPTS:-} $HOST"
 sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 

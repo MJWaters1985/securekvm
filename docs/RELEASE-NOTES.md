@@ -70,8 +70,8 @@ machine): build this tag yourself and compare with `scripts/repro-check.sh`.
 - No secure boot: the boot ROM loads GL's unsigned bootloader, so someone
   who can rewrite the eMMC can replace the firmware. dm-verity and signed
   updates protect against remote and runtime tampering only.
-- Going back to stock (`scripts/uninstall.sh`) hasn't been tested end to
-  end yet.
+- Going back to stock (`scripts/uninstall.sh`) and reinstalling has been
+  tested on the GL-RM1PE only.
 - If slot A stops starting for a reason other than an update (an eMMC
   fault, say), recovery needs a serial console, and those steps are
   untested ([docs/RECOVERY.md](RECOVERY.md)).
