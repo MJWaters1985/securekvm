@@ -32,11 +32,11 @@ ones that are kept.
 | `docs/ARCHITECTURE.md` | Design, licensing, security model, phases |
 | `sources.lock` | Every upstream source, pinned to a commit or tag |
 | `container/` | Build environment (podman or docker) |
-| `kernel/` | Kernel config, board device trees, drivers and patches |
+| `kernel/` | Kernel config, board device trees, drivers, patches and the upstream stable merge (`kernel/stable/`) |
 | `br2-external/` | Buildroot external tree: board layers, packages, rootfs overlay |
 | `skvmd/` | The KVM service (Go, with a small C layer) and its web page |
 | `keys/` | Update signing: trusted root certificates, revocations, rollback index |
-| `licenses/` | License texts the image needs that its sources don't carry |
+| `licenses/` | The GPL-3.0 text for the GCC runtime (Buildroot's legal-info keeps only its exception) |
 | `scripts/` | Build, install, signing, verification and device helper scripts |
 
 ## Building (work in progress)
@@ -76,6 +76,8 @@ It checks the device, asks before changing anything, and ends at the
 first-run setup page (open it within 15 minutes). Options: `--remove-stock`
 wipes the stock firmware's settings and vendor files, `--ssh-key FILE`
 leaves SSH on for your key, `--full-backup DIR` copies the device first.
+It installs only over stock versions it knows (`scripts/stock-firmware.txt`;
+`--any-stock` for others) and refuses a device whose bootloader isn't GL's.
 To go back: `scripts/uninstall.sh root@<kvm-address> <GL firmware .img>`
 (GL's download for the same model; needs SSH on in SecureKVM with your key). See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#install-and-recovery).
@@ -140,7 +142,11 @@ Copyright © 2026 Mike Waters. SecureKVM (build scripts, configuration and
 skvmd) is licensed under the GNU General Public License, version 2 only; see
 [LICENSE](LICENSE). Each bundled component keeps its own license: the
 firmware's **Settings → About** page lists every component with its license
-text, collected at build time by `scripts/collect-licenses.py`.
+text, collected at build time by `scripts/collect-licenses.py`. Each
+release also publishes the complete source of its images,
+`securekvm-<version>-source.tar` (made by `scripts/source-bundle.sh`): this
+repository, the pinned Buildroot and kernel, and every package's source and
+patches.
 
 ## Support
 

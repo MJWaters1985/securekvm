@@ -17,7 +17,22 @@ case "$VARIANT" in release|dev) ;; *) echo "VARIANT must be release or dev" >&2;
 export SECUREKVM_VARIANT=$VARIANT   # read by build-skvmd.sh and post-build.sh
 O=$PWD/work/br-$BOARD-$VARIANT
 
-[ -d "$BR/.git" ] || git_fetch_pinned buildroot "$BR"
+# Buildroot at the pinned tag: fetched again when sources.lock changes, and
+# an output directory is only reused with the Buildroot that made it.
+br_ref=$(lock_field buildroot 3)
+if [ "$(cat "$BR/.securekvm-ref" 2>/dev/null)" != "$br_ref" ]; then
+    rm -rf "$BR"
+    git_fetch_pinned buildroot "$BR"
+    echo "$br_ref" > "$BR/.securekvm-ref"
+fi
+grep -q "^export BR2_VERSION := $br_ref\$" "$BR/Makefile" ||
+    { echo "work/buildroot is not Buildroot $br_ref" >&2; exit 1; }
+if [ -d "$O" ] && [ "$(cat "$O/.securekvm-buildroot" 2>/dev/null)" != "$br_ref" ]; then
+    echo "Buildroot is now $br_ref: starting $O afresh"
+    rm -rf "$O"
+fi
+mkdir -p "$O"
+echo "$br_ref" > "$O/.securekvm-buildroot"
 make -C "$BR" O="$O" BR2_EXTERNAL="$PWD/br2-external" "securekvm_${BOARD}_defconfig"
 if [ "$VARIANT" = dev ]; then
     cat br2-external/configs/dev.fragment >> "$O/.config"
@@ -37,7 +52,7 @@ make -C "$BR" O="$O" legal-info >/dev/null
 # hash), so take its version from the prepared source tree.
 scripts/kernel-prepare.sh >/dev/null
 KREL=$(make -s -C work/kernel kernelversion)
-python3 scripts/collect-licenses.py "$O/legal-info" work/kernel "$KREL" "$(go env GOROOT)" "$O/host/opt/ext-toolchain" "out/$BOARD/legal"
+python3 scripts/collect-licenses.py "$O/legal-info" work/kernel "$KREL" "$(go env GOROOT)" "out/$BOARD/legal"
 make -C "$BR" O="$O" -j"${JOBS:-$(nproc)}"
 [ -s "$O/target/usr/share/securekvm/legal/index.json" ] || { echo "license index missing from the image" >&2; exit 1; }
 

@@ -23,6 +23,13 @@ if find "$TARGET" -name "*.ko" -o -name "*.ko.*" | grep -q .; then
     exit 1
 fi
 
+# Extras that packages install but nothing in the image uses: nettle's
+# command-line tools, the C++ bindings of gmp and gnutls (only MPP needs
+# libstdc++), and libstdc++'s gdb helper.
+rm -f "$TARGET"/usr/bin/nettle-hash "$TARGET"/usr/bin/nettle-lfib-stream \
+    "$TARGET"/usr/bin/nettle-pbkdf2 "$TARGET"/usr/bin/pkcs1-conv "$TARGET"/usr/bin/sexp-conv \
+    "$TARGET"/usr/lib/libgmpxx.so* "$TARGET"/usr/lib/libgnutlsxx.so* "$TARGET"/usr/lib/libstdc++.so*-gdb.py
+
 # The KVM service (cross-compiled by scripts/build-skvmd.sh)
 [ -x "$SRC/out/$BOARD/skvmd" ] || { echo "post-build: out/$BOARD/skvmd missing" >&2; exit 1; }
 install -m 0755 "$SRC/out/$BOARD/skvmd" "$TARGET/usr/bin/skvmd"

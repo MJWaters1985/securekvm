@@ -30,6 +30,6 @@ exec "$ENGINE" run --rm -i $USERNS \
     -e SOURCE_DATE_EPOCH="$EPOCH" \
     -e KERNEL_EXTRA="${KERNEL_EXTRA:-}" \
     -e BOARD="${BOARD:-}" -e SLOT="${SLOT:-}" -e VERITY="${VERITY:-}" \
-    -e VARIANT="${VARIANT:-}" \
+    -e VARIANT="${VARIANT:-}" -e ALLOW_DIRTY="${ALLOW_DIRTY:-}" \
     -e JOBS="${JOBS:-$(nproc)}" \
     "$IMAGE" "$@"

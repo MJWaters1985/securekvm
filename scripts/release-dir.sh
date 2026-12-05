@@ -6,7 +6,8 @@
 # Needs out/<board>/boot-a.img, boot-b.img, rootfs.squashfs and verity from
 # the same build (build-image.sh).
 # securekvm-release names the board (the installer checks it). The folder
-# also carries install.sh, uninstall.sh, rkfw-list.py and squashfs-cat.py,
+# also carries install.sh (with stock-firmware.txt), uninstall.sh, rkfw-list.py
+# and squashfs-cat.py,
 # the software bill of materials (sbom.spdx.json) and a SHA256SUMS over
 # everything. Signed update bundles for installed devices come from
 # scripts/make-bundle.sh.
@@ -23,7 +24,7 @@ R=out/release/$BOARD-$v
 rm -rf "$R"
 mkdir -p "$R"
 cp "$O/boot-a.img" "$O/boot-b.img" "$O/rootfs.squashfs" "$O/version" "$O/securekvm-release" "$O/sbom.spdx.json" "$R/"
-cp scripts/install.sh scripts/uninstall.sh scripts/rkfw-list.py scripts/squashfs-cat.py "$R/"
+cp scripts/install.sh scripts/stock-firmware.txt scripts/uninstall.sh scripts/rkfw-list.py scripts/squashfs-cat.py "$R/"
 chmod 755 "$R/install.sh" "$R/uninstall.sh" "$R/rkfw-list.py" "$R/squashfs-cat.py"
 (cd "$R" && for f in *; do
 	printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"

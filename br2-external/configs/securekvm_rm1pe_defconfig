@@ -1,9 +1,12 @@
 # SecureKVM — GL-RM1PE, phase 1 (base system: boot, network, SSH, capture tools)
 BR2_aarch64=y
 BR2_cortex_a53=y
-BR2_TOOLCHAIN_EXTERNAL=y
-BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
-BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_STABLE=y
+# Toolchain built by Buildroot, so glibc gets the LTS branch's security
+# fixes (a prebuilt toolchain's glibc stays at its release).
+BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
+BR2_KERNEL_HEADERS_6_1=y
+BR2_GCC_VERSION_13_X=y
 BR2_REPRODUCIBLE=y
 BR2_DL_DIR="/src/dl/buildroot"
 BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_SECUREKVM_PATH)/patches"
@@ -46,7 +49,6 @@ BR2_PACKAGE_GNUTLS=y
 BR2_PACKAGE_CA_CERTIFICATES=y
 
 # Hardware video encoder (userspace). Test tools are for bring-up only.
-BR2_INSTALL_LIBSTDCPP=y
 BR2_PACKAGE_ROCKCHIP_MPP=y
 # HDMI audio: PCM capture (tinyalsa) and Opus encoding for WebRTC
 BR2_PACKAGE_TINYALSA=y

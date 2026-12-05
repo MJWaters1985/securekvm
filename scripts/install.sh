@@ -15,6 +15,8 @@
 #                      computer, checksum-verified (about 2.3 GB)
 #   --ssh-key FILE     leave SSH on, accepting this public key; otherwise SSH
 #                      is off after installing, as on every new device
+#   --any-stock        install over a stock firmware version that isn't in
+#                      stock-firmware.txt (its bootloader can't be checked)
 #   --reset-settings   a SecureKVM settings folder from an earlier install is
 #                      moved aside (kept as securekvm.old-<time>) instead of
 #                      stopping the install
@@ -22,7 +24,9 @@
 #
 # What it does:
 #   1. Checks the device: a stock RM1PE or RM4PE, matching the release, with
-#      the expected partition layout (the same on both).
+#      the expected partition layout (the same on both), a stock version
+#      listed in stock-firmware.txt, and a uboot partition identical to GL's
+#      image of that version.
 #   2. Writes SecureKVM to the spare slot (recovery + backup partitions) and
 #      boots it once. Stock is untouched: a power cycle returns to it.
 #   3. Checks SecureKVM came up, then from there writes it over stock (boot +
@@ -41,7 +45,13 @@ set -eu
 die() {
 	echo "install: $*" >&2
 	case "${STAGE:-}" in
-	stock) echo "install: nothing was changed on the device." >&2 ;;
+	stock)
+		echo "install: nothing was changed on the device." >&2
+		# The one-time key was never put on the device: remove it.
+		if [ -n "${KEYDIR:-}" ]; then
+			rm -rf "$KEYDIR"
+			rmdir "$HOME/.securekvm-install" 2>/dev/null || true
+		fi ;;
 	slot-b) echo "install: the stock firmware is untouched; a power cycle starts it." >&2 ;;
 	boot-b|slot-a)
 		echo "install: the device now starts SecureKVM from the spare slot by default; stock is (partly) replaced." >&2
@@ -53,24 +63,29 @@ die() {
 say() { printf '%s\n' "$*"; }
 sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 
-REMOVE_STOCK=0 BACKUP_DIR= SSH_KEY= RESET=0 YES=0
+REMOVE_STOCK=0 BACKUP_DIR= SSH_KEY= RESET=0 YES=0 ANY_STOCK=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--remove-stock) REMOVE_STOCK=1 ;;
 	--full-backup) BACKUP_DIR=${2:?--full-backup DIR}; shift ;;
 	--ssh-key) SSH_KEY=${2:?--ssh-key FILE}; shift ;;
+	--any-stock) ANY_STOCK=1 ;;
 	--reset-settings) RESET=1 ;;
 	--yes) YES=1 ;;
-	-h|--help) sed -n '3,38p' "$0"; exit 0 ;;
+	-h|--help) sed -n '3,42p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) break ;;
 	esac
 	shift
 done
-[ $# -eq 2 ] || { sed -n '3,21p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,23p' "$0" >&2; exit 2; }
 HOST=$1 REL=$2
 ADDR=${HOST#*@}
 for c in ssh ssh-keygen curl; do command -v $c >/dev/null || die "$c is needed on this computer"; done
+# Known stock versions and their bootloaders (next to this script, in
+# scripts/ and in a release folder).
+KNOWN=$(dirname "$0")/stock-firmware.txt
+[ -f "$KNOWN" ] || die "$KNOWN is missing"
 
 # ---- release files ----
 for f in boot-a.img boot-b.img rootfs.squashfs SHA256SUMS; do
@@ -145,6 +160,9 @@ info=$($STOCK "$PARTFN"'
 	done
 	echo "recovery_magic=$(head -c 4 $(part recovery) | od -An -tx1 | tr -d " \n")"
 	echo "backup_magic=$(head -c 4 $(part backup) | od -An -tx1 | tr -d " \n")"
+	echo "uboot_sha=$(sha256sum $(part uboot) | cut -d" " -f1)"
+	s=$(cat /sys/class/block/$(basename $(part uboot))/start)
+	echo "loader_sha=$(dd if=/dev/mmcblk0 bs=512 skip=64 count=$((s - 64)) 2>/dev/null | sha256sum | cut -d" " -f1)"
 	echo "root=$(tr " " "\n" < /proc/cmdline | sed -n "s/^root=//p")"
 	echo "mac=$(cat /sys/class/net/eth0/address 2>/dev/null)"
 	echo "ipv4=$(ip -4 -o addr show eth0 2>/dev/null | awk "{ split(\$4, a, \"/\"); print a[1]; exit }")"
@@ -179,6 +197,23 @@ if $STOCK "[ -e '$UD/securekvm' ]"; then
 	[ $RESET = 1 ] || die "$UD/securekvm holds settings from an earlier SecureKVM install; use --reset-settings to move them aside"
 fi
 say "   GL-$MODEL, stock firmware $(get version), partition layout as expected"
+# The bootloader: GL's uboot partition is rewritten by every stock update, so
+# it must be byte for byte GL's image of the running version. The loader
+# before it (DDR init and SPL) is written at the factory, never by updates,
+# and differs between production batches, so it is only shown.
+VER=$(get version)
+want_uboot=$(awk -F'|' -v m="$MODEL" -v v="$VER" '!/^#/ && $1 == m && $2 == v { print $3; exit }' "$KNOWN")
+if [ -n "$want_uboot" ]; then
+	[ "$(get uboot_sha)" = "$want_uboot" ] ||
+		die "the uboot partition doesn't match GL's $VER image: this device's bootloader has been changed. Don't install SecureKVM on it: SecureKVM keeps the bootloader it finds, so treat the device as compromised"
+	say "   bootloader (uboot partition) identical to GL's $VER image"
+elif [ $ANY_STOCK = 1 ]; then
+	say "   warning: stock firmware '$VER' is not in stock-firmware.txt, so its bootloader can't be checked (--any-stock)"
+	say "   uboot partition sha256 $(get uboot_sha)"
+else
+	die "stock firmware '$VER' is not one this installer knows ($(awk -F'|' -v m="$MODEL" '!/^#/ && $1 == m { printf "%s%s", s, $2; s = ", " }' "$KNOWN")), so its bootloader can't be checked. Use --any-stock to install anyway"
+fi
+say "   factory loader sha256 $(get loader_sha) (not checked: it differs between production batches)"
 
 # ---- confirmation ----
 say ""

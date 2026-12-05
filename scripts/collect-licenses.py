@@ -10,7 +10,7 @@ read by skvmd for the About page. Sources:
     (manifest.csv and legal-info/licenses/)
   - the Go standard library and every vendored Go module of skvmd
 
-  collect-licenses.py <legal-info dir> <kernel src> <kernel release> <goroot> <toolchain dir> <out dir>
+  collect-licenses.py <legal-info dir> <kernel src> <kernel release> <goroot> <out dir>
 """
 import csv
 import hashlib
@@ -20,7 +20,7 @@ import re
 import shutil
 import sys
 
-LEGAL, KSRC, KREL, GOROOT, TOOLCHAIN, OUT = sys.argv[1:7]
+LEGAL, KSRC, KREL, GOROOT, OUT = sys.argv[1:6]
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 shutil.rmtree(OUT, ignore_errors=True)
@@ -65,20 +65,8 @@ ktexts = [add_text(os.path.join(KSRC, "COPYING"), "COPYING"),
           add_text(os.path.join(KSRC, "LICENSES/preferred/GPL-2.0"), "GPL-2.0"),
           add_text(os.path.join(KSRC, "LICENSES/exceptions/Linux-syscall-note"), "Linux-syscall-note")]
 add("linux", KREL, "GPL-2.0-only WITH Linux-syscall-note",
-    "rockchip-linux/kernel develop-6.1 with the RM1PE board files from gl-inet/kernel-6.1 and SecureKVM patches", ktexts)
-
-# The external (Bootlin) toolchain puts glibc and the GCC runtime libraries
-# in the image, but Buildroot records no license files for it; the texts
-# are in licenses/ and the versions in the toolchain's README.
-def toolchain_versions(readme):
-    v = {}
-    if os.path.isfile(readme):
-        for line in open(readme, errors="replace"):
-            m = re.match(r"\s+(gcc|glibc)\s+version\s+(\S+)", line)
-            if m:
-                v[m.group(1)] = m.group(2)
-    return v
-
+    "rockchip-linux/kernel develop-6.1 with upstream stable fixes merged in (kernel/stable), "
+    "the RM1PE board files from gl-inet/kernel-6.1 and SecureKVM patches", ktexts)
 
 lic = os.path.join(SRC, "licenses")
 
@@ -86,17 +74,8 @@ lic = os.path.join(SRC, "licenses")
 with open(os.path.join(LEGAL, "manifest.csv"), newline="") as f:
     for row in csv.DictReader(f):
         pkg, ver = row["PACKAGE"], row["VERSION"]
-        if pkg.startswith("toolchain-external"):
-            tv = toolchain_versions(os.path.join(TOOLCHAIN, "README.txt"))
-            add("glibc", tv.get("glibc", ""), "LGPL-2.1-or-later",
-                f"C library from the Bootlin toolchain {ver}",
-                [add_text(os.path.join(lic, "LGPL-2.1"), "LGPL-2.1")])
-            add("gcc runtime (libgcc_s, libstdc++)", tv.get("gcc", ""),
-                "GPL-3.0-or-later WITH GCC-exception-3.1",
-                f"GCC runtime libraries from the Bootlin toolchain {ver}",
-                [add_text(os.path.join(lic, "GPL-3.0"), "GPL-3.0"),
-                 add_text(os.path.join(lic, "GCC-exception-3.1"), "GCC-exception-3.1")])
-            continue
+        if pkg == "linux-headers":
+            continue  # used to build the toolchain; nothing of it is installed in the image
         texts = []
         for lf in row.get("LICENSE FILES", "").split():
             for d in (f"{pkg}-{ver}", pkg):
@@ -104,6 +83,14 @@ with open(os.path.join(LEGAL, "manifest.csv"), newline="") as f:
                 if os.path.isfile(p):
                     texts.append(add_text(p, lf))
                     break
+        if pkg == "gcc-final":
+            # Only the runtime libraries (libgcc_s, libstdc++) are in the image.
+            # Buildroot records just the exception text; it applies on top of
+            # the GPL-3.0, which gcc's tarball has but legal-info doesn't keep.
+            texts.insert(0, add_text(os.path.join(lic, "GPL-3.0"), "GPL-3.0"))
+            add("gcc runtime (libgcc_s, libstdc++)", ver, "GPL-3.0-or-later WITH GCC-exception-3.1",
+                row.get("SOURCE SITE", ""), texts)
+            continue
         add(pkg, ver, row["LICENSE"], row.get("SOURCE SITE", ""), texts)
 
 # Go standard library and runtime (linked into skvmd)

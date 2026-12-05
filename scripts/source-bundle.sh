@@ -1,0 +1,111 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The complete corresponding source of a release, for publishing beside its
+# images (GPL-2.0 section 3, GPL-3.0/LGPL-3.0 section 6):
+#
+#   scripts/in-container.sh scripts/source-bundle.sh [board...]   (default: rm1pe rm4pe)
+#     -> out/release/securekvm-<version>-source.tar
+#
+# Run it after build-image.sh for every board in the release, from the same
+# tree. The archive holds:
+#   securekvm-<version>.tar.xz   this repository (kernel config, device trees,
+#                                drivers and patches, the stable merge, the
+#                                Buildroot external tree, skvmd and its
+#                                vendored Go modules, the build scripts)
+#   buildroot-<tag>.tar.xz       Buildroot at the pinned tag (legal-info
+#                                doesn't save it)
+#   linux-rockchip-<commit>.tar.xz  the pinned rockchip-linux/kernel commit
+#   legal-info/sources/          every target package's source and patches
+#                                (from Buildroot's legal-info, all boards)
+#   legal-info/<board>/          each board's manifest.csv and buildroot.config
+#   SOURCE.md                    how to rebuild and install it
+set -eu
+cd "$(dirname "$0")/.."
+. scripts/lib.sh
+BOARDS=${*:-rm1pe rm4pe}
+VARIANT=${VARIANT:-release}
+V=$(head -n1 .version 2>/dev/null || git describe --always --dirty)
+EPOCH=$(cat .source-date-epoch 2>/dev/null || git log -1 --format=%ct)
+case "$V" in *-dirty) [ "${ALLOW_DIRTY:-}" = 1 ] || { echo "source-bundle: $V is a dirty tree (ALLOW_DIRTY=1 for a test)" >&2; exit 1; } ;; esac
+
+S=work/source-bundle
+rm -rf "$S"
+mkdir -p "$S/legal-info/sources" out/release
+TAR="tar --sort=name --mtime=@$EPOCH --owner=0 --group=0 --numeric-owner"
+
+# This repository. Only tracked paths: never device/ (owner material),
+# out/, work/ or dl/.
+if [ -d .git ]; then
+    git archive --prefix="securekvm-$V/" HEAD | xz -9 -T1 > "$S/securekvm-$V.tar.xz"
+else
+    $TAR --transform "s|^|securekvm-$V/|" --exclude .DS_Store -cf - \
+        .github .gitignore LICENSE README.md br2-external container docs kernel keys \
+        licenses scripts skvmd sources.lock | xz -9 -T1 > "$S/securekvm-$V.tar.xz"
+fi
+
+# Pinned Buildroot and kernel, exactly as fetched (before any patches).
+br=$(lock_field buildroot 3)
+grep -q "^export BR2_VERSION := $br\$" work/buildroot/Makefile ||
+    { echo "source-bundle: work/buildroot is not at $br" >&2; exit 1; }
+git -C work/buildroot archive --prefix="buildroot-$br/" HEAD | xz -9 -T1 > "$S/buildroot-$br.tar.xz"
+kc=$(lock_field rockchip_kernel 3)
+[ "$(git -C work/kernel rev-parse HEAD)" = "$kc" ] ||
+    { echo "source-bundle: work/kernel is not at $kc" >&2; exit 1; }
+git -C work/kernel archive --prefix="linux-rockchip-$(echo "$kc" | cut -c1-12)/" HEAD |
+    xz -9 -T1 > "$S/linux-rockchip-$(echo "$kc" | cut -c1-12).tar.xz"
+
+# Target package sources and patches, from each board's legal-info.
+for b in $BOARDS; do
+    L=work/br-$b-$VARIANT/legal-info
+    [ -f "$L/manifest.csv" ] || { echo "source-bundle: $L missing; build $b first" >&2; exit 1; }
+    mkdir -p "$S/legal-info/$b"
+    cp "$L/manifest.csv" "$L/buildroot.config" "$S/legal-info/$b/"
+    for d in "$L"/sources/*/; do
+        n=$(basename "$d")
+        if [ -d "$S/legal-info/sources/$n" ]; then
+            diff -r "$d" "$S/legal-info/sources/$n" >/dev/null ||
+                { echo "source-bundle: $n differs between boards" >&2; exit 1; }
+        else
+            cp -r "$d" "$S/legal-info/sources/$n"
+        fi
+    done
+done
+
+cat > "$S/SOURCE.md" <<EOF
+# SecureKVM $V: source
+
+This is the complete source of the SecureKVM $V images for: $BOARDS.
+
+- \`securekvm-$V.tar.xz\`: SecureKVM itself, including the kernel configuration, device
+  trees, drivers, patches and the upstream stable merge (\`kernel/\`), the
+  Buildroot external tree, skvmd with its vendored Go modules, and the build scripts.
+- \`buildroot-$br.tar.xz\`: Buildroot $br.
+- \`linux-rockchip-$(echo "$kc" | cut -c1-12).tar.xz\`: rockchip-linux/kernel at $kc. The
+  image's kernel is this tree with \`kernel/stable/\`, \`kernel/dts/\`,
+  \`kernel/drivers/\` and \`kernel/patches/\` applied by \`scripts/kernel-prepare.sh\`.
+- \`legal-info/sources/\`: the source and applied patches of every package in
+  the root filesystem, as Buildroot used them. \`legal-info/<board>/manifest.csv\`
+  lists them with their licenses.
+
+## Rebuilding
+
+Unpack \`securekvm-$V.tar.xz\` and follow its README ("Building"). The build
+fetches Buildroot, the kernel and the packages from the locations pinned in
+\`sources.lock\` and Buildroot; this archive keeps the same source in case
+those locations go away.
+
+## Installing a modified version
+
+Build an image and install it with \`scripts/install.sh\` (from the stock
+firmware), or onto a SecureKVM device with SSH on and your key added
+(Settings → Security) with \`scripts/slot.sh\`. Your own build trusts any root
+certificate you add to \`keys/update-roots/\`, so it can also take update
+bundles you sign yourself (\`keys/README.md\`). See \`docs/ARCHITECTURE.md\`
+("Install and recovery").
+EOF
+
+out=out/release/securekvm-$V-source.tar
+(cd "$S" && $TAR -cf - .) > "$out"
+rm -rf "$S"
+ls -l "$out"

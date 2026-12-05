@@ -72,7 +72,9 @@ The shared code talks to hardware only through standard Linux interfaces:
 ### Kernel
 
 - Base: Rockchip's `rockchip-linux/kernel` develop-6.1 (GPL-2.0), pinned in
-  `sources.lock` (6.1.172 at the time of writing). Rockchip's develop-6.12
+  `sources.lock` (6.1.172), brought to the latest 6.1 stable release
+  (6.1.193) by merging upstream's stable tag onto it; the merge, with each
+  conflict resolution, is in `kernel/stable/`. Rockchip's develop-6.12
   has no RV1126B support yet; a mainline board layer is a later phase.
 - Board files from `gl-inet/kernel-6.1` (pinned commit in `sources.lock`):
   the RM1PE device tree (`kernel/dts/`, GPL-2.0+ OR MIT) and its defconfig
@@ -276,7 +278,7 @@ Sections:
 | Time | Time zone; NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
-| About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, glibc/GCC runtime texts in `licenses/`, Go and the vendored Go modules) |
+| About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, Go and the vendored Go modules) |
 | System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); front display (RM4PE: time and date formats, brightness, dimming periods); firmware update (signed bundle upload); reset all settings |
 
 Changes that need re-authentication (password, two-factor) ask for the
@@ -546,6 +548,13 @@ Implications:
   1. Checks the device: a stock RM1PE or RM4PE (`/etc/version`) matching
      the release's board (`securekvm-release`), the exact partition
      sizes, a boot image in `recovery` and an empty or SecureKVM `backup`.
+     The stock version must be one listed in `scripts/stock-firmware.txt`
+     (or `--any-stock`), and the `uboot` partition must be byte for byte GL's
+     `uboot.img` of that version, which every stock update rewrites; a
+     changed bootloader is refused with no override, since SecureKVM keeps
+     the bootloader it finds. The loader before it (DDR init and SPL) is
+     written at the factory, never by updates, and differs between
+     production batches, so its hash is shown but not checked.
      Shows what will happen and asks for confirmation.
   2. Writes SecureKVM to slot B (`backup`, `recovery`) and prepares its
      settings folder on `userdata`: a one-time login key, SSH on for the
@@ -641,9 +650,10 @@ SSH, and can never be bricked by an update.
    back. Backup is optional (`--full-backup`). The uninstaller restores
    stock from GL's firmware image or that backup. Installs from stock are
    tested on both boards; still to test: an uninstall back to stock and a
-   reinstall with the current release. Not done: refusing unknown stock firmware versions
-   (the version is shown, not checked) and checking the boot chain against
-   known hashes.
+   reinstall with the current release. The installer refuses stock versions it
+   doesn't know and a `uboot` partition that isn't GL's image of the running
+   version (`scripts/stock-firmware.txt`); the factory loader can't be checked
+   that way, as it differs between production batches.
 5. **Own device tree.** Done: the RM1PE and RM4PE device trees are built
    from source (see Kernel and RM4PE), so release images need nothing from
    the owner's device. The RM1PE's tree
@@ -680,6 +690,5 @@ SSH, and can never be bricked by an update.
    ends in `-dev`, shown on the About page.
 8. **Recovery.** Settings reset: done (see Security model). Recovery steps
    are in [RECOVERY.md](RECOVERY.md); still to do there: test the U-Boot
-   step on a board, document the serial pinout and how to force Loader
-   mode. Secure boot (OTP fuses: irreversible, never done by the installer)
+   step on a board and work out how to force Loader mode. Secure boot (OTP fuses: irreversible, never done by the installer)
    first needs SecureKVM to build and sign its own loader and U-Boot.

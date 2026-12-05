@@ -48,8 +48,8 @@ The RM1PE's debug UART (UART2) runs at **1500000 baud, 8N1, 3.3 V**. Never
 use a 5 V adapter. Turn off hardware flow control (for example
 `tio -b 1500000 -f none /dev/ttyUSB0`, or `screen /dev/ttyUSB0 1500000`
 with `-crtscts`); with it on, the console looks dead. The RX pad is very
-small and needs a soldered wire. The pinout isn't documented here yet, nor
-where the RM4PE's debug UART is.
+small and needs a soldered wire. GL doesn't document where the debug UART
+pads are, on either board; find them on the board before relying on this.
 
 ### Start slot B from U-Boot (untested)
 

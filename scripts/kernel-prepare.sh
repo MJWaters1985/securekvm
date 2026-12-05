@@ -1,6 +1,7 @@
 #!/bin/sh
 # Prepare the RM1PE kernel tree in work/kernel:
-#   1. rockchip-linux/kernel develop-6.1 at the pinned commit (sources.lock)
+#   1. rockchip-linux/kernel develop-6.1 at the pinned commit (sources.lock),
+#      brought to the latest 6.1 stable release by kernel/stable (README there)
 #   2. the RM1PE board device tree (kernel/dts) and defconfig
 #      (kernel/rm1pe_defconfig), from GL.iNet's published kernel-6.1
 #   3. SecureKVM's own drivers (kernel/drivers, copied to the same paths)
@@ -12,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 K=work/kernel
 DTS_DIR=arch/arm64/boot/dts/rockchip
-STAMP=$(cat sources.lock kernel/dts/* kernel/rm1pe_defconfig $(find kernel/drivers -type f | LC_ALL=C sort) kernel/patches/*.patch | sha256sum | cut -d' ' -f1)
+STAMP=$(cat sources.lock kernel/dts/* kernel/rm1pe_defconfig $(find kernel/drivers -type f | LC_ALL=C sort) kernel/stable/* kernel/patches/*.patch | sha256sum | cut -d' ' -f1)
 
 if [ "$(cat "$K/.securekvm-prepared" 2>/dev/null)" = "$STAMP" ]; then
     echo "kernel tree already prepared in $K"
@@ -21,6 +22,13 @@ fi
 
 rm -rf "$K"
 git_fetch_pinned rockchip_kernel "$K"
+
+# Upstream stable fixes, merged onto Rockchip's tree (kernel/stable/README.md)
+(cd kernel/stable && sha256sum -c --quiet SHA256SUMS)
+for s in kernel/stable/*.patch.xz; do
+    echo "applying $(basename "$s")"
+    xz -dc "$s" | git -C "$K" apply
+done
 
 cp kernel/dts/*.dts kernel/dts/*.dtsi "$K/$DTS_DIR/"
 for d in kernel/dts/*.dts; do

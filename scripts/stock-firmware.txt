@@ -1,0 +1,12 @@
+# Stock firmware versions scripts/install.sh knows, from GL.iNet's published
+# firmware downloads (each image checked against GL's published SHA-256).
+# MODEL|VERSION (RK_VERSION in stock's /etc/version)|SHA-256 of the 4 MiB
+# uboot partition (the image's uboot.img)|GL image it comes from
+#
+# The installer refuses a device whose uboot partition doesn't match its
+# version's entry: its bootloader has been changed. Add a version only from
+# GL's own image, after checking that image against GL's published hash;
+# scripts/rkfw-list.py <image> prints the uboot part's SHA-256.
+RM1PE|V1.5.1 release2|9af9e852e59e6d2a5871264c5952130815cac21fa09d99b65c56c88ed20366ac|glkvm-RM1PE-1.5.1-0813-1755072950.img
+RM1PE|V1.10.3 release1|29ab9d0004b72e74a8504014843d4a7347df650f520fb4dcb7bef425d5943987|glkvm-RM1PE-1.10.3-1122-1795345153.img
+RM4PE|V1.10.3 release1|76e19db12cb08744b1bc1aca0520112c404669725e7f74a27c85f01ae00812c6|glkvm-RM4PE-1.10.3-1122-1795337096.img
