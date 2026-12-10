@@ -129,3 +129,36 @@ func TestChangePassword(t *testing.T) {
 		t.Fatalf("new password after reload: %v", err)
 	}
 }
+
+func TestAliveDoesNotRefresh(t *testing.T) {
+	a, now := newAuth(t, "correct horse battery")
+	tok, err := a.Login("1.2.3.4", "correct horse battery", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Alive(tok) || a.Alive("") || a.Alive(tok[:63]+"x") {
+		t.Fatal("Alive wrong for live, empty or altered token")
+	}
+	// Checking an open stream every few seconds must not keep the session
+	// from idling out.
+	for i := 0; i < 31; i++ {
+		*now = now.Add(time.Minute)
+		a.Alive(tok)
+	}
+	if a.Alive(tok) {
+		t.Fatal("Alive kept the session from idling out")
+	}
+	tok, _ = a.Login("1.2.3.4", "correct horse battery", "")
+	a.Logout(tok)
+	if a.Alive(tok) {
+		t.Fatal("alive after logout")
+	}
+	tok, _ = a.Login("1.2.3.4", "correct horse battery", "")
+	for i := 0; i < 13; i++ { // active use, past the absolute limit
+		*now = now.Add(time.Hour - time.Minute)
+		a.Valid(tok)
+	}
+	if a.Alive(tok) {
+		t.Fatal("alive past the absolute timeout")
+	}
+}

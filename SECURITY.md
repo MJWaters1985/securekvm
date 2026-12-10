@@ -42,6 +42,16 @@ signed bundle from the releases page (Settings → System → Firmware update).
   module, ...) that is reachable on SecureKVM. Problems that are not
   specific to SecureKVM are best also reported to that project.
 
+## Root-level changes
+
+Turning SSH on, allowing SSH password login, adding an SSH key, setting
+the root password and resetting the settings from the web page each take
+effect only after a short press of the device's reset button (within 2
+minutes). The web service can ask for them but cannot carry them out, so a
+compromised web service does not give root by itself. On the GL-RM1PE,
+which has no screen, check in the audit log (Settings → System) what was
+confirmed; the GL-RM4PE's front screen shows it before you press.
+
 ## Known limits (not vulnerabilities)
 
 These are described in the README and

@@ -18,9 +18,10 @@ import (
 // clock is set, then the date and time; the backlight follows the setting's
 // level and dimming periods.
 type Screen struct {
-	poke  chan struct{}
-	ready atomic.Bool
-	log   *log.Logger
+	poke   chan struct{}
+	ready  atomic.Bool
+	prompt atomic.Value // string: a change waiting for the reset button
+	log    *log.Logger
 }
 
 // clockValid: before the clock is set (no RTC; NTP not synced yet) the time
@@ -38,6 +39,7 @@ func Start(logger *log.Logger) *Screen {
 		return nil
 	}
 	s := &Screen{poke: make(chan struct{}, 1), log: logger}
+	s.prompt.Store("")
 	go s.run(d)
 	return s
 }
@@ -51,6 +53,16 @@ func (s *Screen) Refresh() {
 	case s.poke <- struct{}{}:
 	default:
 	}
+}
+
+// Prompt shows a change waiting for the reset button ("" for none): the
+// owner checks on the device itself what the press will confirm.
+func (s *Screen) Prompt(summary string) {
+	if s == nil {
+		return
+	}
+	s.prompt.Store(summary)
+	s.Refresh()
 }
 
 // Ready switches from the boot screen to the clock once it is set.
@@ -76,7 +88,11 @@ func (s *Screen) run(d *Display) {
 			text string
 			draw func() error
 		)
+		prompt := s.prompt.Load().(string)
 		switch {
+		case prompt != "":
+			text = "confirm\n" + prompt
+			draw = func() error { return d.Show(ToPanel(Confirm(prompt))) }
 		case !s.ready.Load():
 			text = "boot"
 			draw = func() error { return d.Show(ToPanel(Splash("Starting…"))) }
@@ -100,8 +116,11 @@ func (s *Screen) run(d *Display) {
 			}
 		}
 		level := cfg.Brightness
-		if clockValid(now) {
+		if clockValid(now) && prompt == "" {
 			level = cfg.LevelAt(now)
+		}
+		if prompt != "" && level < 50 { // readable even while dimmed or off
+			level = 50
 		}
 		if level != lastLevel && bl.set(level) == nil {
 			lastLevel = level

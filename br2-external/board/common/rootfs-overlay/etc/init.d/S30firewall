@@ -1,3 +1,17 @@
 #!/bin/sh
+# Load the firewall (default deny, /etc/nftables.conf) before any network
+# interface comes up. nft applies the file as one transaction: all of it or
+# none. If it fails, the device stays off the network (fail closed):
+# S40network refuses to bring the wired interface up while the marker below
+# exists. The root filesystem is verified, so this only happens with a
+# broken image; the console log says why.
+FAILED=/run/securekvm-firewall-failed
 [ "$1" = start ] || exit 0
-nft -f /etc/nftables.conf || echo "S30firewall: FAILED to load rules"
+if nft -f /etc/nftables.conf; then
+    rm -f "$FAILED"
+else
+    : > "$FAILED"
+    echo "S30firewall: FAILED to load the firewall; the network stays down" >&2
+    logger -p daemon.crit -t S30firewall "firewall rules failed to load; network kept down" 2>/dev/null
+    exit 1
+fi

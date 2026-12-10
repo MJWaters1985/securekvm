@@ -73,7 +73,7 @@ The shared code talks to hardware only through standard Linux interfaces:
 
 - Base: Rockchip's `rockchip-linux/kernel` develop-6.1 (GPL-2.0), pinned in
   `sources.lock` (6.1.172), brought to the latest 6.1 stable release
-  (6.1.193) by merging upstream's stable tag onto it; the merge, with each
+  (6.1.194) by merging upstream's stable tag onto it; the merge, with each
   conflict resolution, is in `kernel/stable/`. Rockchip's develop-6.12
   has no RV1126B support yet; a mainline board layer is a later phase.
 - Board files from `gl-inet/kernel-6.1` (pinned commit in `sources.lock`):
@@ -411,7 +411,8 @@ or replaced.
   only button is the reset.
 - **Settings reset:** holding the reset button for 10 seconds (on the
   RM1PE the LED blinks blue and white from two seconds in; letting go
-  cancels), or Settings → System with the password and code, deletes every
+  cancels), or Settings → System with the password and code and then a
+  short press of the reset button (see below), deletes every
   setting in `/data` (passwords, two-factor, SSH and host keys, root
   password, network, time, display mode, LED, audio, front display, TLS
   certificate) and restarts into first-run setup. The audit log, with an
@@ -423,6 +424,25 @@ or replaced.
   key. Someone with physical access can therefore reset the device and
   claim it during the setup window; physical access already allows that
   through the serial console or the eMMC.
+- **Root-level changes need the reset button:** turning SSH on, allowing
+  SSH password login, adding an SSH key, setting the root password and a
+  settings reset from the web page give (or can give) root access, so the
+  web service, which runs unprivileged, can only ask for them. The root
+  helper holds the request for 2 minutes (`skvmd/confirm`) and carries it
+  out only when the reset button is pressed briefly (under 3 seconds; 10
+  seconds is still the settings reset). The helper builds the description
+  itself from the checked request; the GL-RM4PE's front screen shows it,
+  and the LED (RM1PE) is blue while it waits. Requests, confirmations,
+  expiry and cancelling are in the audit log. Taking access away (SSH off,
+  removing a key, key-only login) needs no press. So code running as the
+  web service cannot give itself root. What it still could do: on the
+  GL-RM1PE, which has no screen, swap the change the owner is confirming
+  for another while the owner is pressing the button for their own; on the
+  GL-RM4PE the screen shows what is being confirmed.
+- **Web sessions and streams:** a video, audio and keyboard/mouse stream
+  belongs to the login session that opened it and ends with it: logout,
+  expiry (30 minutes idle, 12 hours at most) or a password change
+  disconnects it within 5 seconds and releases any held keys.
 - **Access:**
   - Web: password + TOTP, rate limiting, and an audit log.
   - SSH: **off by default**; turned on in Settings → Security, and only
@@ -442,7 +462,8 @@ or replaced.
 - **Network:** default-deny nftables. Inbound allows 443 (HTTPS), UDP 8443
   (WebRTC media), 80 only answered when the redirect is enabled, and 22 when
   SSH is enabled. Outbound allows only DNS, NTP, NTS key exchange (TCP 4460),
-  DHCP and WebRTC replies.
+  DHCP and WebRTC replies. The rules load before the network starts; if
+  they fail to load, the network stays down (fail closed).
 - **Certificates:** a self-signed certificate is generated on the device on
   first boot. Owners can have their own CA sign a request made on the device
   (the key never leaves it) or install a certificate and key. A broken

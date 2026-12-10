@@ -23,7 +23,46 @@ async function call(path, body, msgEl) {
     return null;
   }
   if (msgEl) msgEl.textContent = '';
+  if (r.status === 202 && data.confirm) return waitConfirm(data.confirm, msgEl);
   return data;
+}
+
+// A root-level change waits on the device for a press of the reset button
+// (privd's confirmer). Show what it is and follow it until it is done,
+// fails, expires or is cancelled. Resolves to the change's result (or {}),
+// or null if it did not happen.
+function waitConfirm(st, msgEl) {
+  const dlg = $('confirm-dlg');
+  $('confirm-dlg-summary').textContent = st.summary;
+  const left = (s) => { $('confirm-dlg-time').textContent = s.seconds > 0 ? `Waiting ${s.seconds} s…` : ''; };
+  left(st);
+  dlg.showModal();
+  return new Promise((resolve) => {
+    let timer;
+    const finish = (s) => {
+      clearInterval(timer);
+      if (dlg.open) dlg.close();
+      const why = { expired: 'Not confirmed in time; nothing was changed.',
+        cancelled: 'Cancelled; nothing was changed.',
+        replaced: 'Replaced by a newer change; nothing was changed.' }[s.state];
+      if (s.state === 'done') { resolve(s.result ?? {}); return; }
+      if (msgEl) msgEl.textContent = s.state === 'failed' ? (s.error || 'failed') : (why || 'Nothing was changed.');
+      resolve(null);
+    };
+    $('confirm-dlg-cancel').onclick = async () => {
+      await postJSON(`/api/confirm/${st.id}/cancel`, {});
+      finish({ state: 'cancelled' });
+    };
+    dlg.oncancel = (e) => { e.preventDefault(); $('confirm-dlg-cancel').onclick(); };
+    timer = setInterval(async () => {
+      const r = await api(`/api/confirm/${st.id}`);
+      if (r.status === 401) { clearInterval(timer); dlg.close(); stopViewer(); show('login'); resolve(null); return; }
+      const s = await r.json().catch(() => null);
+      if (!r.ok || !s) { finish({ state: 'replaced' }); return; }
+      left(s);
+      if (s.finished) finish(s);
+    }, 1000);
+  });
 }
 
 function kv(dl, pairs) {
@@ -669,7 +708,8 @@ async function addKeys() {
   $('ssh-keys-code').value = '';
   if (!res) return;
   $('ssh-keys-text').value = '';
-  $('ssh-keys-msg').textContent = res.added === 1 ? 'Key added.' : `${res.added} keys added.`;
+  const added = Array.isArray(res) ? res.length : 0;
+  $('ssh-keys-msg').textContent = added === 1 ? 'Key added.' : `${added} keys added.`;
   loadSettings();
 }
 // Remove one key: a dialog asks for the web password (and code); on

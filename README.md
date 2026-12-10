@@ -109,7 +109,8 @@ own (`kernel/drivers/`).
 
    Add `--ssh-key ~/.ssh/id_ed25519.pub` (your public key) to keep SSH on
    for that key. You need SSH to run `uninstall.sh` later, though you can
-   also add a key in Settings → Security after installing.
+   also add a key in Settings → Security after installing (confirmed with
+   a short press of the device's reset button).
 3. Type stock's root password when asked. The installer checks the device
    (model, stock version, partition layout, and that the bootloader is GL's
    own), shows what it will do, and changes nothing until you type

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"skvmd/confirm"
 	"skvmd/priv"
 	"skvmd/settings"
 )
@@ -63,16 +64,34 @@ func (p *privAPI) SetSSHEnabled(on bool) error {
 func (p *privAPI) SetSSHAuth(password, pubkey bool) error {
 	return p.c.Call("ssh.auth", map[string]bool{"password": password, "pubkey": pubkey}, nil)
 }
-func (p *privAPI) AddSSHKeys(text string) (added []settings.SSHKey, err error) {
-	err = p.c.Call("ssh.keys.add", map[string]string{"text": text}, &added)
-	return
-}
 func (p *privAPI) RemoveSSHKey(fingerprint string) (gone settings.SSHKey, err error) {
 	err = p.c.Call("ssh.keys.remove", map[string]string{"fingerprint": fingerprint}, &gone)
 	return
 }
-func (p *privAPI) SetRootPassword(pw string) error {
-	return p.c.Call("ssh.rootpw", map[string]string{"password": pw}, nil)
+
+// confirmArgs is a root-level change for privd to hold until the reset
+// button is pressed (skvmd/confirm): Op is ssh.auth, ssh.keys.add, ssh.rootpw
+// or settings.reset, with that change's fields.
+type confirmArgs struct {
+	Op           string `json:"op"`
+	From         string `json:"from"`
+	Enabled      bool   `json:"enabled,omitempty"`
+	Password     bool   `json:"password,omitempty"`
+	Pubkey       bool   `json:"pubkey,omitempty"`
+	Text         string `json:"text,omitempty"`
+	RootPassword string `json:"rootPassword,omitempty"`
+}
+
+func (p *privAPI) RequestConfirm(a confirmArgs) (st confirm.Status, err error) {
+	err = p.c.Call("confirm.request", a, &st)
+	return
+}
+func (p *privAPI) ConfirmStatus(id string) (st confirm.Status, err error) {
+	err = p.c.Call("confirm.status", map[string]string{"id": id}, &st)
+	return
+}
+func (p *privAPI) ConfirmCancel(id string) error {
+	return p.c.Call("confirm.cancel", map[string]string{"id": id}, nil)
 }
 
 func (p *privAPI) AudioEnabled() (on bool) {
@@ -109,8 +128,6 @@ func (p *privAPI) Timezone() (tz string) {
 func (p *privAPI) SetTimezone(zone string) error {
 	return p.c.Call("tz.set", map[string]string{"zone": zone}, nil)
 }
-
-func (p *privAPI) ResetSettings() error { return p.c.Call("settings.reset", nil, nil) }
 
 // VerifyUpdate has privd check the uploaded bundle (firmwareUpload).
 func (p *privAPI) VerifyUpdate() (info bundleInfo, err error) {

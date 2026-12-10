@@ -355,6 +355,26 @@ func (a *Auth) Valid(tok string) bool {
 	return true
 }
 
+// Alive reports whether tok is still a live session, without counting as
+// activity (it does not refresh the idle timer). Open video and keyboard
+// streams are checked with it, so they end when their session does: logout,
+// expiry, or a password change.
+func (a *Auth) Alive(tok string) bool {
+	if len(tok) != 64 {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.expireLocked(a.now())
+	found := false
+	for k := range a.sessions {
+		if subtle.ConstantTimeCompare([]byte(k), []byte(tok)) == 1 {
+			found = true
+		}
+	}
+	return found
+}
+
 // Logout ends a session.
 func (a *Auth) Logout(tok string) {
 	a.mu.Lock()

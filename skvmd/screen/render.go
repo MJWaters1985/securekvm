@@ -137,6 +137,12 @@ func Clock(clock, date string) *image.RGBA {
 	return page(line{clock, size, true, fg}, line{date, 30, false, subtle})
 }
 
+// Confirm asks for a press of the reset button to confirm a change, and
+// says which change (privd's confirmer).
+func Confirm(summary string) *image.RGBA {
+	return page(line{"Press reset to confirm:", 40, true, fg}, line{summary, 28, false, fg})
+}
+
 // ToPanel turns a landscape page a quarter clockwise into the panel's
 // portrait layout: page pixel (x, y) lands at panel (PanelW-1-y, x).
 func ToPanel(src *image.RGBA) *image.RGBA {

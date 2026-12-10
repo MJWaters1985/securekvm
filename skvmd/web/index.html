@@ -516,6 +516,21 @@
     </form>
   </dialog>
 
+  <dialog id="confirm-dlg" aria-labelledby="confirm-dlg-title">
+    <form method="dialog">
+      <h2 id="confirm-dlg-title">Confirm on the device</h2>
+      <p>Press the <strong>reset button</strong> on the KVM briefly (under 3 seconds) to confirm:</p>
+      <p><strong id="confirm-dlg-summary"></strong></p>
+      <p class="muted small">This change gives root access, so it takes effect only with a press on the
+        device itself. The status light is blue while it waits; on the GL-RM4PE the front screen shows the
+        same change, so check that it matches. Holding the button for 10 seconds still resets all settings.</p>
+      <p id="confirm-dlg-time" class="muted small" role="status"></p>
+      <div class="row dialog-buttons">
+        <button type="button" id="confirm-dlg-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="fw-dlg" aria-labelledby="fw-dlg-title">
     <form id="fw-dlg-form">
       <h2 id="fw-dlg-title">Install update</h2>

@@ -97,9 +97,16 @@ type Hub struct {
 	event func(event, addr, detail string)
 
 	mu    sync.Mutex
-	peers map[*webrtc.PeerConnection]string // -> client address
+	peers map[*webrtc.PeerConnection]*peer
 	stop  chan struct{}
 	done  chan struct{}
+}
+
+// peer is one viewer: its client address and the check that its login
+// session is still live.
+type peer struct {
+	addr  string
+	alive func() bool
 }
 
 // NewHub listens for WebRTC media on udpPort (all addresses).
@@ -150,7 +157,7 @@ func NewHub(open Opener, udpPort int, logger *log.Logger) (*Hub, error) {
 		track:   track,
 		audio:   audio,
 		log:     logger,
-		peers:   map[*webrtc.PeerConnection]string{},
+		peers:   map[*webrtc.PeerConnection]*peer{},
 	}
 	h.status.Store("idle")
 	h.audioStatus.Store("unavailable")
@@ -244,9 +251,15 @@ func (h *Hub) Viewers() int {
 var ErrBusy = errors.New("too many viewers")
 
 // Answer takes a browser's offer (non-trickle) and returns the full answer.
-func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr string) (*webrtc.SessionDescription, error) {
+// alive reports whether the viewer's login session is still live: once it
+// isn't, keyboard and mouse input is refused and the viewer is disconnected
+// (CheckSessions, and on the next input).
+func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr string, alive func() bool) (*webrtc.SessionDescription, error) {
 	if offer.Type != webrtc.SDPTypeOffer {
 		return nil, errors.New("not an offer")
+	}
+	if alive == nil || !alive() {
+		return nil, errors.New("no live session")
 	}
 	h.mu.Lock()
 	if len(h.peers) >= MaxViewers {
@@ -295,6 +308,10 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr 
 		var bad atomic.Int32
 		dc.OnOpen(func() { h.emit("input_start", addr, "") })
 		dc.OnMessage(func(m webrtc.DataChannelMessage) {
+			if !alive() {
+				go h.revoke(pc)
+				return
+			}
 			if m.IsString || len(m.Data) > 16 {
 				bad.Add(1)
 				return
@@ -342,7 +359,7 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr 
 	}
 
 	h.mu.Lock()
-	h.peers[pc] = addr
+	h.peers[pc] = &peer{addr: addr, alive: alive}
 	h.emit("viewer_connect", addr, "")
 	if h.stop == nil {
 		h.stop, h.done = make(chan struct{}), make(chan struct{})
@@ -365,11 +382,44 @@ func (h *Hub) Close() {
 	}
 }
 
+// CheckSessions disconnects every viewer whose login session has ended.
+// skvmd calls it every few seconds and right after a logout or a password
+// change.
+func (h *Hub) CheckSessions() {
+	h.mu.Lock()
+	var gone []*webrtc.PeerConnection
+	for pc, p := range h.peers {
+		if !p.alive() {
+			gone = append(gone, pc)
+		}
+	}
+	h.mu.Unlock()
+	for _, pc := range gone {
+		h.revoke(pc)
+	}
+}
+
+// revoke disconnects a viewer whose session ended, releasing any keys or
+// buttons it held.
+func (h *Hub) revoke(pc *webrtc.PeerConnection) {
+	h.mu.Lock()
+	p, ok := h.peers[pc]
+	h.mu.Unlock()
+	if !ok {
+		return
+	}
+	h.emit("viewer_revoked", p.addr, "login session ended")
+	if h.release != nil {
+		h.release()
+	}
+	h.remove(pc)
+}
+
 func (h *Hub) remove(pc *webrtc.PeerConnection) {
 	h.mu.Lock()
-	if addr, ok := h.peers[pc]; ok {
+	if p, ok := h.peers[pc]; ok {
 		delete(h.peers, pc)
-		h.emit("viewer_disconnect", addr, "")
+		h.emit("viewer_disconnect", p.addr, "")
 		if len(h.peers) == 0 && h.stop != nil {
 			close(h.stop)
 			done := h.done

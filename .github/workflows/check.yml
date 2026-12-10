@@ -38,7 +38,7 @@ jobs:
           CGO_ENABLED: "0"
           GOFLAGS: -mod=vendor
         run: |
-          pkgs=$(go list -e ./... | grep -vxE 'skvmd|skvmd/media|skvmd/stream')
+          pkgs=$(go list -e ./... | grep -vxE 'skvmd|skvmd/media')
           go vet $pkgs
           go test $pkgs
 

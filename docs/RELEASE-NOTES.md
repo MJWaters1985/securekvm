@@ -8,6 +8,34 @@
   image against the signed manifest. `verify-bundle.sh` does the same check
   on its own. Both are in the install folder, with the root certificate.
 
+### Security
+
+From a source review by bcorob (thank you):
+
+- A video and keyboard/mouse stream now ends with the login session that
+  opened it. Before, logging out, a session expiring or a password change
+  left an already-open stream (and its keyboard and mouse control)
+  running.
+- Root-level changes need a short press of the reset button on the device:
+  turning SSH on, allowing SSH password login, adding an SSH key, setting
+  the root password, and a settings reset from the web page. The web
+  service, which runs unprivileged, can only ask for them, so taking it
+  over no longer gives root by itself. The GL-RM4PE's front screen shows
+  what the press will confirm.
+- The firewall fails closed: if its rules don't load, the network stays
+  down instead of coming up unfiltered.
+- The source archive carries `.version` and `.source-date-epoch`, so a
+  build from it gets the release's version and timestamps and can be
+  compared with the published images. (To rebuild 0.1.0 from its source
+  archive, create them first: `v0.1.0` and `1796438949`.)
+
+### Updates
+
+- Linux 6.1.194 (from 6.1.193).
+- Go 1.27.5, with security fixes in `net/http`, `encoding/json` and
+  `mime/multipart`; `golang.org/x/net` 0.65.0, `x/crypto` 0.61.0 and other
+  module updates.
+
 ## 0.1.0 (2026-12-04)
 
 The first public release of SecureKVM: hardened, auditable firmware for

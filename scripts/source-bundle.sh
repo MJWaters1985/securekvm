@@ -35,14 +35,22 @@ mkdir -p "$S/legal-info/sources" out/release
 TAR="tar --sort=name --mtime=@$EPOCH --owner=0 --group=0 --numeric-owner"
 
 # This repository. Only tracked paths: never device/ (owner material),
-# out/, work/ or dl/.
+# out/, work/ or dl/. Plus .version and .source-date-epoch, which a build
+# without .git reads (in-container.sh, build-image.sh): with them a build of
+# the archive gets the same version and timestamps as the release.
 if [ -d .git ]; then
-    git archive --prefix="securekvm-$V/" HEAD | xz -9 -T1 > "$S/securekvm-$V.tar.xz"
+    git archive --format=tar --prefix="securekvm-$V/" HEAD > "$S/repo.tar"
 else
-    $TAR --transform "s|^|securekvm-$V/|" --exclude .DS_Store -cf - \
+    $TAR --transform "s|^|securekvm-$V/|" --exclude .DS_Store -cf "$S/repo.tar" \
         .github .gitignore LICENSE README.md br2-external container docs kernel keys \
-        licenses scripts skvmd sources.lock | xz -9 -T1 > "$S/securekvm-$V.tar.xz"
+        licenses scripts skvmd sources.lock
 fi
+mkdir -p "$S/meta/securekvm-$V"
+echo "$V" > "$S/meta/securekvm-$V/.version"
+echo "$EPOCH" > "$S/meta/securekvm-$V/.source-date-epoch"
+$TAR -rf "$S/repo.tar" -C "$S/meta" "securekvm-$V/.version" "securekvm-$V/.source-date-epoch"
+xz -9 -T1 < "$S/repo.tar" > "$S/securekvm-$V.tar.xz"
+rm -rf "$S/repo.tar" "$S/meta"
 
 # Pinned Buildroot and kernel, exactly as fetched (before any patches).
 br=$(lock_field buildroot 3)
@@ -90,7 +98,10 @@ This is the complete source of the SecureKVM $V images for: $BOARDS.
 
 ## Rebuilding
 
-Unpack \`securekvm-$V.tar.xz\` and follow its README ("Building"). The build
+Unpack \`securekvm-$V.tar.xz\` and follow its README ("Building"). Its
+\`.version\` and \`.source-date-epoch\` give the build this release's version
+and timestamps (there is no \`.git\`), so the images can be compared with the
+published ones (\`scripts/repro-check.sh\`). The build
 fetches Buildroot, the kernel and the packages from the locations pinned in
 \`sources.lock\` and Buildroot; this archive keeps the same source in case
 those locations go away.

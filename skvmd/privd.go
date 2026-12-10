@@ -13,12 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"skvmd/audit"
 	"skvmd/button"
+	"skvmd/confirm"
 	"skvmd/hid"
 	"skvmd/led"
 	"skvmd/priv"
@@ -146,14 +148,138 @@ func privd(args []string) {
 			}
 		})
 	}
+	// Root-level changes wait for a short press of the reset button
+	// (skvmd/confirm): the front display says which change, the LED is blue.
+	pending := confirm.New(func(summary string) {
+		front.Prompt(summary)
+		if statusLED != nil {
+			if summary != "" {
+				_ = statusLED.Set(led.Blue)
+			} else {
+				_ = ledShow()
+			}
+		}
+	}, func(event, detail string) {
+		audit.Open("/data/skvmd", logger).Record(event, "", detail)
+		chownAudit("/data/skvmd")
+	})
+	go func() {
+		for range time.Tick(time.Second) {
+			pending.Tick()
+		}
+	}()
+	buttonOK := false
 	if *buttonSpec != "" {
 		if sp, err := button.ParseSpec(*buttonSpec); err != nil {
 			logger.Print(err)
 		} else if b, err := button.Open(sp); err != nil {
 			logger.Printf("reset button: %v", err)
 		} else {
-			go watchResetButton(b, statusLED, ledShow, func() { reset(true) }, logger)
+			buttonOK = true
+			ledBack := func() error { // after the hold blink: blue while a change waits
+				if pending.Waiting() && statusLED != nil {
+					return statusLED.Set(led.Blue)
+				}
+				return ledShow()
+			}
+			go watchResetButton(b, statusLED, ledBack, func() { reset(true) }, func() {
+				if pending.Press() {
+					logger.Print("reset button: confirmed the waiting change")
+				}
+			}, logger)
 		}
+	}
+	// confirmRequest checks a requested change now (so a mistake is
+	// reported at once, not after the press) and makes it wait for the
+	// button. The summary is built here from the checked arguments, not
+	// taken from the web service, and is what the front display shows.
+	confirmRequest := func(raw json.RawMessage) (any, error) {
+		var a struct {
+			Op   string `json:"op"`
+			From string `json:"from"`
+			// ssh.auth
+			Enabled  bool `json:"enabled"`
+			Password bool `json:"password"`
+			Pubkey   bool `json:"pubkey"`
+			// ssh.keys.add
+			Text string `json:"text"`
+			// ssh.rootpw
+			RootPassword string `json:"rootPassword"`
+		}
+		if err := priv.Args(raw, &a); err != nil {
+			return nil, err
+		}
+		if !buttonOK {
+			return nil, errors.New("the reset button can't be read on this device, so this change can't be confirmed")
+		}
+		var summary string
+		var run func() (any, error)
+		switch a.Op {
+		case "ssh.auth":
+			cur := settings.SSH()
+			var parts []string
+			if a.Enabled && !cur.Enabled {
+				parts = append(parts, "turn SSH on")
+			}
+			if a.Password && !cur.PasswordAuth {
+				parts = append(parts, "allow SSH password login")
+			}
+			if len(parts) == 0 {
+				return nil, errors.New("nothing here needs confirming; save it directly")
+			}
+			summary = strings.Join(parts, ", ")
+			enabled, password, pubkey := a.Enabled, a.Password, a.Pubkey
+			run = func() (any, error) {
+				if err := settings.SetSSHAuth(password, pubkey); err != nil {
+					return nil, err
+				}
+				if enabled {
+					return nil, settings.SetSSHEnabled(true)
+				}
+				return nil, nil
+			}
+		case "ssh.keys.add":
+			_, keys, err := settings.ParseKeys(a.Text)
+			if err != nil {
+				return nil, err
+			}
+			if len(keys) == 0 {
+				return nil, errors.New("no key to add: paste one public key per line")
+			}
+			if len(keys) == 1 {
+				summary = "add SSH key " + keys[0].Fingerprint
+				if keys[0].Comment != "" {
+					summary += " (" + keys[0].Comment + ")"
+				}
+			} else {
+				fps := make([]string, len(keys))
+				for i, k := range keys {
+					fps[i] = k.Fingerprint
+				}
+				summary = fmt.Sprintf("add %d SSH keys: %s", len(keys), strings.Join(fps, ", "))
+			}
+			text := a.Text
+			run = func() (any, error) { return settings.AddSSHKeys(text) }
+		case "ssh.rootpw":
+			if err := settings.ValidateRootPassword(a.RootPassword); err != nil {
+				return nil, err
+			}
+			summary = "set the root password"
+			pw := a.RootPassword
+			run = func() (any, error) { return nil, settings.SetRootPassword(pw) }
+		case "settings.reset":
+			summary = "delete all settings and restart"
+			run = func() (any, error) {
+				go func() {
+					time.Sleep(time.Second) // let the page see it was confirmed
+					reset(false)
+				}()
+				return nil, nil
+			}
+		default:
+			return nil, fmt.Errorf("unknown change %q", a.Op)
+		}
+		return pending.Request(a.Op, summary, a.From, run), nil
 	}
 
 	type onOff struct {
@@ -217,6 +343,9 @@ func privd(args []string) {
 			if err := priv.Args(raw, &a); err != nil {
 				return nil, err
 			}
+			if a.On && !settings.SSH().Enabled {
+				return nil, confirm.ErrNeeded // turning it on: confirm.request
+			}
 			return nil, settings.SetSSHEnabled(a.On)
 		},
 		"ssh.auth": func(raw json.RawMessage) (any, error) {
@@ -227,17 +356,14 @@ func privd(args []string) {
 			if err := priv.Args(raw, &a); err != nil {
 				return nil, err
 			}
+			if a.Password && !settings.SSH().PasswordAuth {
+				return nil, confirm.ErrNeeded // allowing password login: confirm.request
+			}
 			return nil, settings.SetSSHAuth(a.Password, a.Pubkey)
 		},
-		"ssh.keys.add": func(raw json.RawMessage) (any, error) {
-			var a struct {
-				Text string `json:"text"`
-			}
-			if err := priv.Args(raw, &a); err != nil {
-				return nil, err
-			}
-			return settings.AddSSHKeys(a.Text) // parses and validates
-		},
+		// Adding a key, the root password and a reset from the web page
+		// only through confirm.request.
+		"ssh.keys.add": func(json.RawMessage) (any, error) { return nil, confirm.ErrNeeded },
 		"ssh.keys.remove": func(raw json.RawMessage) (any, error) {
 			var a struct {
 				Fingerprint string `json:"fingerprint"`
@@ -247,15 +373,7 @@ func privd(args []string) {
 			}
 			return settings.RemoveSSHKey(a.Fingerprint)
 		},
-		"ssh.rootpw": func(raw json.RawMessage) (any, error) {
-			var a struct {
-				Password string `json:"password"`
-			}
-			if err := priv.Args(raw, &a); err != nil {
-				return nil, err
-			}
-			return nil, settings.SetRootPassword(a.Password) // validates
-		},
+		"ssh.rootpw": func(json.RawMessage) (any, error) { return nil, confirm.ErrNeeded },
 
 		// Flags
 		"audio.get": none(func() any { return settings.AudioEnabled() }),
@@ -355,12 +473,32 @@ func privd(args []string) {
 		},
 		"gadget.present": none(func() any { return hidReady && hid.StoragePresent() }),
 
-		// Settings reset (the web service checks the password and audits it)
-		"settings.reset": func(json.RawMessage) (any, error) {
-			go func() {
-				time.Sleep(time.Second) // let the reply reach the browser first
-				reset(false)
-			}()
+		// Settings reset: from the web page only through confirm.request.
+		"settings.reset": func(json.RawMessage) (any, error) { return nil, confirm.ErrNeeded },
+
+		// Changes confirmed with the reset button (skvmd/confirm).
+		"confirm.request": confirmRequest,
+		"confirm.status": func(raw json.RawMessage) (any, error) {
+			var a struct {
+				ID string `json:"id"`
+			}
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			st, ok := pending.Lookup(a.ID)
+			if !ok {
+				return nil, errors.New("no such change (it was replaced by a newer one)")
+			}
+			return st, nil
+		},
+		"confirm.cancel": func(raw json.RawMessage) (any, error) {
+			var a struct {
+				ID string `json:"id"`
+			}
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			pending.Cancel(a.ID)
 			return nil, nil
 		},
 
@@ -414,32 +552,44 @@ func privd(args []string) {
 	}
 }
 
-// resetHold is how long the reset button must be held for a settings reset.
-const resetHold = 10 * time.Second
+// resetHold is how long the reset button must be held for a settings reset;
+// a press shorter than shortPress confirms a change waiting for it
+// (skvmd/confirm).
+const (
+	resetHold  = 10 * time.Second
+	shortPress = 3 * time.Second
+)
 
-// watchResetButton waits for the reset button to be held for resetHold. From
-// two seconds in, the LED blinks blue and white so the owner knows it is
-// counting; letting go earlier puts the LED back.
-func watchResetButton(b *button.Button, l *led.LED, ledShow func() error, reset func(), logger *log.Logger) {
-	blinking, on := false, false
+// watchResetButton watches the reset button. Held for resetHold, it resets
+// the settings: from two seconds in, the LED blinks blue and white so the
+// owner knows it is counting, and letting go earlier puts the LED back
+// (ledBack). Released within shortPress, it calls short.
+func watchResetButton(b *button.Button, l *led.LED, ledBack func() error, reset, short func(), logger *log.Logger) {
+	const tick = 100 * time.Millisecond
+	blinking := false
+	var last time.Duration
 	progress := func(held time.Duration) {
+		if held == 0 && last > 0 && last < shortPress {
+			go short()
+		}
+		last = held
 		if l == nil {
 			return
 		}
 		switch {
 		case held >= 2*time.Second:
-			blinking, on = true, !on
+			blinking = true
 			c := led.Blue
-			if on {
+			if (held/(250*time.Millisecond))%2 == 1 {
 				c = led.White
 			}
 			_ = l.Set(c)
 		case blinking:
 			blinking = false
-			_ = ledShow()
+			_ = ledBack()
 		}
 	}
-	err := button.WaitHeld(context.Background(), b.Pressed, resetHold, 250*time.Millisecond, time.Now, progress)
+	err := button.WaitHeld(context.Background(), b.Pressed, resetHold, tick, time.Now, progress)
 	if err != nil {
 		logger.Printf("reset button: %v", err)
 		return

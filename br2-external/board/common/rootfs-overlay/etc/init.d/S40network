@@ -47,6 +47,12 @@ stop() {
 }
 
 start() {
+    # Fail closed: no firewall, no network (S30firewall).
+    if [ -e /run/securekvm-firewall-failed ]; then
+        echo "S40network: the firewall did not load; $IF stays down" >&2
+        ip link set $IF down 2>/dev/null
+        return 1
+    fi
     load "${1:-/data/network.conf}"
     mkdir -p $RUNDIR
     chmod 700 $RUNDIR

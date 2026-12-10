@@ -120,8 +120,8 @@ func (b *Button) Close() { b.handle.Close() }
 
 // WaitHeld polls pressed every tick and returns nil once the button has been
 // held down for hold without a break. progress is called on every poll with
-// how long it has been held so far (0 when not pressed), so a caller can
-// show feedback. It returns ctx.Err() when ctx ends, or a read error.
+// how long it has been held so far (0 only when not pressed), so a caller
+// can show feedback or notice a short press. It returns ctx.Err() when ctx ends, or a read error.
 func WaitHeld(ctx context.Context, pressed func() (bool, error), hold, tick time.Duration, now func() time.Time, progress func(time.Duration)) error {
 	var since time.Time
 	t := time.NewTicker(tick)
@@ -137,6 +137,9 @@ func WaitHeld(ctx context.Context, pressed func() (bool, error), hold, tick time
 				since = now()
 			}
 			held = now().Sub(since)
+			if held <= 0 {
+				held = time.Nanosecond // down: never reported as 0
+			}
 		} else {
 			since = time.Time{}
 		}

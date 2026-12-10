@@ -228,6 +228,13 @@ func serve(args []string) {
 
 	al := audit.Open(*data, logger)
 	hub.SetEvents(al.Record)
+	// Streams end with their login session: logout and password changes
+	// check at once (server.go); expiry is caught here.
+	go func() {
+		for range time.Tick(5 * time.Second) {
+			hub.CheckSessions()
+		}
+	}()
 	al.Record("service_start", "", "")
 
 	// Things privd did on its own (a network change that timed out) go to

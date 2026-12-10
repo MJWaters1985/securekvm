@@ -143,6 +143,8 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/ssh/keys/add", s.requireAuth(s.handleSSHKeysAdd))
 	mux.HandleFunc("POST /api/settings/ssh/keys/remove", s.requireAuth(s.handleSSHKeyRemove))
 	mux.HandleFunc("POST /api/settings/ssh/root-password", s.requireAuth(s.handleRootPassword))
+	mux.HandleFunc("GET /api/confirm/{id}", s.requireAuth(s.handleConfirmStatus))
+	mux.HandleFunc("POST /api/confirm/{id}/cancel", s.requireAuth(s.handleConfirmCancel))
 	mux.HandleFunc("GET /api/audit", s.requireAuth(s.handleAudit))
 
 	return &http.Server{
@@ -362,6 +364,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.auth.Logout(s.token(r))
 	s.enroll.Drop(s.token(r))
 	s.audit.Record("logout", clientAddr(r), "")
+	s.hub.CheckSessions() // this session's video and keyboard end too
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -386,7 +389,9 @@ func (s *server) handleWebRTC(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	answer, err := s.hub.Answer(ctx, offer, clientAddr(r))
+	// The stream lives only as long as this login session (stream.Hub).
+	tok := s.token(r)
+	answer, err := s.hub.Answer(ctx, offer, clientAddr(r), func() bool { return s.auth.Alive(tok) })
 	if err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, stream.ErrBusy) {
@@ -535,6 +540,7 @@ func (s *server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record("password_changed", clientAddr(r), "via web; other sessions ended")
+	s.hub.CheckSessions() // and their video and keyboard
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -881,12 +887,37 @@ func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
 		s.credentialError(w, r, err, "settings_reset")
 		return
 	}
-	s.audit.Record("settings_reset", clientAddr(r), "from the web page; restarting into first-run setup")
-	if err := s.priv.ResetSettings(); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	// privd resets (and restarts) only after a press of the reset button.
+	s.requestConfirm(w, r, confirmArgs{Op: "settings.reset"})
+}
+
+// requestConfirm hands a root-level change to privd, which holds it until
+// the reset button on the device is pressed (skvmd/confirm), and tells the
+// page to wait for that: 202 with the change's status.
+func (s *server) requestConfirm(w http.ResponseWriter, r *http.Request, a confirmArgs) {
+	a.From = clientAddr(r)
+	st, err := s.priv.RequestConfirm(a)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.auth.LogoutAll()
+	writeJSON(w, http.StatusAccepted, map[string]any{"confirm": st})
+}
+
+func (s *server) handleConfirmStatus(w http.ResponseWriter, r *http.Request) {
+	st, err := s.priv.ConfirmStatus(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *server) handleConfirmCancel(w http.ResponseWriter, r *http.Request) {
+	if err := s.priv.ConfirmCancel(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -903,6 +934,13 @@ func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
 		s.credentialError(w, r, err, "ssh_auth")
+		return
+	}
+	// Turning SSH on or allowing password login gives root access: privd
+	// does it only after a press of the reset button.
+	if cur := s.priv.SSH(); (req.Enabled && !cur.Enabled) || (req.PasswordLogin && !cur.PasswordAuth) {
+		s.requestConfirm(w, r, confirmArgs{Op: "ssh.auth", Enabled: req.Enabled,
+			Password: req.PasswordLogin, Pubkey: req.KeyLogin})
 		return
 	}
 	// Turning off: stop SSH first. Turning on: set the methods first, so
@@ -952,17 +990,9 @@ func (s *server) handleSSHKeysAdd(w http.ResponseWriter, r *http.Request) {
 		s.credentialError(w, r, err, "ssh_keys")
 		return
 	}
-	added, err := s.priv.AddSSHKeys(req.Keys)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	var fps []string
-	for _, k := range added {
-		fps = append(fps, k.Fingerprint+" "+k.Comment)
-	}
-	s.audit.Record("ssh_key_added", clientAddr(r), strings.Join(fps, "; "))
-	writeJSON(w, http.StatusOK, map[string]int{"added": len(added)})
+	// A new key gives root access: privd adds it only after a press of the
+	// reset button (and logs it).
+	s.requestConfirm(w, r, confirmArgs{Op: "ssh.keys.add", Text: req.Keys})
 }
 
 func (s *server) handleSSHKeyRemove(w http.ResponseWriter, r *http.Request) {
@@ -1004,13 +1034,8 @@ func (s *server) handleRootPassword(w http.ResponseWriter, r *http.Request) {
 		s.credentialError(w, r, err, "root_password_change")
 		return
 	}
-	if err := s.priv.SetRootPassword(req.New); err != nil {
-		s.log.Printf("root password: %v", err)
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.audit.Record("root_password_changed", clientAddr(r), "via web (SSH and serial console)")
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	// privd sets it only after a press of the reset button (and logs it).
+	s.requestConfirm(w, r, confirmArgs{Op: "ssh.rootpw", RootPassword: req.New})
 }
 
 // ---- virtual media ----
