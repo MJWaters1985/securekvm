@@ -9,7 +9,7 @@ starts the other A/B slot once.
 ---
 --- a/drivers/md/dm-verity-target.c
 +++ b/drivers/md/dm-verity-target.c
-@@ -45,6 +45,15 @@
+@@ -45,6 +45,15 @@ static unsigned int dm_verity_prefetch_cluster = DM_VERITY_DEFAULT_PREFETCH_SIZE
  
  module_param_named(prefetch_cluster, dm_verity_prefetch_cluster, uint, S_IRUGO | S_IWUSR);
  
@@ -25,8 +25,8 @@ starts the other A/B slot once.
  static DEFINE_STATIC_KEY_FALSE(use_tasklet_enabled);
  
  struct dm_verity_prefetch_work {
-@@ -260,7 +269,7 @@
- 		return 0;
+@@ -281,7 +290,7 @@ static int verity_handle_err(struct dm_verity *v, enum verity_block_type type,
+ 		return 1;
  
  	if (v->mode == DM_VERITY_MODE_RESTART)
 -		kernel_restart("dm-verity device corrupted");

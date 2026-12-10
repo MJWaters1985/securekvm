@@ -5,8 +5,8 @@ buildroot        https://gitlab.com/buildroot.org/buildroot.git    2025.02.20
 # rockchip_kernel: branch develop-6.1 (6.1.172, 2026-07-29). The RM1PE board
 # files (kernel/dts, kernel/rm1pe_defconfig) come from gl-inet/kernel-6.1 at
 # 72f030f46063a2b69395f73d0ac9d28081dd0dfc and are kept in this repository.
-# The kernel is brought to 6.1.193 by the upstream stable merge in
-# kernel/stable/ (2026-12-04: the stable fixes since 6.1.172).
+# The kernel is brought to 6.1.194 by the upstream stable merge in
+# kernel/stable/ (2026-12-10: the stable fixes since 6.1.172).
 # buildroot: 2025.02.20 (2026-12-04), the latest 2025.02 LTS release, for
 # its package security fixes. Its own glibc toolchain replaced Bootlin's
 # prebuilt one at the same time, so glibc follows the LTS branch's fixes.

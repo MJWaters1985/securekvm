@@ -1,9 +1,9 @@
 # Upstream stable fixes on Rockchip's kernel
 
 Rockchip's `develop-6.1` (pinned in `sources.lock`) stops at Linux 6.1.172.
-`linux-6.1.193-on-rockchip-77168c8.patch.xz` brings it to 6.1.193: it is
+`linux-6.1.194-on-rockchip-77168c8.patch.xz` brings it to 6.1.194: it is
 the difference between the pinned Rockchip commit and a merge of the
-upstream stable tag `v6.1.193` into it. `kernel-prepare.sh` checks it
+upstream stable tag `v6.1.194` into it. `kernel-prepare.sh` checks it
 against `SHA256SUMS` and applies it before SecureKVM's own patches.
 
 ## Reproducing it
@@ -12,18 +12,19 @@ against `SHA256SUMS` and applies it before SecureKVM's own patches.
 git init k && cd k
 git fetch --shallow-since=2026-05-01 https://github.com/rockchip-linux/kernel 77168c8d5ab82399f65a80e9f807b50ba37cf483
 git tag rk FETCH_HEAD
-git fetch --shallow-since=2026-05-01 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git tag v6.1.193
-git checkout -b merge rk && git merge v6.1.193     # merge base: v6.1.172
+git fetch --shallow-since=2026-05-01 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git tag v6.1.194
+git checkout -b merge rk && git merge v6.1.194     # merge base: v6.1.172
 # resolve as below, commit, then:
-git diff rk HEAD | xz -9e > linux-6.1.193-on-rockchip-77168c8.patch.xz
+git diff rk HEAD | xz -9e > linux-6.1.194-on-rockchip-77168c8.patch.xz
 ```
 
-## Conflict resolutions (37 files)
+## Conflict resolutions (38 files)
 
 Files our kernels don't build: Rockchip's version kept. Device trees of
 other SoCs (rk3328, rk3566, rk3568, rk356x-base), camera sensors (ov08d10,
 ov5648, ov8856, ov8865), analogix DP, dw_hdmi-rockchip, VOP2, pwm-fan,
-sdhci-of-dwcmshc, mtdcore, pcie-rockchip-host, rtc-s35390a, u_audio.
+sdhci-of-dwcmshc, mtdcore, pcie-rockchip-host, phy-rockchip-snps-pcie3,
+rtc-s35390a, u_audio.
 
 Files we build, merged by hand:
 
@@ -47,7 +48,7 @@ Rockchip's whole file kept (upstream changes in these are left out):
 
 | File | Upstream changes left out | Why |
 | --- | --- | --- |
-| `drivers/gpio/gpio-rockchip.c` | devm clock conversion | cleanup only |
+| `drivers/gpio/gpio-rockchip.c` | devm clock conversion; of 6.1.194's debounce fix (13467fd6998f) only the divider underflow guard is taken, as Rockchip already rejects a zero clock rate and `unsigned long` is 64-bit here | cleanup only; Rockchip handles the v2 and newer GPIO blocks differently |
 | `drivers/nvmem/rockchip-otp.c` | refactor, "serialize reads" | Rockchip's driver differs; OTP is read at boot only |
 | `drivers/iommu/rockchip-iommu.c` | two RV1126 IOMMU fixes | upstreamed BSP fixes Rockchip's tree handles its own way; the tested encoder path |
 | `drivers/irqchip/irq-gic-v3-its.c` | 15 fixes | the RV1126B has no ITS |
