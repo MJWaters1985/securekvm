@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,11 @@ type Screen struct {
 	ready  atomic.Bool
 	prompt atomic.Value // string: a change waiting for the reset button
 	log    *log.Logger
+
+	ctlPath  string // the controller driver's status, "" if none
+	ctlWoken bool   // the display was restarted to start the controller
+	mu       sync.Mutex
+	ctl      *Controller // last read
 }
 
 // clockValid: before the clock is set (no RTC; NTP not synced yet) the time
@@ -38,7 +44,7 @@ func Start(logger *log.Logger) *Screen {
 		logger.Printf("front display: %v", err)
 		return nil
 	}
-	s := &Screen{poke: make(chan struct{}, 1), log: logger}
+	s := &Screen{poke: make(chan struct{}, 1), log: logger, ctlPath: findController()}
 	s.prompt.Store("")
 	go s.run(d)
 	return s
@@ -74,6 +80,83 @@ func (s *Screen) Ready() {
 	s.Refresh()
 }
 
+// Controller is the screen controller's keep-alive status; nil when the
+// device has none.
+func (s *Screen) Controller() *Controller {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctl
+}
+
+// controllerCheckEvery: how soon the display restarts after the driver
+// has reset the controller.
+const controllerCheckEvery = 2 * time.Second
+
+// checkController reads the driver's status. When the driver has reset the
+// controller since the last read, the display pipeline is restarted too
+// (the panel's init sequence again), in case the controller's reset did
+// not bring the picture back by itself; it returns true then.
+func (s *Screen) checkController(d *Display) bool {
+	if s.ctlPath == "" {
+		return false
+	}
+	raw, err := os.ReadFile(s.ctlPath)
+	if err != nil {
+		return false
+	}
+	c := parseController(string(raw), time.Now(), uptime())
+	s.mu.Lock()
+	prev := s.ctl
+	s.ctl = &c
+	s.mu.Unlock()
+	if !d.Shown() {
+		return false
+	}
+	// The controller's touch side (and with it the keep-alive) only runs
+	// once the kernel has set the panel up; at boot the panel still runs
+	// U-Boot's setup, so restart the display once.
+	if c.State == "starting" && !s.ctlWoken {
+		s.ctlWoken = true
+		s.log.Printf("front display: starting the screen controller's keep-alive")
+		if err := d.Restart(); err != nil {
+			s.log.Printf("front display: %v", err)
+		}
+		return true
+	}
+	if prev == nil || c.Repairs <= prev.Repairs {
+		return false
+	}
+	s.log.Printf("front display: the controller was reset (%s); restarting the display", c.LastReason)
+	if err := d.Restart(); err != nil {
+		s.log.Printf("front display: %v", err)
+	}
+	return true
+}
+
+func findController() string {
+	m, _ := filepath.Glob("/sys/bus/i2c/drivers/axs15205/*/status")
+	if len(m) == 0 {
+		return ""
+	}
+	return m[0]
+}
+
+func uptime() time.Duration {
+	raw, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	f, _, _ := strings.Cut(string(raw), " ")
+	sec, err := strconv.ParseFloat(f, 64)
+	if err != nil {
+		return 0
+	}
+	return time.Duration(sec * float64(time.Second))
+}
+
 func (s *Screen) run(d *Display) {
 	var (
 		lastText  string
@@ -82,6 +165,9 @@ func (s *Screen) run(d *Display) {
 		failed    bool
 	)
 	for {
+		if s.checkController(d) {
+			lastLevel = -1 // set the backlight again
+		}
 		cfg := settings.Screen()
 		now := time.Now().In(settings.Location())
 		var (
@@ -131,6 +217,9 @@ func (s *Screen) run(d *Display) {
 			step = time.Second
 		}
 		wait := now.Truncate(step).Add(step).Sub(time.Now().In(now.Location())) + 5*time.Millisecond
+		if s.ctlPath != "" && wait > controllerCheckEvery {
+			wait = controllerCheckEvery
+		}
 		select {
 		case <-s.poke:
 		case <-time.After(wait):

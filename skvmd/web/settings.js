@@ -217,6 +217,21 @@ function renderScreen(s) {
   $('screen-brightness-out').textContent = brightnessText(c.brightness);
   $('screen-dim').tBodies[0].replaceChildren(...(c.dim || []).map(dimRow));
   updateDimAdd();
+  renderScreenController(s.controller);
+}
+
+const CTL_STATE = { starting: 'Starting', ok: 'Working', 'no answer': 'Not answering' };
+
+function renderScreenController(c) {
+  $('screen-ctl').hidden = !c;
+  if (!c) return;
+  let t = `${CTL_STATE[c.state] || c.state}. Repairs since start-up: ${c.repairs}.`;
+  if (c.last_repair) {
+    t += ` Last repair ${new Date(c.last_repair).toLocaleString()}: ${c.last_reason}`;
+    t += c.last_code ? ` (fault code ${c.last_code}).` : '.';
+  }
+  if (c.firmware) t += ` Controller firmware ${c.firmware}.`;
+  $('screen-ctl-status').textContent = t;
 }
 
 $('screen-brightness').addEventListener('input', (e) => {

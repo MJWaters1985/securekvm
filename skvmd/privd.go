@@ -403,7 +403,8 @@ func privd(args []string) {
 		// Front display (RM4PE): date and time formats, backlight levels.
 		"screen.get": none(func() any {
 			return screenState{Present: front != nil, Config: settings.Screen(),
-				TimeFormats: settings.TimeFormats, DateFormats: settings.DateFormats}
+				TimeFormats: settings.TimeFormats, DateFormats: settings.DateFormats,
+				Controller: front.Controller()}
 		}),
 		"screen.set": func(raw json.RawMessage) (any, error) {
 			var c settings.ScreenConfig
@@ -639,4 +640,5 @@ type screenState struct {
 	Config      settings.ScreenConfig   `json:"config"`
 	TimeFormats []settings.FormatChoice `json:"time_formats"`
 	DateFormats []settings.FormatChoice `json:"date_formats"`
+	Controller  *screen.Controller      `json:"controller,omitempty"`
 }

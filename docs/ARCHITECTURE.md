@@ -155,8 +155,8 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
   same code) and the kernel keeps it until the root helper takes the display
   (plain DRM/KMS: one dumb buffer on the DSI connector). Differences from
   the stock tree that this needs: the panel reset is active low (stock relies
-  on U-Boot leaving it released), the panel controller's touch reset is held
-  released by a GPIO hog (no touch driver), and the backlight PWM also lists
+  on U-Boot leaving it released), the panel controller's touch side is
+  enabled on I2C5 for the keep-alive below, and the backlight PWM also lists
   the stock `rockchip,rk3576-pwm` name, the only one GL's U-Boot knows. The helper shows
   "SecureKVM / Starting…" until skvmd serves, "Waiting for the time" until
   the clock is set, then the date and time in the device's time zone. The
@@ -164,15 +164,33 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
   time format (24 or 12 hour, with or without seconds), the date format (or
   none), the brightness, and up to eight dimming periods (from/to times and
   a level; 0% turns the backlight off). Text uses the Go fonts
-  (golang.org/x/image, BSD). The panel's touch controller (axs15205) is not
-  used.
-- Local console (monitor, keyboard and mouse plugged into the KVM itself,
-  with a button to change between the local and remote session): the stock
-  firmware supports it. SecureKVM sets the related lines as the stock
-  firmware leaves them at start (HDMI output enable, the local USB host
-  routing), but **the local console has not been tested** and nothing in
-  SecureKVM drives the button yet. Treat it as unsupported until it is
-  tested.
+  (golang.org/x/image, BSD). Touch input is not used.
+- Screen controller keep-alive (`kernel/drivers/misc/axs15205.c`, I2C5,
+  0x3b): the panel's controller (AXS15205, display and touch in one chip)
+  runs firmware that watches for faults such as electrostatic discharge,
+  and after one the screen can stay lit but black until the host pulses
+  the controller's touch reset line. Without that pulse the RM4PE's screen
+  went black after two to three days. The controller's touch side only
+  runs once the kernel has set the panel up (U-Boot's setup, which the
+  kernel otherwise keeps, is not enough), so the root helper restarts the
+  display once at start, and the driver waits for its first answer before
+  silence counts. It then asks the controller to
+  report that it is alive (twice a second, the interval the stock firmware
+  uses) and pulses the reset when the controller sends a fault code
+  (0xa0, 0xb0, 0xc0), sends nothing for three checks, or does not answer
+  on I2C; repeated resets that don't bring it back back off up to ten
+  minutes. Touch reports are read and dropped. The driver never writes the
+  controller's firmware. sysfs, root only: `status` (state, repairs, the
+  last repair's time and reason, the last fault code, the firmware
+  version). The root helper reads it every two seconds and, after a
+  repair, also turns the display pipeline off and on (the panel's reset
+  and init sequence again; on test, that is what brought a silent
+  controller back, more than the touch reset alone); Settings → System → Front display shows it, read only.
+- Local console (monitor, keyboard and mouse plugged into the KVM itself):
+  the stock firmware has no software for it beyond setting the related
+  lines once at start (HDMI output enable, the local USB host routing, the
+  USB hub resets), and SecureKVM sets them the same way. **The local console
+  has not been tested**; treat it as unsupported until it is.
 - Build: `scripts/in-container.sh scripts/build-image.sh rm4pe` (Buildroot
   `securekvm_rm4pe_defconfig`; the board layer in
   `br2-external/board/common` is shared and takes the board name).

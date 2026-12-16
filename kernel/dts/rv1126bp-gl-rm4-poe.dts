@@ -18,7 +18,7 @@
 	 * four-port switch, and the USB host supply's enable pin. GL publishes
 	 * no RM4PE device tree. The front display (a 172x640 DSI panel, mounted
 	 * as a 640x172 landscape strip) and its backlight are used; its
-	 * axs15205 touch controller is not.
+	 * axs15205 controller's touch side only for the keep-alive (i2c5).
 	 */
 
 	hdmiin_sound: hdmiin-sound {
@@ -487,15 +487,31 @@
 };
 
 /*
- * The panel's controller (axs15205) also does touch. Its touch reset line
- * floats low without the stock touch driver, holding the chip in reset;
- * keep it released (touch itself is not used).
+ * The panel's controller (axs15205) also does touch, on i2c5. Its firmware
+ * watches the chip for faults and needs a pulse on the touch reset line to
+ * recover; SecureKVM's axs15205 driver sends the keep-alive and the pulse
+ * (touch input itself is not used). Pins and polarity as in the stock
+ * device tree.
  */
-&gpio6 {
-	touch-reset-hog {
-		gpio-hog;
-		gpios = <RK_PA7 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "touch-reset";
+&i2c5 {
+	status = "okay";
+	pinctrl-0 = <&i2c5m3_pins>;
+	clock-frequency = <100000>;
+
+	display-controller@3b {
+		compatible = "axs,axs15205";
+		reg = <0x3b>;
+		reset-gpios = <&gpio6 RK_PA7 GPIO_ACTIVE_LOW>;
+		interrupts-extended = <&gpio6 RK_PA2 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&axs15205_int>;
+	};
+};
+
+&pinctrl {
+	axs15205 {
+		axs15205_int: axs15205-int {
+			rockchip,pins = <6 RK_PA2 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
 	};
 };

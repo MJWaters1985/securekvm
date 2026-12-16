@@ -7,6 +7,13 @@
   signature, the signing certificate against the SecureKVM root, and every
   image against the signed manifest. `verify-bundle.sh` does the same check
   on its own. Both are in the install folder, with the root certificate.
+- GL-RM4PE: a fix for the front screen going black after a few days. The
+  screen's controller needs a reset from the host after it detects a fault;
+  SecureKVM now checks it twice a second, resets it when needed, and
+  restarts the display. Settings → System → Front display shows its state
+  and any repairs.
+- GL-RM4PE front screen: the day-month date formats have a comma after the
+  weekday ("Thursday, 10 December 2026").
 
 ### Security
 

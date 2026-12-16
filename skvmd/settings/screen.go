@@ -40,7 +40,7 @@ type ScreenConfig struct {
 }
 
 // FormatChoice is a time or date format the page offers; Example is how it
-// shows 14:05:09 on Friday 4 December 2026.
+// shows 14:05:09 on Friday, 4 December 2026.
 type FormatChoice struct {
 	ID      string `json:"id"`
 	Example string `json:"example"`
@@ -55,9 +55,9 @@ var TimeFormats = []FormatChoice{
 }
 
 var DateFormats = []FormatChoice{
-	{"weekday-day-month", "Friday 4 December 2026", "Monday 2 January 2006"},
+	{"weekday-day-month", "Friday, 4 December 2026", "Monday, 2 January 2006"},
 	{"weekday-month-day", "Friday, December 4, 2026", "Monday, January 2, 2006"},
-	{"short-day-month", "Fri 4 Dec 2026", "Mon 2 Jan 2006"},
+	{"short-day-month", "Fri, 4 Dec 2026", "Mon, 2 Jan 2006"},
 	{"short-month-day", "Fri, Dec 4, 2026", "Mon, Jan 2, 2006"},
 	{"iso", "2026-12-04", "2006-01-02"},
 	{"dmy", "04/12/2026", "02/01/2006"},

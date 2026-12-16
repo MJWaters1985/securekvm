@@ -1,0 +1,39 @@
+From: SecureKVM
+Subject: [PATCH] misc: axs15205 display controller keep-alive (GL-RM4PE)
+
+Build hook for SecureKVM's AXS15205 keep-alive driver, which resets the
+GL-RM4PE front screen's controller when it reports a fault or stops
+answering. scripts/kernel-prepare.sh copies the source from
+kernel/drivers.
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -500,6 +500,17 @@
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called gsv2705.
+ 
++config AXS15205
++	tristate "AXS15205 display controller keep-alive"
++	depends on I2C && OF && GPIOLIB
++	help
++	  Watches the AXS15205 display and touch controller of the GL.iNet
++	  GL-RM4PE front screen and resets it when it reports a fault or
++	  stops answering (SecureKVM driver).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called axs15205.
++
+ config OPEN_DICE
+ 	tristate "Open Profile for DICE driver"
+ 	depends on OF_RESERVED_MEM
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -66,5 +66,6 @@
+ obj-$(CONFIG_HI6421V600_IRQ)	+= hi6421v600-irq.o
+ obj-$(CONFIG_OPEN_DICE)		+= open-dice.o
+ obj-$(CONFIG_GSV2705)		+= gsv2705.o
++obj-$(CONFIG_AXS15205)		+= axs15205.o
+ obj-$(CONFIG_GP_PCI1XXXX)	+= mchp_pci1xxxx/
+ obj-$(CONFIG_VCPU_STALL_DETECTOR)	+= vcpu_stall_detector.o

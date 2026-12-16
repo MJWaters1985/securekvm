@@ -244,3 +244,26 @@ func (d *Display) Show(img *image.RGBA) error {
 	d.shown = true
 	return nil
 }
+
+// Restart turns the display pipeline off and on again (CRTC off, then the
+// framebuffer and mode again): the kernel resets the panel and sends its
+// init sequence. The framebuffer keeps what was drawn.
+func (d *Display) Restart() error {
+	off := setCrtc{CrtcID: d.crtc}
+	if err := ioctl(d.f.Fd(), ioctlSetCrtc, unsafe.Pointer(&off)); err != nil {
+		return fmt.Errorf("drm crtc off: %w", err)
+	}
+	conns := []uint32{d.conn}
+	sc := setCrtc{SetConnectorsPtr: ptr(conns), CountConnectors: 1, CrtcID: d.crtc, FbID: d.fb, ModeValid: 1, Mode: d.mode}
+	err := ioctl(d.f.Fd(), ioctlSetCrtc, unsafe.Pointer(&sc))
+	runtime.KeepAlive(conns)
+	if err != nil {
+		d.shown = false
+		return fmt.Errorf("drm set crtc: %w", err)
+	}
+	d.shown = true
+	return nil
+}
+
+// Shown reports whether the framebuffer is on the screen.
+func (d *Display) Shown() bool { return d.shown }

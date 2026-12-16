@@ -403,6 +403,12 @@
               <button type="submit">Save</button>
               <span id="screen-msg" class="muted small" role="status"></span>
             </p>
+            <div id="screen-ctl" hidden>
+              <h3 class="small">Screen controller</h3>
+              <p class="muted small">The screen's controller can stop showing a picture after a fault. SecureKVM checks it
+                twice a second and resets it, and restarts the display, when it reports a fault or stops answering.</p>
+              <p id="screen-ctl-status" class="small"></p>
+            </div>
           </form>
 
           <h2>Firmware update</h2>
