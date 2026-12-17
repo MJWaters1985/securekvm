@@ -759,6 +759,9 @@ SSH, and can never be bricked by an update.
      `git log` output in its version string and, run from the build
      directory, git otherwise found SecureKVM's own repository (an empty
      string) or none ("unknown").
+   - The kernel's `CC_CAN_LINK` is fixed off (`kernel/patches/0007`): the
+     kernel otherwise sets it by test-linking with its compiler, which
+     succeeds on an ARM64 host and fails with an x86-64 cross compiler.
 7. **Release images vs. development images.** Done: `build-image.sh`
    builds the release variant by default. It leaves out v4l-utils, the MPP
    test programs and busybox's hardware, module, swap, account and console

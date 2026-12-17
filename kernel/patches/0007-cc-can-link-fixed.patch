@@ -1,0 +1,37 @@
+From: SecureKVM
+Subject: [PATCH] kconfig: don't let the build host decide CC_CAN_LINK
+
+CC_CAN_LINK and CC_CAN_LINK_STATIC are set by test-linking a user-space
+program with the kernel's compiler. On an x86-64 builder the aarch64 cross
+compiler has no C library and the test fails; on an aarch64 builder the
+same command is the native compiler and succeeds. The kernel images still
+matched (nothing SecureKVM enables uses the symbols: samples, bpfilter and
+the UAPI header test are off), but the configuration differed between
+builders. Both are now always n, the value x86-64 builders already got.
+
+---
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -71,13 +71,13 @@
+ 	  In particular, the Makefile target 'rustavailable' is useful to check
+ 	  why the Rust toolchain is not being detected.
+ 
+-config CC_CAN_LINK
+-	bool
+-	default $(success,$(srctree)/scripts/cc-can-link.sh $(CC) $(CLANG_FLAGS) $(USERCFLAGS) $(USERLDFLAGS) $(m64-flag)) if 64BIT
+-	default $(success,$(srctree)/scripts/cc-can-link.sh $(CC) $(CLANG_FLAGS) $(USERCFLAGS) $(USERLDFLAGS) $(m32-flag))
+-
+-config CC_CAN_LINK_STATIC
+-	bool
+-	default $(success,$(srctree)/scripts/cc-can-link.sh $(CC) $(CLANG_FLAGS) $(USERCFLAGS) $(USERLDFLAGS) $(m64-flag) -static) if 64BIT
+-	default $(success,$(srctree)/scripts/cc-can-link.sh $(CC) $(CLANG_FLAGS) $(USERCFLAGS) $(USERLDFLAGS) $(m32-flag) -static)
++# SecureKVM: never build user-space programs with the kernel. Whether the
++# compiler can link them depends on the build host (a native aarch64
++# compiler has a C library, a cross compiler usually not), so a computed
++# value would make the kernel configuration differ between builders.
++config CC_CAN_LINK
++	def_bool n
++
++config CC_CAN_LINK_STATIC
++	def_bool n
+ 

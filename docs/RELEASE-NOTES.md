@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Building
+
+- The kernel configuration no longer depends on the build host:
+  `CC_CAN_LINK`, which the kernel sets by test-linking a program with its
+  compiler (on an ARM64 host the native compiler succeeds, an x86-64
+  cross compiler doesn't), is always off. The images were already the
+  same; now the configuration is too.
+
 ## 0.1.2 (2026-12-17)
 
 The first release since 0.1.0. Version 0.1.1 was tagged but never
