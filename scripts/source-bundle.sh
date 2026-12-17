@@ -25,8 +25,13 @@ cd "$(dirname "$0")/.."
 . scripts/lib.sh
 BOARDS=${*:-rm1pe rm4pe}
 VARIANT=${VARIANT:-release}
-V=$(head -n1 .version 2>/dev/null || git describe --always --dirty)
-EPOCH=$(cat .source-date-epoch 2>/dev/null || git log -1 --format=%ct)
+# Same sources, in the same order, as the images: git first, then the files
+# written into a tree without .git (post-build.sh, in-container.sh). A stale
+# file left in a checkout must not give the archive a different version or
+# time than the images it is published with.
+V=$(git describe --always --dirty 2>/dev/null || head -n1 .version 2>/dev/null || true)
+EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || cat .source-date-epoch 2>/dev/null || true)}
+[ -n "$V" ] && [ -n "$EPOCH" ] || { echo "source-bundle: no version or time: run it in a git checkout, or write .version and .source-date-epoch" >&2; exit 1; }
 case "$V" in *-dirty) [ "${ALLOW_DIRTY:-}" = 1 ] || { echo "source-bundle: $V is a dirty tree (ALLOW_DIRTY=1 for a test)" >&2; exit 1; } ;; esac
 
 S=work/source-bundle

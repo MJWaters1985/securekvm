@@ -34,7 +34,9 @@ From a source review by bcorob (thank you):
 - The source archive carries `.version` and `.source-date-epoch`, so a
   build from it gets the release's version and timestamps and can be
   compared with the published images. (To rebuild 0.1.0 from its source
-  archive, create them first: `v0.1.0` and `1796438949`.)
+  archive, create them first: `v0.1.0` and `1796438949`.) It takes both
+  from git, as the image build does, so a stale copy of either file left
+  in the checkout can't give the archive a different version or time.
 
 ### Updates
 
