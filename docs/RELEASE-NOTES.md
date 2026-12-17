@@ -1,6 +1,10 @@
 # SecureKVM release notes
 
-## 0.1.1 (2026-12-17)
+## 0.1.2 (2026-12-17)
+
+The first release since 0.1.0. Version 0.1.1 was tagged but never
+released: a build of its tag from a git clone and one from its source
+archive gave different kernels (see Building).
 
 - The installer takes the signed update bundle (`.skvm`) in place of the
   install folder's images, and checks it on your computer first: the
@@ -39,7 +43,7 @@ From a source review by bcorob (thank you):
   archive, create them first: `v0.1.0` and `1796438949`.) It takes both
   from git, as the image build does, so a stale copy of either file left
   in the checkout can't give the archive a different version or time.
-- Devices on 0.1.1 refuse update bundles of 0.1.0 (rollback index 1),
+- Devices on 0.1.2 refuse update bundles of 0.1.0 (rollback index 1),
   so a signed older release can't be installed to undo these fixes. The
   owner can still go back on purpose: `skvmd update install
   -allow-downgrade` over SSH.
@@ -85,6 +89,11 @@ Also fixed:
 - The build container gets a fixed open-files limit. Docker on Debian 13
   gives containers an effectively unlimited one, and glibc's build then
   looped forever on a failed step.
+- The kernel is the same whether it is built from a git clone or from a
+  copy without `.git` (such as the source archive). Rockchip's encoder
+  driver puts the output of `git log` into its version string, and in a
+  clone that found SecureKVM's own repository; the kernel build now keeps
+  git from looking above `work/`.
 
 ## 0.1.0 (2026-12-04)
 

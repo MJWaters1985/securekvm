@@ -56,6 +56,12 @@ DEFCONFIG=securekvm_rm1pe_defconfig
 : "${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH not set (run through scripts/in-container.sh)}"
 export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S UTC')"
 export KBUILD_BUILD_VERSION=1
+# The kernel tree isn't a git repository, but it sits inside this one when
+# built from a clone: stop git from finding that, so build steps that ask
+# git (Rockchip's MPP driver puts `git log` output in its version string)
+# give the same result in a clone, a copy without .git and the source
+# archive.
+export GIT_CEILING_DIRECTORIES="$PWD/work"
 MAKE="make -C $K O=$PWD/$B ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=securekvm KBUILD_BUILD_HOST=securekvm"
 
 scripts/kernel-prepare.sh   # no-op when the tree is current

@@ -753,6 +753,12 @@ SSH, and can never be bricked by an update.
      podman, matched 0.1.0-6 byte for byte too. It found that Docker there
      gives containers an effectively unlimited open-files limit, which
      breaks glibc's build, so `in-container.sh` now sets a fixed one.
+   - A git clone and a copy without `.git` (such as the source archive)
+     build the same images. The kernel build sets
+     `GIT_CEILING_DIRECTORIES`, because Rockchip's MPP driver puts
+     `git log` output in its version string and, run from the build
+     directory, git otherwise found SecureKVM's own repository (an empty
+     string) or none ("unknown").
 7. **Release images vs. development images.** Done: `build-image.sh`
    builds the release variant by default. It leaves out v4l-utils, the MPP
    test programs and busybox's hardware, module, swap, account and console

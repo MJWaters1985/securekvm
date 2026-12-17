@@ -4,7 +4,7 @@ Hardened, auditable firmware for Rockchip RV1126B KVM-over-IP devices.
 Targets: GL.iNet Comet PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE; in
 testing).
 
-**Status: early release (v0.1.1).** Tested on one GL-RM1PE and one
+**Status: early release (v0.1.2).** Tested on one GL-RM1PE and one
 GL-RM4PE. Installing is reversible (`scripts/uninstall.sh` puts GL's
 firmware back), but expect rough edges, and keep GL's firmware image for
 your model.
@@ -181,7 +181,7 @@ signature from a P-384 code-signing certificate that chains to a root in
 each image's size and SHA-256 against it. The root comes with the same
 download, so compare the fingerprint it prints with the one above. It
 needs `openssl` and works with
-OpenSSL and LibreSSL. Install folders from v0.1.1 on carry it.
+OpenSSL and LibreSSL. Install folders from v0.1.2 on carry it.
 
 A device shows a bundle's signer and version before you install it. Builds
 are reproducible (so far confirmed on one build machine): build the
