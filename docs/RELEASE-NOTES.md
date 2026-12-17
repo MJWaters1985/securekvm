@@ -1,5 +1,7 @@
 # SecureKVM release notes
 
+## Unreleased
+
 ## 0.1.2 (2026-12-17)
 
 The first release since 0.1.0. Version 0.1.1 was tagged but never
