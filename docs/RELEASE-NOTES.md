@@ -1,6 +1,6 @@
 # SecureKVM release notes
 
-## Unreleased
+## 0.1.1 (2026-12-17)
 
 - The installer takes the signed update bundle (`.skvm`) in place of the
   install folder's images, and checks it on your computer first: the
@@ -14,6 +14,8 @@
   and any repairs.
 - GL-RM4PE front screen: the day-month date formats have a comma after the
   weekday ("Thursday, 10 December 2026").
+- The installer knows GL's GL-RM4PE firmware 1.10.5 (released 14 December
+  2026), with its new bootloader.
 
 ### Security
 
@@ -37,6 +39,10 @@ From a source review by bcorob (thank you):
   archive, create them first: `v0.1.0` and `1796438949`.) It takes both
   from git, as the image build does, so a stale copy of either file left
   in the checkout can't give the archive a different version or time.
+- Devices on 0.1.1 refuse update bundles of 0.1.0 (rollback index 1),
+  so a signed older release can't be installed to undo these fixes. The
+  owner can still go back on purpose: `skvmd update install
+  -allow-downgrade` over SSH.
 
 Also fixed:
 
@@ -55,7 +61,7 @@ Also fixed:
 
 ### Updates
 
-- Linux 6.1.194 (from 6.1.193).
+- Linux 6.1.195 (from 6.1.193).
 - Go 1.27.5, with security fixes in `net/http`, `encoding/json` and
   `mime/multipart`; `golang.org/x/net` 0.65.0, `x/crypto` 0.61.0 and other
   module updates.

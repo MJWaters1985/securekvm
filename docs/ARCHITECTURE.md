@@ -73,9 +73,10 @@ The shared code talks to hardware only through standard Linux interfaces:
 
 - Base: Rockchip's `rockchip-linux/kernel` develop-6.1 (GPL-2.0), pinned in
   `sources.lock` (6.1.172), brought to the latest 6.1 stable release
-  (6.1.194) by merging upstream's stable tag onto it; the merge, with each
+  (6.1.195) by merging upstream's stable tag onto it; the merge, with each
   conflict resolution, is in `kernel/stable/`. Rockchip's develop-6.12
-  has no RV1126B support yet; a mainline board layer is a later phase.
+  now supports the RV1126B too; moving to it is a separate port
+  (`sources.lock`), and a mainline board layer is a later phase.
 - Board files from `gl-inet/kernel-6.1` (pinned commit in `sources.lock`):
   the RM1PE device tree (`kernel/dts/`, GPL-2.0+ OR MIT) and its defconfig
   (`kernel/rm1pe_defconfig`). `kernel-prepare.sh` adds them to the Rockchip

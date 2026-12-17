@@ -1,9 +1,9 @@
 # Upstream stable fixes on Rockchip's kernel
 
 Rockchip's `develop-6.1` (pinned in `sources.lock`) stops at Linux 6.1.172.
-`linux-6.1.194-on-rockchip-77168c8.patch.xz` brings it to 6.1.194: it is
-the difference between the pinned Rockchip commit and a merge of the
-upstream stable tag `v6.1.194` into it. `kernel-prepare.sh` checks it
+`linux-6.1.195-on-rockchip-77168c8.patch.xz` brings it to 6.1.195: it is
+the difference between the pinned Rockchip commit and merges of the
+upstream stable tags `v6.1.194`, then `v6.1.195`, into it. `kernel-prepare.sh` checks it
 against `SHA256SUMS` and applies it before SecureKVM's own patches.
 
 ## Reproducing it
@@ -15,10 +15,13 @@ git tag rk FETCH_HEAD
 git fetch --shallow-since=2026-05-01 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git tag v6.1.194
 git checkout -b merge rk && git merge v6.1.194     # merge base: v6.1.172
 # resolve as below, commit, then:
-git diff rk HEAD | xz -9e > linux-6.1.194-on-rockchip-77168c8.patch.xz
+git fetch --shallow-exclude=v6.1.193 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git tag v6.1.195
+git merge v6.1.195
+# resolve as in "Merging v6.1.195", commit, then:
+git diff rk HEAD | xz -9e > linux-6.1.195-on-rockchip-77168c8.patch.xz
 ```
 
-## Conflict resolutions (38 files)
+## Conflict resolutions (38 files, merging v6.1.194)
 
 Files our kernels don't build: Rockchip's version kept. Device trees of
 other SoCs (rk3328, rk3566, rk3568, rk356x-base), camera sensors (ov08d10,
@@ -53,3 +56,10 @@ Rockchip's whole file kept (upstream changes in these are left out):
 | `drivers/iommu/rockchip-iommu.c` | two RV1126 IOMMU fixes | upstreamed BSP fixes Rockchip's tree handles its own way; the tested encoder path |
 | `drivers/irqchip/irq-gic-v3-its.c` | 15 fixes | the RV1126B has no ITS |
 | `drivers/spi/spi-rockchip.c` | out-of-bounds and ISR fixes | neither board enables SPI |
+
+## Merging v6.1.195 (2 files)
+
+| File | Resolution |
+| --- | --- |
+| `drivers/usb/host/xhci.c` | upstream's fix (free the slot by the local `slot_id`, as `udev->slot_id` is not set yet when allocation fails), applied to Rockchip's combined `xhci_disable_and_free_slot()` call |
+| `sound/soc/rockchip/Kconfig` | SPDIF selects both Rockchip's `SND_PCM_IEC958` and upstream's `REGMAP_MMIO` |
