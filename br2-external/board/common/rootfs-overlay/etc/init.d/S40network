@@ -8,6 +8,8 @@
 IF=eth0
 PIDFILE=/run/udhcpc.$IF.pid
 RUNDIR=/run/securekvm
+# hosts and resolv.conf (/etc links here); skvmd may read this directory
+NETDIR=/run/net
 IP4='([0-9]{1,3}\.){3}[0-9]{1,3}'
 
 load() {
@@ -28,13 +30,15 @@ load() {
 
 set_hostname() {
     hostname "$HN"
-    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$HN" > /tmp/hosts.new && mv /tmp/hosts.new /tmp/hosts
+    mkdir -p $NETDIR
+    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$HN" > $NETDIR/hosts.new && mv $NETDIR/hosts.new $NETDIR/hosts
 }
 
 write_resolv() {
-    : > /tmp/resolv.conf.new
-    for d in "$@"; do echo "nameserver $d" >> /tmp/resolv.conf.new; done
-    mv /tmp/resolv.conf.new /tmp/resolv.conf
+    mkdir -p $NETDIR
+    : > $NETDIR/resolv.conf.new
+    for d in "$@"; do echo "nameserver $d" >> $NETDIR/resolv.conf.new; done
+    mv $NETDIR/resolv.conf.new $NETDIR/resolv.conf
 }
 
 stop() {

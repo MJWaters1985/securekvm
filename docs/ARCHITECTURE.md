@@ -442,6 +442,19 @@ or replaced.
   key. Someone with physical access can therefore reset the device and
   claim it during the setup window; physical access already allows that
   through the serial console or the eMMC.
+- **Web service sandbox:** skvmd's web service (`skvmd serve`) runs as the
+  unprivileged `skvm` user, with no-new-privs, Landlock (read access to
+  `/etc`, `/run/net`, `/proc`, `/sys` and the libraries; write access to
+  `/data`, the virtual-media directory and `/dev`) and a seccomp deny list
+  (`skvmd/sandbox`). Landlock and no-new-privs act on the calling thread
+  only, and a Go program already runs on several threads, so
+  `sandbox.Enter` applies them on one locked thread and re-executes skvmd
+  from it: the new program starts with that one restricted thread and every
+  thread it makes inherits the restrictions. The re-executed program checks
+  that they hold (no-new-privs set, `/usr/bin` unreadable) before it goes
+  on; seccomp, which can cover all threads at once (`TSYNC`), is applied
+  after that and blocks `execve` from then on. Privileged work goes to the
+  root helper (`skvmd privd`) over a socket.
 - **Root-level changes need the reset button:** turning SSH on, allowing
   SSH password login, adding an SSH key, setting the root password and a
   settings reset from the web page give (or can give) root access, so the
@@ -730,8 +743,15 @@ SSH, and can never be bricked by an update.
      overlay, and `scripts/test-verity.sh` against veritysetup. The kernel
      hardening check runs in every image build.
 
-   Still to do: a second builder on another machine (only a clean second
-   build on the same machine has been compared so far).
+   - A second builder on another machine and architecture: an ARM64 Mac
+     (Docker Desktop, the tree in a Docker volume rather than a shared
+     Mac folder) built byte-identical root filesystems, boot images and
+     SBOMs to an x86-64 Linux builder, for 0.1.0-6 and again for the
+     Buildroot 2026.11 tree. Two clean builds on one machine also match.
+   - A fresh Debian 13 install in a VM, building with Docker instead of
+     podman, matched 0.1.0-6 byte for byte too. It found that Docker there
+     gives containers an effectively unlimited open-files limit, which
+     breaks glibc's build, so `in-container.sh` now sets a fixed one.
 7. **Release images vs. development images.** Done: `build-image.sh`
    builds the release variant by default. It leaves out v4l-utils, the MPP
    test programs and busybox's hardware, module, swap, account and console

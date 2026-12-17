@@ -6,11 +6,15 @@
 package sandbox
 
 import (
+	"bufio"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"os"
 	"os/user"
+	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -75,6 +79,7 @@ func NoNewPrivs() error {
 type Rule struct {
 	Path  string
 	Write bool // read-only otherwise
+	Exec  bool // may be executed (Enter grants this to the program itself)
 }
 
 const (
@@ -83,7 +88,8 @@ const (
 		unix.LANDLOCK_ACCESS_FS_REMOVE_DIR | unix.LANDLOCK_ACCESS_FS_MAKE_REG |
 		unix.LANDLOCK_ACCESS_FS_MAKE_DIR
 	// Rights handled (denied unless a rule grants them). Never granted:
-	// EXECUTE, MAKE_CHAR/BLOCK/FIFO/SOCK/SYM.
+	// MAKE_CHAR/BLOCK/FIFO/SOCK/SYM; EXECUTE only to the program itself and
+	// its loader, for Enter's re-exec (seccomp then blocks execve).
 	fsHandledV1 = fsRead | fsWrite | unix.LANDLOCK_ACCESS_FS_EXECUTE |
 		unix.LANDLOCK_ACCESS_FS_MAKE_CHAR | unix.LANDLOCK_ACCESS_FS_MAKE_BLOCK |
 		unix.LANDLOCK_ACCESS_FS_MAKE_FIFO | unix.LANDLOCK_ACCESS_FS_MAKE_SOCK |
@@ -121,9 +127,13 @@ func Landlock(rules []Rule) error {
 		if r.Write {
 			access |= write
 		}
+		if r.Exec {
+			access |= unix.LANDLOCK_ACCESS_FS_EXECUTE
+		}
 		if st, err := f.Stat(); err == nil && !st.IsDir() {
 			// Rules on files may only carry file rights.
-			access &= unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE
+			access &= unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE |
+				unix.LANDLOCK_ACCESS_FS_EXECUTE
 		}
 		pb := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: int32(f.Fd())}
 		_, _, e := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, fd, unix.LANDLOCK_RULE_PATH_BENEATH,
@@ -137,6 +147,94 @@ func Landlock(rules []Rule) error {
 		return fmt.Errorf("landlock_restrict_self: %w", e)
 	}
 	return nil
+}
+
+// enteredEnv marks the program Enter re-executed. It is only a hint:
+// the re-executed program checks that the restrictions are in place.
+const enteredEnv = "SKVMD_SANDBOX_ENTERED"
+
+// Enter applies no-new-privs and the Landlock rules to the whole process.
+// Both act on the calling thread only, and a Go program already runs on
+// several threads when main starts, so applying them in place would leave
+// the other threads unrestricted (and could fail outright when the
+// goroutine moved threads between the two calls). Enter applies them to one
+// locked thread and re-executes the program from it: the new program starts
+// with that single thread, and every thread it creates inherits both. In
+// the re-executed program, Enter checks that they hold and returns; it
+// returns only there, or with an error.
+func Enter(rules []Rule) error {
+	if os.Getenv(enteredEnv) == "1" {
+		os.Unsetenv(enteredEnv)
+		return checkEntered()
+	}
+	runtime.LockOSThread() // never unlocked: this thread execs or the program exits
+	if err := NoNewPrivs(); err != nil {
+		return fmt.Errorf("no_new_privs: %w", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	rules = append(rules, Rule{Path: exe, Exec: true})
+	interp, err := interpreter(exe)
+	if err != nil {
+		return err
+	}
+	if interp != "" {
+		rules = append(rules, Rule{Path: interp, Exec: true})
+	}
+	if err := Landlock(rules); err != nil {
+		return err
+	}
+	env := append(os.Environ(), enteredEnv+"=1")
+	return fmt.Errorf("re-executing %s: %w", exe, syscall.Exec(exe, os.Args, env))
+}
+
+// checkEntered confirms the process runs with no-new-privs and under
+// Landlock: /usr/bin is never in the rules, so it must not be readable.
+func checkEntered() error {
+	f, err := os.Open("/proc/self/status")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	nnp := false
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "NoNewPrivs:"); ok {
+			nnp = strings.TrimSpace(v) == "1"
+		}
+	}
+	if !nnp {
+		return errors.New("sandbox: no-new-privs is not set after re-exec")
+	}
+	if d, err := os.Open("/usr/bin"); err == nil {
+		d.Close()
+		return errors.New("sandbox: Landlock is not in effect after re-exec")
+	} else if !errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("sandbox: checking Landlock: %w", err)
+	}
+	return nil
+}
+
+// interpreter returns the dynamic loader named in an ELF program (empty
+// for a static one); exec needs execute rights on it too.
+func interpreter(exe string) (string, error) {
+	f, err := elf.Open(exe)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_INTERP {
+			b := make([]byte, p.Filesz)
+			if _, err := p.ReadAt(b, 0); err != nil {
+				return "", err
+			}
+			return strings.TrimRight(string(b), "\x00"), nil
+		}
+	}
+	return "", nil
 }
 
 // Denied lists system calls the web service never makes; they fail with

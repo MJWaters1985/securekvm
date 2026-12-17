@@ -115,23 +115,26 @@ func serve(args []string) {
 			logger.Fatalf("dropping privileges: %v", err)
 		}
 	}
-	if err := sandbox.NoNewPrivs(); err != nil {
-		logger.Fatalf("no_new_privs: %v", err)
-	}
-	if !*noSandbox {
+	if *noSandbox {
+		if err := sandbox.NoNewPrivs(); err != nil {
+			logger.Fatalf("no_new_privs: %v", err)
+		}
+	} else {
 		rules := []sandbox.Rule{
 			{Path: *data, Write: true},
 			{Path: *mediaDir, Write: true},
 			{Path: "/dev", Write: true}, // device nodes; access is limited by their owner and mode
 			{Path: *legalDir},
 			{Path: "/etc"},
+			{Path: "/run/net"}, // hosts and resolv.conf, which /etc links to
 			{Path: "/proc"},
 			{Path: "/sys"},
 			{Path: "/usr/lib"},
 			{Path: "/lib"},
 		}
-		if err := sandbox.Landlock(rules); err != nil {
-			logger.Fatalf("landlock: %v", err)
+		// Re-executes skvmd once, so these hold on every thread (Enter).
+		if err := sandbox.Enter(rules); err != nil {
+			logger.Fatalf("sandbox: %v", err)
 		}
 		if err := sandbox.Seccomp(sandbox.Denied); err != nil {
 			logger.Fatalf("seccomp: %v", err)

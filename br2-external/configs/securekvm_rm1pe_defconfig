@@ -5,8 +5,12 @@ BR2_cortex_a53=y
 # fixes (a prebuilt toolchain's glibc stays at its release).
 BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
 BR2_TOOLCHAIN_BUILDROOT_CXX=y
+# Kernel headers match the kernel the image runs (6.1): glibc must not
+# use interfaces newer than the running kernel. GCC and binutils: the
+# newest this Buildroot offers.
 BR2_KERNEL_HEADERS_6_1=y
-BR2_GCC_VERSION_13_X=y
+BR2_GCC_VERSION_16_X=y
+BR2_BINUTILS_VERSION_2_47_X=y
 BR2_REPRODUCIBLE=y
 BR2_DL_DIR="/src/dl/buildroot"
 BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_SECUREKVM_PATH)/patches"

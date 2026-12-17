@@ -45,8 +45,17 @@ rm -f "$TARGET/etc/timezone"
 ln -sfn /data/localtime "$TARGET/etc/localtime"
 [ -d "$TARGET/usr/share/zoneinfo" ] || { echo "post-build: no zoneinfo (BR2_TARGET_TZ_INFO)" >&2; exit 1; }
 
+# macOS metadata files (AppleDouble "._*", .DS_Store) appear when a tree is
+# copied from a Mac with its tar; they would end up in the image.
+junk=$(find "$TARGET" \( -name '._*' -o -name .DS_Store \) | head -n 5)
+[ -z "$junk" ] || { echo "post-build: macOS metadata files in the image (copy the tree without them):" >&2; echo "$junk" >&2; exit 1; }
+
 # Hostname and DNS are set at run time from the network settings
-ln -sf ../tmp/hosts "$TARGET/etc/hosts"
+# (S40network and the udhcpc script write them in /run/net). Both links are
+# set here rather than left to Buildroot's skeleton, which moved
+# resolv.conf from /tmp to /run in 2026.11.
+ln -sf ../run/net/hosts "$TARGET/etc/hosts"
+ln -sf ../run/net/resolv.conf "$TARGET/etc/resolv.conf"
 rm -f "$TARGET/etc/network/interfaces"
 
 # SSH keys, root password and SSH default. The image's keys are the default;

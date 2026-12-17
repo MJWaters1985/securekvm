@@ -25,10 +25,19 @@ start() {
 	fi
 	umask 077
 	mkdir -p /data/dropbear
+	# One host key, ED25519. Without -R, dropbear never makes other key
+	# types on a client's request; remove any an older image made.
+	key=/data/dropbear/dropbear_ed25519_host_key
+	rm -f /data/dropbear/dropbear_rsa_host_key /data/dropbear/dropbear_ecdsa_host_key \
+		/data/dropbear/dropbear_dss_host_key
+	if [ ! -s "$key" ]; then
+		rm -f "$key"
+		dropbearkey -t ed25519 -f "$key" >/dev/null 2>&1 || { echo "dropbear: no host key"; return 1; }
+	fi
 	port open
 	printf "Starting dropbear sshd: "
 	start-stop-daemon -S -q -p /var/run/dropbear.pid \
-		--exec /usr/sbin/dropbear -- $DROPBEAR_ARGS -R
+		--exec /usr/sbin/dropbear -- $DROPBEAR_ARGS -r "$key"
 	[ $? = 0 ] && echo "OK" || echo "FAIL"
 }
 

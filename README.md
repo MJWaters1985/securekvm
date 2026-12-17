@@ -44,7 +44,10 @@ ones that are kept.
 
 ## Building (work in progress)
 
-Needs Linux with podman or docker and about 30 GB free.
+Needs podman or docker on an x86-64 or ARM64 Linux host (both build
+byte-identical images), and about 30 GB free on a case-sensitive
+filesystem. On a Mac, build inside a Linux VM: Docker Desktop's sharing
+of Mac folders fails parts of the build now and then.
 
 ```sh
 scripts/in-container.sh scripts/build-image.sh rm1pe     # or rm4pe

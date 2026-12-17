@@ -1,16 +1,22 @@
-# Build environment for SecureKVM. Works with podman or docker.
+# Build environment for SecureKVM. Works with podman or docker, on x86-64
+# (amd64) and ARM64 hosts; both give byte-identical images.
 #
 # Pinned for reproducible builds: the base image by digest (the multi-arch
-# index of debian:12, image date 2026-11-23) and its packages to the
+# index of debian:13, image date 2026-11-23) and its packages to the
 # Debian snapshot of the same date, so every builder gets the same
 # compilers and tools. To move forward, change both together: the image's
 # /etc/apt/sources.list.d/debian.sources names its own snapshot date.
-FROM docker.io/library/debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+FROM docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 ARG SNAPSHOT=20261123T000000Z
 
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 TZ=UTC
-# gcc-12-plugin-dev-aarch64-linux-gnu and libgmp-dev: the kernel's GCC
-# plugins (STACKLEAK) are built against the cross-compiler's plugin headers.
+# The GCC plugin headers and libgmp-dev: the kernel's GCC plugins
+# (STACKLEAK) are built against the compiler's plugin headers. On x86-64
+# that is the cross-compiler's package; on ARM64 the kernel compiler is the
+# native one (the same GCC 14.2.0-19 source), whose headers are
+# gcc-14-plugin-dev.
+# Debian 13, not 12: bookworm's cross-compilers never got the fix for
+# CVE-2023-4039 (AArch64 -fstack-protector), which trixie's GCC 14 has.
 # Packages come from snapshot.debian.org (still checked against Debian's
 # archive keys; old snapshots' Release files are past their Valid-Until).
 RUN sed -i -e "s|^URIs: http://deb.debian.org/debian-security|URIs: http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}|" \
@@ -19,20 +25,29 @@ RUN sed -i -e "s|^URIs: http://deb.debian.org/debian-security|URIs: http://snaps
     && grep -q "snapshot.debian.org/archive/debian/${SNAPSHOT}" /etc/apt/sources.list.d/debian.sources \
     && grep -q "snapshot.debian.org/archive/debian-security/${SNAPSHOT}" /etc/apt/sources.list.d/debian.sources \
     && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/10snapshot \
+    && case "$(dpkg --print-architecture)" in \
+         amd64) plugin=gcc-14-plugin-dev-aarch64-linux-gnu ;; \
+         arm64) plugin=gcc-14-plugin-dev ;; \
+         *) echo "unsupported build host: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+       esac \
     && apt-get update && apt-get install -y --no-install-recommends \
         bc bison build-essential ca-certificates cpio curl device-tree-compiler \
         file flex gcc-aarch64-linux-gnu git kmod libelf-dev libncurses-dev \
         libssl-dev patch perl python3 rsync u-boot-tools unzip wget xz-utils \
         binutils-aarch64-linux-gnu \
-        gcc-12-plugin-dev-aarch64-linux-gnu libgmp-dev \
+        "$plugin" libgmp-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Go toolchain for skvmd (built outside Buildroot's older host-go, with
-# Buildroot's cross-compiler for cgo). Pinned by the checksum on go.dev/dl.
+# Buildroot's cross-compiler for cgo). Pinned by the checksums on go.dev/dl;
+# Go's output does not depend on the host it runs on.
 ARG GO_VERSION=1.27.5
-ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
-RUN curl -fsSL -o /tmp/go.tgz https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz \
-    && echo "${GO_SHA256}  /tmp/go.tgz" | sha256sum -c - \
+ARG GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+ARG GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
+RUN arch=$(dpkg --print-architecture) \
+    && case "$arch" in amd64) sum=${GO_SHA256_AMD64} ;; arm64) sum=${GO_SHA256_ARM64} ;; esac \
+    && curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" \
+    && echo "${sum}  /tmp/go.tgz" | sha256sum -c - \
     && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOFLAGS=-mod=vendor
 

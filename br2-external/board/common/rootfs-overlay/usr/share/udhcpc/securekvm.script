@@ -30,9 +30,10 @@ bound|renew)
     [ -n "$gw" ] && ip route replace default via "$gw" dev "$interface"
     servers=$(cat /run/securekvm/dns-override 2>/dev/null)
     [ -n "$(echo $servers)" ] || servers=$dns
-    : > /tmp/resolv.conf.new
-    for d in $servers; do ok4 "$d" && echo "nameserver $d" >> /tmp/resolv.conf.new; done
-    mv /tmp/resolv.conf.new /tmp/resolv.conf
+    mkdir -p /run/net
+    : > /run/net/resolv.conf.new
+    for d in $servers; do ok4 "$d" && echo "nameserver $d" >> /run/net/resolv.conf.new; done
+    mv /run/net/resolv.conf.new /run/net/resolv.conf
     ;;
 esac
 exit 0

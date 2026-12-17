@@ -38,12 +38,47 @@ From a source review by bcorob (thank you):
   from git, as the image build does, so a stale copy of either file left
   in the checkout can't give the archive a different version or time.
 
+Also fixed:
+
+- The web service's file-system sandbox (Landlock) now covers all of its
+  threads. Landlock and no-new-privs apply to the thread that sets them,
+  and the service already ran on several threads at that point, so some of
+  its threads kept full file-system access; sometimes the service also
+  failed to start once and was restarted. It now sets both on one thread
+  and restarts itself from that thread, so every thread it runs on is
+  restricted, and checks that they hold before going on.
+- SSH uses only its ED25519 host key. Before, a client asking for another
+  key type made the device create and offer an RSA or ECDSA key; any such
+  keys are removed.
+- Settings → Network shows the DNS servers in use: the web service's
+  sandbox did not let it read them.
+
 ### Updates
 
 - Linux 6.1.194 (from 6.1.193).
 - Go 1.27.5, with security fixes in `net/http`, `encoding/json` and
   `mime/multipart`; `golang.org/x/net` 0.65.0, `x/crypto` 0.61.0 and other
   module updates.
+- Buildroot 2026.11 (from 2025.02.20), with its own toolchain now on
+  GCC 16.2, binutils 2.47 and glibc 2.44 (from GCC 13.4, binutils 2.43.1
+  and glibc 2.41). Package updates include BusyBox 1.38.0, Dropbear
+  2026.94, nftables 1.1.7, chrony 4.9, GnuTLS 3.8.14, zstd 1.6.0, Opus
+  1.6.1 and libcap 2.78.
+- The kernel is built with GCC 14.2 (from 12.2): the build container moved
+  to Debian 13. Debian 12's cross-compiler lacked the fix for
+  CVE-2023-4039, which left `-fstack-protector` without effect for
+  variable-sized stack data on 64-bit ARM. The kernel doesn't use
+  variable-length arrays, so the practical exposure was small.
+
+### Building
+
+- The build container is Debian 13, and builds on ARM64 hosts as well as
+  x86-64 ones. Both give byte-identical images. `in-container.sh` stops
+  with a clear message when the tree is on a case-insensitive filesystem,
+  such as a default macOS volume.
+- The build container gets a fixed open-files limit. Docker on Debian 13
+  gives containers an effectively unlimited one, and glibc's build then
+  looped forever on a failed step.
 
 ## 0.1.0 (2026-12-04)
 
