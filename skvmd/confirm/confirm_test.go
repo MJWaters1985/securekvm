@@ -26,7 +26,7 @@ func newTest(t *testing.T) (*Confirmer, *rec, *time.Time) {
 
 func TestPressRunsTheWaitingChange(t *testing.T) {
 	c, r, _ := newTest(t)
-	if c.Press() {
+	if c.Press("") {
 		t.Fatal("a press with nothing waiting did something")
 	}
 	runs := 0
@@ -40,10 +40,10 @@ func TestPressRunsTheWaitingChange(t *testing.T) {
 	if len(r.notes) != 1 || r.notes[0] != "add SSH key SHA256:x" {
 		t.Fatalf("display not told: %q", r.notes)
 	}
-	if !c.Press() || runs != 1 {
+	if !c.Press(st.ID) || runs != 1 {
 		t.Fatal("press did not run it")
 	}
-	if c.Press() || runs != 1 {
+	if c.Press(st.ID) || runs != 1 {
 		t.Fatal("a second press ran it again")
 	}
 	got, ok := c.Lookup(st.ID)
@@ -69,7 +69,7 @@ func TestExpireCancelReplaceFail(t *testing.T) {
 	st := c.Request("ssh.rootpw", "set the root password", "", func() (any, error) { ran = true; return nil, nil })
 	*now = now.Add(Window)
 	c.Tick()
-	if c.Waiting() || c.Press() || ran {
+	if c.Waiting() || c.Press(st.ID) || ran {
 		t.Fatal("ran after the window closed")
 	}
 	if got, _ := c.Lookup(st.ID); got.State != StateExpired {
@@ -81,7 +81,13 @@ func TestExpireCancelReplaceFail(t *testing.T) {
 	if _, ok := c.Lookup(a.ID); ok {
 		t.Fatal("replaced change still visible")
 	}
-	if !c.Press() || ran {
+	if c.Press(a.ID) || ran {
+		t.Fatal("a press begun for the replaced change did something")
+	}
+	if id, sum := c.Current(); id != b.ID || sum != "turn SSH on" {
+		t.Fatalf("current: %q %q", id, sum)
+	}
+	if !c.Press(b.ID) || ran {
 		t.Fatal("press ran the replaced change, or nothing")
 	}
 	if got, _ := c.Lookup(b.ID); got.State != StateFailed || got.Error != "no key" {
@@ -90,7 +96,7 @@ func TestExpireCancelReplaceFail(t *testing.T) {
 
 	d := c.Request("ssh.auth", "turn SSH on", "", func() (any, error) { ran = true; return nil, nil })
 	c.Cancel(d.ID)
-	if c.Press() || ran {
+	if c.Press(d.ID) || ran {
 		t.Fatal("cancelled change ran")
 	}
 	for _, ev := range []string{"confirm_expired", "confirm_replaced", "confirm_failed", "confirm_cancelled"} {
@@ -101,5 +107,32 @@ func TestExpireCancelReplaceFail(t *testing.T) {
 		if !found {
 			t.Errorf("no %s in the audit log %q", ev, r.events)
 		}
+	}
+}
+
+func TestPINInsteadOfButton(t *testing.T) {
+	c, r, _ := newTest(t)
+	runs := 0
+	run := func() (any, error) { runs++; return nil, nil }
+	c.Request("ssh.auth", "turn SSH on", "", run)
+	st := c.RequestPIN("lock.off", "turn the PIN lock off", "", run)
+	if !st.PIN || !c.Waiting() {
+		t.Fatalf("%+v", st)
+	}
+	if got := r.notes[len(r.notes)-1]; got != "" {
+		t.Errorf("the display asks for the button: %q", got)
+	}
+	if id, _ := c.Current(); id != "" {
+		t.Error("offered to the button")
+	}
+	if c.Press(st.ID) || runs != 0 {
+		t.Fatal("the button confirmed what needs the PIN")
+	}
+	if !c.Approve(st.ID) || runs != 1 {
+		t.Fatal("the PIN did not confirm it")
+	}
+	st = c.Request("ssh.auth", "turn SSH on", "", run)
+	if c.Approve(st.ID) || runs != 1 {
+		t.Fatal("the PIN confirmed what needs the button")
 	}
 }

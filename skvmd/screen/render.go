@@ -15,6 +15,7 @@ import (
 	"golang.org/x/image/font/gofont/gomedium"
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -38,6 +39,10 @@ var (
 	medium, regular *opentype.Font
 	faceMu          sync.Mutex
 	faces           = map[faceKey]font.Face{}
+
+	// drawMu: a font.Face can't be used by two goroutines at once, and the
+	// display's own loop and the PIN lock both draw pages.
+	drawMu sync.Mutex
 )
 
 type faceKey struct {
@@ -68,6 +73,19 @@ func face(bold bool, size float64) font.Face {
 	return f
 }
 
+// CanShow reports whether the display's font has every character of s, and
+// the first one it lacks.
+func CanShow(s string) (rune, bool) {
+	face(true, 56) // loads the fonts
+	var buf sfnt.Buffer
+	for _, r := range s {
+		if i, err := medium.GlyphIndex(&buf, r); err != nil || i == 0 {
+			return r, false
+		}
+	}
+	return 0, true
+}
+
 // line is one line of text: the largest size up to Size that fits the width.
 type line struct {
 	Text  string
@@ -88,6 +106,8 @@ func (l line) fit() (font.Face, int) {
 
 // page draws lines centred, as a block, on a black landscape page.
 func page(lines ...line) *image.RGBA {
+	drawMu.Lock()
+	defer drawMu.Unlock()
 	img := image.NewRGBA(image.Rect(0, 0, Width, Height))
 	draw.Draw(img, img.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
 	type placed struct {
@@ -137,10 +157,20 @@ func Clock(clock, date string) *image.RGBA {
 	return page(line{clock, size, true, fg}, line{date, 30, false, subtle})
 }
 
-// Confirm asks for a press of the reset button to confirm a change, and
+// Message is a short message with a smaller line below it.
+func Message(title, sub string) *image.RGBA {
+	return page(line{title, 56, true, fg}, line{sub, 28, false, subtle})
+}
+
+// Confirm asks the owner to hold the front button to confirm a change, and
 // says which change (privd's confirmer).
 func Confirm(summary string) *image.RGBA {
-	return page(line{"Press reset to confirm:", 40, true, fg}, line{summary, 28, false, fg})
+	return page(line{"Hold the button 3 s to confirm:", 40, true, fg}, line{summary, 28, false, fg})
+}
+
+// ConfirmLocked is Confirm while the device is locked (skvmd/pinlock).
+func ConfirmLocked(summary string) *image.RGBA {
+	return page(line{"Touch to unlock, then confirm:", 40, true, fg}, line{summary, 28, false, fg})
 }
 
 // ToPanel turns a landscape page a quarter clockwise into the panel's

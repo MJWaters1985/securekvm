@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"skvmd/confirm"
+	"skvmd/pinlock"
 	"skvmd/priv"
 	"skvmd/settings"
 )
@@ -71,7 +72,8 @@ func (p *privAPI) RemoveSSHKey(fingerprint string) (gone settings.SSHKey, err er
 
 // confirmArgs is a root-level change for privd to hold until the reset
 // button is pressed (skvmd/confirm): Op is ssh.auth, ssh.keys.add, ssh.rootpw
-// or settings.reset, with that change's fields.
+// or settings.reset, with that change's fields. lock.set and lock.off wait
+// for the PIN on the front screen instead (skvmd/pinlock).
 type confirmArgs struct {
 	Op           string `json:"op"`
 	From         string `json:"from"`
@@ -80,6 +82,7 @@ type confirmArgs struct {
 	Pubkey       bool   `json:"pubkey,omitempty"`
 	Text         string `json:"text,omitempty"`
 	RootPassword string `json:"rootPassword,omitempty"`
+	PIN          string `json:"pin,omitempty"`
 }
 
 func (p *privAPI) RequestConfirm(a confirmArgs) (st confirm.Status, err error) {
@@ -112,6 +115,34 @@ func (p *privAPI) LEDReady() error      { return p.c.Call("led.ready", nil, nil)
 func (p *privAPI) SetSwitchPort(port int) (redetect bool, err error) {
 	err = p.c.Call("switch.set", map[string]int{"port": port}, &redetect)
 	return
+}
+
+// WaitSwitch waits for a computer chosen with the front button; 0 for none yet.
+func (p *privAPI) WaitSwitch() (port int, err error) {
+	err = p.c.Call("switch.wait", nil, &port)
+	return
+}
+
+func (p *privAPI) SwitchNames() (names []string) { p.get("switch.names.get", &names); return }
+func (p *privAPI) SetSwitchNames(names []string) error {
+	return p.c.Call("switch.names.set", names, nil)
+}
+
+func (p *privAPI) Button() (s buttonState) { p.get("button.get", &s); return }
+func (p *privAPI) SetButtonSwitch(on bool) error {
+	return p.c.Call("button.set", map[string]bool{"on": on}, nil)
+}
+
+func (p *privAPI) Lock() (s pinlock.Status) { p.get("lock.get", &s); return }
+func (p *privAPI) LockNow() error           { return p.c.Call("lock.now", nil, nil) }
+func (p *privAPI) SetLockTimeout(minutes int) error {
+	return p.c.Call("lock.timeout", map[string]int{"minutes": minutes}, nil)
+}
+
+// ReportViewers says whether someone watches remotely: the output for a
+// monitor on the KVM can't be off then.
+func (p *privAPI) ReportViewers(on bool) error {
+	return p.c.Call("lock.viewers", map[string]bool{"on": on}, nil)
 }
 
 func (p *privAPI) Display() (s settings.DisplayState) { p.get("display.get", &s); return }

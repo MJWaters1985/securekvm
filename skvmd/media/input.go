@@ -138,7 +138,9 @@ type Follower struct {
 	subdev string
 	mode   Mode
 	check  time.Time
+	seen   bool      // the input was usable since the capture was opened
 	lost   bool      // the input was lost since the capture was opened
+	gone   bool      // the last mode check found no input
 	quiet  time.Time // when frames stopped (zero while they arrive)
 	signal bool      // the last mode check found a usable input
 }
@@ -146,10 +148,10 @@ type Follower struct {
 // OpenFollower opens capture at the input's current mode (fallback when the
 // mode cannot be read, e.g. no signal yet).
 func OpenFollower(dev, subdev string, fallback Mode, baseBitrate int) (*Follower, error) {
-	mode, err := QueryInput(subdev)
-	if err != nil {
-		if !errors.Is(err, ErrNoSignal) {
-			return nil, err
+	mode, qerr := QueryInput(subdev)
+	if qerr != nil {
+		if !errors.Is(qerr, ErrNoSignal) {
+			return nil, qerr
 		}
 		mode = fallback
 	}
@@ -157,7 +159,7 @@ func OpenFollower(dev, subdev string, fallback Mode, baseBitrate int) (*Follower
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", mode, err)
 	}
-	return &Follower{Encoder: enc, subdev: subdev, mode: mode, check: time.Now().Add(time.Second)}, nil
+	return &Follower{Encoder: enc, subdev: subdev, mode: mode, seen: qerr == nil, check: time.Now().Add(time.Second)}, nil
 }
 
 // Mode is the mode the capture was opened at.
@@ -175,6 +177,8 @@ func (f *Follower) Next(timeout time.Duration, forceIDR bool) ([]byte, bool, boo
 		f.check = now.Add(time.Second)
 		m, err := QueryInput(f.subdev)
 		f.signal = err == nil
+		f.gone = errors.Is(err, ErrNoSignal)
+		f.seen = f.seen || f.signal
 		switch {
 		case errors.Is(err, ErrNoSignal):
 			f.lost = true
@@ -187,6 +191,11 @@ func (f *Follower) Next(timeout time.Duration, forceIDR bool) ([]byte, bool, boo
 		}
 	}
 	au, key, ok, err := f.Encoder.Next(timeout, forceIDR)
+	if err == nil && ok && f.gone && f.seen {
+		// What the capture still delivers after the input went away isn't
+		// the selected computer's picture.
+		return nil, false, false, nil
+	}
 	if err != nil || ok {
 		f.quiet = time.Time{}
 		return au, key, ok, err

@@ -1,12 +1,12 @@
 # Pinned upstream sources. Update deliberately, one at a time, and record why.
 # Format: NAME URL REF
 rockchip_kernel  https://github.com/rockchip-linux/kernel           77168c8d5ab82399f65a80e9f807b50ba37cf483
-buildroot        https://gitlab.com/buildroot.org/buildroot.git    2026.11
+buildroot        https://gitlab.com/buildroot.org/buildroot.git    d315b345a1b68487e7ebac9fb7be0949d57ec327
 # rockchip_kernel: branch develop-6.1 (6.1.172, 2026-07-29). The RM1PE board
 # files (kernel/dts, kernel/rm1pe_defconfig) come from gl-inet/kernel-6.1 at
 # 72f030f46063a2b69395f73d0ac9d28081dd0dfc and are kept in this repository.
-# The kernel is brought to 6.1.195 by the upstream stable merge in
-# kernel/stable/ (2026-12-17: the stable fixes since 6.1.172).
+# The kernel is brought to 6.1.196 by the upstream stable merge in
+# kernel/stable/ (2026-12-24: the stable fixes since 6.1.172).
 # Why 6.1 and not newer: mainline Linux has no RV1126B support, and GL's
 # board files, the capture path (rkcif, LT6911C) and our own drivers and
 # patches (kernel/drivers, kernel/patches) are written and tested against
@@ -14,9 +14,11 @@ buildroot        https://gitlab.com/buildroot.org/buildroot.git    2026.11
 # RV1126B too; moving to it is a port of all of the above and a full
 # retest, planned separately. 6.1 is a long-term kernel (stable fixes
 # until December 2027).
-# buildroot: 2026.11 (2026-12-03), the newest release, for current
-# packages and security fixes. Its bug-fix releases (2026.11.x) run until
-# about March 2027; then move to the next release. Not 2026.02: despite
+# buildroot: the 2026.11.x branch at 2026-12-23: 2026.11 (2026-12-03), the
+# newest release, plus fixes that no release has yet (security updates of
+# dropbear and glibc). Move to 2026.11.1 when it is out. The bug-fix
+# releases (2026.11.x) run until about March 2027; then move to the next
+# release. Not 2026.02: despite
 # being a February release, its branch stopped at 2026.02.3 (2026-06-16).
 # Not 2025.02.x: maintained, but older (GCC 14 at most, glibc 2.41).
 # Buildroot builds its own glibc toolchain, so glibc follows the

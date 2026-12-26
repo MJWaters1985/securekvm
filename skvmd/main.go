@@ -45,6 +45,7 @@ import (
 	"skvmd/priv"
 	"skvmd/redirect"
 	"skvmd/sandbox"
+	"skvmd/settings"
 	"skvmd/stream"
 	"skvmd/vmedia"
 )
@@ -201,6 +202,7 @@ func serve(args []string) {
 		logger.Fatal(err)
 	}
 	var hidDev *hid.Device
+	var typer *hid.Typer
 	if *enableHID {
 		// privd sets up the gadget and mdev then gives the nodes to group
 		// skvm, so allow a moment; video keeps working without them.
@@ -213,16 +215,15 @@ func serve(args []string) {
 			logger.Printf("usb hid: %v (keyboard/mouse disabled)", err)
 		} else {
 			defer dev.Close()
-			hub.SetInput(func(m []byte) error { return hid.Dispatch(dev, m) }, dev.ReleaseAll)
+			typer = hid.NewTyper(dev)
+			hub.SetInput(typer.Live, dev.ReleaseAll)
 			logger.Print("usb hid: keyboard and mouse ready")
 			hidDev = dev
 		}
 	}
 	var gadget vmedia.Gadget = noGadget{}
-	var typer *hid.Typer
 	if hidDev != nil {
 		gadget = privGadget{p: p, dev: hidDev}
-		typer = hid.NewTyper(hidDev)
 	}
 	vmStore := vmedia.Open(*mediaDir, gadget)
 	if !vmStore.Available() {
@@ -269,11 +270,16 @@ func serve(args []string) {
 		}
 		return m.String()
 	}
-	srv := newServer(*listen, &server{
+	handlers := &server{
 		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
 		priv: p, redirect: redir, enroll: enroll.New(), media: vmStore,
 		inputMode: inputMode, legal: legal, typer: typer,
-	})
+	}
+	srv := newServer(*listen, handlers)
+	if sw, _ := settings.Switch(); sw.Present {
+		go handlers.followButton()
+		go handlers.reportViewers()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {

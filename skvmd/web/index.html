@@ -18,7 +18,7 @@
 <header>
   <span class="brand">SecureKVM</span>
   <span id="status" class="status" aria-live="polite"></span>
-  <span id="ports" class="ports" role="group" aria-label="Computer" hidden></span>
+  <select id="port-select" aria-label="Computer" title="Computer" hidden></select>
   <button id="sound-btn" type="button" aria-pressed="false" hidden>Sound off</button>
   <button id="keys-btn" type="button" popovertarget="keys-menu" hidden>Keys</button>
   <button id="paste-btn" type="button" hidden>Paste text</button>
@@ -377,6 +377,47 @@
             <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
           </div>
 
+          <form id="names-form" autocomplete="off" hidden>
+            <h2>Computers</h2>
+            <p class="muted small">Names for the computers on the KVM's four inputs, shown in the viewer's menu and on the
+              KVM's own screen. Up to 24 characters; leave one empty to use its number.</p>
+            <div class="form-grid" id="names-grid"></div>
+            <p class="row"><button type="submit">Save</button> <span id="names-msg" class="muted small" role="status"></span></p>
+          </form>
+
+          <div id="button-row" hidden>
+            <h2>Front button</h2>
+            <label class="check"><input type="checkbox" id="button-switch"> A tap changes to the next computer</label>
+            <span id="button-msg" class="muted small" role="status"></span>
+            <p class="muted small">Computers with neither video nor USB connected are skipped. Several quick taps move
+              on by as many. Holding the button for 3 to 8 seconds confirms a change that waits for it, and for
+              10 seconds resets all settings, whatever this is set to.</p>
+          </div>
+
+          <form id="lock-form" autocomplete="off" hidden>
+            <h2>PIN lock</h2>
+            <p class="muted small">Locks the KVM for people at the device. While it is locked, the front button changes
+              nothing, and the keyboard, mouse and monitor plugged into the KVM are off, until the PIN is typed on the
+              KVM's screen. This web page keeps working. It locks whenever the KVM starts.</p>
+            <p id="lock-state"></p>
+            <div class="form-grid">
+              <label for="lock-pin" id="lock-pin-label">PIN</label>
+              <input type="password" id="lock-pin" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8"
+                autocomplete="off" title="4 to 8 digits" required>
+              <label for="lock-timeout">Lock by itself</label>
+              <select id="lock-timeout"></select>
+            </div>
+            <p class="row"><button type="submit" id="lock-set">Turn on</button>
+              <button type="button" id="lock-now" class="secondary">Lock now</button>
+              <button type="button" id="lock-off" class="danger">Turn off</button>
+              <span id="lock-msg" class="muted small" role="status"></span></p>
+            <p class="muted small">Turning the lock on, changing the PIN and turning it off need the PIN typed on the
+              KVM's screen, so be at the KVM. The KVM can't tell when its keyboard is in use: only touching its screen
+              or pressing its button counts, and the screen warns before it locks. During a remote session the monitor on
+              a locked KVM still shows the computer, as this hardware can't turn it off then. If you forget the PIN,
+              holding the button for 10 seconds deletes all settings, the PIN included.</p>
+          </form>
+
           <form id="screen-form" hidden>
             <h2>Front display</h2>
             <p class="muted small">The screen on the device shows "SecureKVM" while it starts, then the date and time
@@ -442,8 +483,8 @@
           <p class="muted small">Deletes every setting: the web password and two-factor login, SSH keys and the root
             password, network and time settings, and the HTTPS certificate. The audit log and virtual-media images
             are kept. The device then restarts into first-run setup, which stays open for 15 minutes; it uses DHCP
-            again, so its address may change. Holding the reset button for 10 seconds does the same (the LED
-            blinks while it counts).</p>
+            again, so its address may change. Holding the button on the device for 10 seconds does the same (the
+            LED blinks, or the front screen says so, while it counts).</p>
           <form id="reset-form" class="inline-form">
             <input type="password" id="reset-pw" autocomplete="current-password" placeholder="Web password" required>
             <input id="reset-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
@@ -489,6 +530,11 @@
 
   <section id="viewer" hidden>
     <video id="screen" autoplay muted playsinline></video>
+    <!-- covers the last picture, which the browser keeps when no new one comes -->
+    <div id="no-picture" class="no-picture" role="status" hidden>
+      <p id="no-picture-text"></p>
+      <p id="no-picture-sub" class="small"></p>
+    </div>
     <p id="hint" class="hint" hidden>Click the screen to use keyboard and mouse</p>
     <div id="switching" class="switching" hidden role="status" aria-live="polite">
       <div class="spinner" aria-hidden="true"></div>
@@ -525,9 +571,13 @@
   <dialog id="confirm-dlg" aria-labelledby="confirm-dlg-title">
     <form method="dialog">
       <h2 id="confirm-dlg-title">Confirm on the device</h2>
-      <p>Press the <strong>reset button</strong> on the KVM briefly (under 3 seconds) to confirm:</p>
+      <p id="confirm-dlg-press">Press the <strong>reset button</strong> on the KVM briefly (under 3 seconds) to confirm:</p>
+      <p id="confirm-dlg-hold" hidden>Hold the <strong>button on the front</strong> of the KVM for 3 seconds, until its
+        screen says "Let go to confirm", and let go:</p>
+      <p id="confirm-dlg-pin" hidden>Type the PIN on the <strong>KVM's screen</strong>, which says what for:</p>
       <p><strong id="confirm-dlg-summary"></strong></p>
-      <p class="muted small">This change gives root access, so it takes effect only with a press on the
+      <p id="confirm-dlg-locked" hidden>If the KVM is locked, touch its screen and unlock it first.</p>
+      <p id="confirm-dlg-why" class="muted small">This change gives root access, so it takes effect only with a press on the
         device itself. The status light is blue while it waits; on the GL-RM4PE the front screen shows the
         same change, so check that it matches. Holding the button for 10 seconds still resets all settings.</p>
       <p id="confirm-dlg-time" class="muted small" role="status"></p>

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,8 @@ var (
 	// How long the USB device port stays disconnected while the switch
 	// moves it, so the computers on both ports see an unplug.
 	switchUSBGap = 300 * time.Millisecond
+	// One switch at a time: the web page and the front button can both ask.
+	switchMu sync.Mutex
 )
 
 // SwitchPorts is the number of ports on the switch.
@@ -42,6 +45,9 @@ type SwitchState struct {
 	Present bool         `json:"present"`
 	Port    int          `json:"port,omitempty"`
 	Ports   []SwitchPort `json:"ports,omitempty"`
+	// Names are the owner's names, one per port. Switch leaves them out:
+	// only the root helper can read them (SwitchNames).
+	Names []string `json:"names,omitempty"`
 }
 
 func switchDir() string {
@@ -104,6 +110,8 @@ func SetSwitchPort(port int) (redetect bool, err error) {
 	if d == "" {
 		return false, errors.New("this device has no port switch")
 	}
+	switchMu.Lock()
+	defer switchMu.Unlock()
 	redetect, err = applyEDID(port, false)
 	if err != nil {
 		return false, err

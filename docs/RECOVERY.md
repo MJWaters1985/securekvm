@@ -24,8 +24,9 @@ none of the manual steps has been tried on one yet.
 
 ## Locked out, device working
 
-- **Forgotten web password or lost authenticator:** hold the reset button
-  for 10 seconds (on the RM1PE the LED blinks while it counts). This deletes every
+- **Forgotten web password or lost authenticator:** hold the button on
+  the device for 10 seconds (the RM1PE's LED blinks and the RM4PE's screen
+  says so while it counts). This deletes every
   setting, including the network settings, and restarts into first-run
   setup, which stays open for 15 minutes. Virtual-media images and the
   audit log are kept.

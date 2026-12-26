@@ -26,6 +26,7 @@ import (
 	"skvmd/certs"
 	"skvmd/enroll"
 	"skvmd/hid"
+	"skvmd/pinlock"
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
@@ -133,6 +134,12 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/timezone", s.requireAuth(s.handleSetTimezone))
 	mux.HandleFunc("POST /api/settings/screen", s.requireAuth(s.handleSetScreen))
 	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
+	mux.HandleFunc("POST /api/settings/computers", s.requireAuth(s.handleSetComputers))
+	mux.HandleFunc("POST /api/settings/button", s.requireAuth(s.handleSetButton))
+	mux.HandleFunc("POST /api/settings/lock/pin", s.requireAuth(s.handleLockPIN))
+	mux.HandleFunc("POST /api/settings/lock/off", s.requireAuth(s.handleLockOff))
+	mux.HandleFunc("POST /api/settings/lock/timeout", s.requireAuth(s.handleLockTimeout))
+	mux.HandleFunc("POST /api/settings/lock/now", s.requireAuth(s.handleLockNow))
 	mux.HandleFunc("POST /api/settings/reset", s.requireAuth(s.handleReset))
 	mux.HandleFunc("PUT /api/settings/firmware", s.requireAuth(s.handleFirmwareUpload))
 	mux.HandleFunc("POST /api/settings/firmware/install", s.requireAuth(s.handleFirmwareInstall))
@@ -374,7 +381,7 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	st := map[string]any{"video": s.hub.Status(), "audio": s.hub.AudioStatus(),
 		"viewers": s.hub.Viewers()}
 	// RM4PE: the port selector follows which ports have a computer.
-	if sw, err := settings.Switch(); err != nil {
+	if sw, err := s.switchState(); err != nil {
 		s.log.Printf("port switch: %v", err)
 	} else if sw.Present {
 		st["switch"] = sw
@@ -442,6 +449,9 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"system":   s.priv.System(),
 		"firmware": s.firmwareInfo(),
 		"led":      s.priv.LED(),
+		"button":   s.priv.Button(),
+		"lock":     s.priv.Lock(),
+		"names":    s.priv.SwitchNames(),
 		"screen":   s.priv.Screen(),
 	})
 }
@@ -751,10 +761,158 @@ func (s *server) handleSetLED(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *server) handleSetButton(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Switch bool `json:"switch"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.priv.SetButtonSwitch(req.Switch); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	state := "a tap does nothing"
+	if req.Switch {
+		state = "a tap changes computers"
+	}
+	s.audit.Record("settings_button", clientAddr(r), state)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- PIN lock (skvmd/pinlock) ----
+
+// handleLockPIN turns the lock on or changes its PIN, once the PIN has been
+// typed on the device.
+func (s *server) handleLockPIN(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PIN string `json:"pin"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	s.requestConfirm(w, r, confirmArgs{Op: "lock.set", PIN: req.PIN})
+}
+
+func (s *server) handleLockOff(w http.ResponseWriter, r *http.Request) {
+	s.requestConfirm(w, r, confirmArgs{Op: "lock.off"})
+}
+
+func (s *server) handleLockTimeout(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Minutes int `json:"minutes"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.priv.SetLockTimeout(req.Minutes); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	detail := "the device doesn't lock by itself"
+	if req.Minutes > 0 {
+		detail = fmt.Sprintf("the device locks after %d minutes", req.Minutes)
+	}
+	s.audit.Record("settings_lock", clientAddr(r), detail)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleLockNow(w http.ResponseWriter, r *http.Request) {
+	if err := s.priv.LockNow(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("lock_requested", clientAddr(r), "")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// reportViewers tells the root helper whether someone watches, at once when
+// that changes and well within pinlock.Lease while it lasts.
+func (s *server) reportViewers() {
+	var last bool
+	var sent time.Time
+	for range time.Tick(200 * time.Millisecond) {
+		on := s.hub.Viewers() > 0
+		if on == last && (!on || time.Since(sent) < pinlock.Lease/4) {
+			continue
+		}
+		if err := s.priv.ReportViewers(on); err != nil {
+			time.Sleep(time.Second) // privd is restarting
+			continue
+		}
+		last, sent = on, time.Now()
+	}
+}
+
+// handleSetComputers names the computers on the port switch.
+func (s *server) handleSetComputers(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Names []string `json:"names"`
+	}
+	if !readJSON(w, r, 4<<10, &req) {
+		return
+	}
+	if err := s.priv.SetSwitchNames(req.Names); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	names := s.priv.SwitchNames()
+	labels := make([]string, len(names))
+	for i := range names {
+		labels[i] = portLabel(names, i+1)
+	}
+	s.audit.Record("settings_computers", clientAddr(r), strings.Join(labels, ", "))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "names": names})
+}
+
 // ---- port switch (RM4PE) ----
 
-func (s *server) handleSwitch(w http.ResponseWriter, r *http.Request) {
+// switchState is the port switch with the computers' names.
+func (s *server) switchState() (settings.SwitchState, error) {
 	st, err := settings.Switch()
+	if err == nil && st.Present {
+		st.Names = s.priv.SwitchNames()
+	}
+	return st, err
+}
+
+// inputHold is how long viewers' keys and clicks, pastes and combinations
+// stay blocked after a switch: until a viewer can see that it is another
+// computer.
+const inputHold = 2 * time.Second
+
+// switchTo connects the screen, keyboard and mouse to another computer. A
+// paste or key combination still being typed ends first, so the rest of it
+// doesn't go to the new computer.
+func (s *server) switchTo(port int) (redetect bool, err error) {
+	if s.typer != nil {
+		s.typer.Stop()
+		defer s.typer.Resume(inputHold)
+	}
+	return s.priv.SetSwitchPort(port)
+}
+
+// followButton makes the switches chosen with the button on the device.
+func (s *server) followButton() {
+	for {
+		port, err := s.priv.WaitSwitch()
+		if err != nil {
+			time.Sleep(time.Second) // privd is restarting
+			continue
+		}
+		if port == 0 {
+			continue
+		}
+		if _, err := s.switchTo(port); err != nil {
+			s.log.Printf("port switch: %v", err)
+			continue
+		}
+		s.audit.Record("port_switched", "", portByButton(s.priv.SwitchNames(), port))
+	}
+}
+
+func (s *server) handleSwitch(w http.ResponseWriter, r *http.Request) {
+	st, err := s.switchState()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -773,12 +931,12 @@ func (s *server) handleSetSwitch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("port must be 1 to %d", settings.SwitchPorts))
 		return
 	}
-	redetect, err := s.priv.SetSwitchPort(req.Port)
+	redetect, err := s.switchTo(req.Port)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.audit.Record("port_switched", clientAddr(r), fmt.Sprintf("port %d", req.Port))
+	s.audit.Record("port_switched", clientAddr(r), portLabel(s.priv.SwitchNames(), req.Port))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "redetect": redetect})
 }
 
@@ -1139,7 +1297,7 @@ func (s *server) handleType(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, hid.ErrBusy) {
+		if errors.Is(err, hid.ErrBusy) || errors.Is(err, hid.ErrSwitching) {
 			code = http.StatusConflict
 		}
 		writeErr(w, code, err.Error())
@@ -1174,7 +1332,7 @@ func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 	if err := s.typer.Combo(usages); err != nil {
 		code := http.StatusBadRequest
 		switch {
-		case errors.Is(err, hid.ErrBusy):
+		case errors.Is(err, hid.ErrBusy), errors.Is(err, hid.ErrSwitching):
 			code = http.StatusConflict
 		case hid.ValidCombo(usages) == nil:
 			code = http.StatusServiceUnavailable // the computer isn't reading input

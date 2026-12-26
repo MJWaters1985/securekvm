@@ -13,7 +13,7 @@
 #                                drivers and patches, the stable merge, the
 #                                Buildroot external tree, skvmd and its
 #                                vendored Go modules, the build scripts)
-#   buildroot-<tag>.tar.xz       Buildroot at the pinned tag (legal-info
+#   buildroot-<ref>.tar.xz       Buildroot at the pinned commit (legal-info
 #                                doesn't save it)
 #   linux-rockchip-<commit>.tar.xz  the pinned rockchip-linux/kernel commit
 #   legal-info/sources/          every target package's source and patches
@@ -59,8 +59,7 @@ rm -rf "$S/repo.tar" "$S/meta"
 
 # Pinned Buildroot and kernel, exactly as fetched (before any patches).
 br=$(lock_field buildroot 3)
-grep -q "^export BR2_VERSION := $br\$" work/buildroot/Makefile ||
-    { echo "source-bundle: work/buildroot is not at $br" >&2; exit 1; }
+check_buildroot work/buildroot
 git -C work/buildroot archive --prefix="buildroot-$br/" HEAD | xz -9 -T1 > "$S/buildroot-$br.tar.xz"
 kc=$(lock_field rockchip_kernel 3)
 [ "$(git -C work/kernel rev-parse HEAD)" = "$kc" ] ||

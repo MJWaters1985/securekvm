@@ -3,6 +3,7 @@
 package screen
 
 import (
+	"image"
 	"log"
 	"os"
 	"path/filepath"
@@ -21,13 +22,22 @@ import (
 type Screen struct {
 	poke   chan struct{}
 	ready  atomic.Bool
-	prompt atomic.Value // string: a change waiting for the reset button
+	prompt atomic.Value // string: a change waiting for the button
+	msg    atomic.Pointer[message]
+	page   atomic.Pointer[customPage]
+	locked atomic.Bool
 	log    *log.Logger
 
 	ctlPath  string // the controller driver's status, "" if none
 	ctlWoken bool   // the display was restarted to start the controller
 	mu       sync.Mutex
 	ctl      *Controller // last read
+}
+
+// message is shown over everything else until its time is up.
+type message struct {
+	title, sub string
+	until      time.Time
 }
 
 // clockValid: before the clock is set (no RTC; NTP not synced yet) the time
@@ -61,13 +71,59 @@ func (s *Screen) Refresh() {
 	}
 }
 
-// Prompt shows a change waiting for the reset button ("" for none): the
-// owner checks on the device itself what the press will confirm.
+// Message shows a short message for d; an empty title ends it.
+func (s *Screen) Message(title, sub string, d time.Duration) {
+	if s == nil {
+		return
+	}
+	if title == "" {
+		s.msg.Store(nil)
+	} else {
+		s.msg.Store(&message{title, sub, time.Now().Add(d)})
+	}
+	s.Refresh()
+}
+
+// Prompt shows a change waiting for the button ("" for none): the owner
+// checks on the device itself what the press will confirm. It ends a
+// message.
 func (s *Screen) Prompt(summary string) {
 	if s == nil {
 		return
 	}
+	s.msg.Store(nil)
 	s.prompt.Store(summary)
+	s.Refresh()
+}
+
+// customPage is shown in place of the clock or a prompt; id tells pages
+// apart.
+type customPage struct {
+	id  string
+	img *image.RGBA
+}
+
+// Locked marks the clock while the device is locked, and says so when a
+// change waits for the button.
+func (s *Screen) Locked(on bool) {
+	if s == nil {
+		return
+	}
+	s.locked.Store(on)
+	s.Refresh()
+}
+
+// Page shows img in place of the clock or a prompt until it is called with nil. id
+// changes when the picture does.
+func (s *Screen) Page(id string, img *image.RGBA) {
+	if s == nil {
+		return
+	}
+	if img == nil {
+		s.page.Store(nil)
+	} else {
+		s.page.Store(&customPage{id, img})
+	}
 	s.Refresh()
 }
 
@@ -175,7 +231,22 @@ func (s *Screen) run(d *Display) {
 			draw func() error
 		)
 		prompt := s.prompt.Load().(string)
+		msg := s.msg.Load()
+		page := s.page.Load()
+		locked := s.locked.Load()
+		if msg != nil && !time.Now().Before(msg.until) {
+			msg = nil
+		}
 		switch {
+		case msg != nil:
+			text = "message\n" + msg.title + "\n" + msg.sub
+			draw = func() error { return d.Show(ToPanel(Message(msg.title, msg.sub))) }
+		case page != nil:
+			text = "page\n" + page.id
+			draw = func() error { return d.Show(ToPanel(page.img)) }
+		case prompt != "" && locked:
+			text = "unlock\n" + prompt
+			draw = func() error { return d.Show(ToPanel(ConfirmLocked(prompt))) }
 		case prompt != "":
 			text = "confirm\n" + prompt
 			draw = func() error { return d.Show(ToPanel(Confirm(prompt))) }
@@ -187,6 +258,9 @@ func (s *Screen) run(d *Display) {
 			draw = func() error { return d.Show(ToPanel(Splash("Waiting for the time"))) }
 		default:
 			c, dt := cfg.Texts(now)
+			if locked {
+				dt = strings.TrimPrefix(dt+" · Locked", " · ")
+			}
 			text = c + "\n" + dt
 			draw = func() error { return d.Show(ToPanel(Clock(c, dt))) }
 		}
@@ -205,7 +279,7 @@ func (s *Screen) run(d *Display) {
 		if clockValid(now) && prompt == "" {
 			level = cfg.LevelAt(now)
 		}
-		if prompt != "" && level < 50 { // readable even while dimmed or off
+		if (prompt != "" || msg != nil || page != nil) && level < 50 { // readable even while dimmed or off
 			level = 50
 		}
 		if level != lastLevel && bl.set(level) == nil {
@@ -219,6 +293,9 @@ func (s *Screen) run(d *Display) {
 		wait := now.Truncate(step).Add(step).Sub(time.Now().In(now.Location())) + 5*time.Millisecond
 		if s.ctlPath != "" && wait > controllerCheckEvery {
 			wait = controllerCheckEvery
+		}
+		if msg != nil {
+			wait = max(0, min(wait, time.Until(msg.until)))
 		}
 		select {
 		case <-s.poke:

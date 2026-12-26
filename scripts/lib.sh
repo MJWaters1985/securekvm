@@ -17,6 +17,14 @@ git_fetch_pinned() {
     echo "$1: $(git -C "$2" rev-parse HEAD)"
 }
 
+# check_buildroot DIR: DIR is the pinned Buildroot, a commit or a release tag.
+check_buildroot() {
+    ref=$(lock_field buildroot 3)
+    [ "$(git -C "$1" rev-parse HEAD)" = "$ref" ] ||
+        grep -q "^export BR2_VERSION := $ref\$" "$1/Makefile" ||
+        { echo "$1 is not Buildroot $ref" >&2; exit 1; }
+}
+
 # verify_or_record SUMFILE DIR: verify DIR's files against SUMFILE, or record
 # them on first use (review and commit the new file).
 verify_or_record() {

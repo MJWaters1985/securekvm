@@ -1,9 +1,57 @@
 # SecureKVM release notes
 
-## Unreleased
+## 0.2.0 (2026-12-26)
+
+- GL-RM4PE: a tap on the front button changes to the next computer that has
+  video or USB connected; several quick taps move on by as many. The front
+  screen shows the choice. Settings → System → Front button turns this off.
+- GL-RM4PE: the computers can have names (Settings → System → Computers).
+  The viewer, the display mode settings, the audit log and the front screen
+  show them.
+- GL-RM4PE: the viewer chooses the computer from a menu instead of buttons
+  1 to 4. It says which inputs have nothing connected.
+- GL-RM4PE: because a tap changes computers, confirming a root-level change now takes
+  holding the button for 3 to 8 seconds, until the screen says "Let go to
+  confirm", not a short press. On the GL-RM1PE it is still a short press.
+  Holding for 10 seconds still resets all settings on both.
+- GL-RM4PE: a PIN lock for people at the device (Settings → System; off by
+  default). While locked, the front button changes nothing and the keyboard,
+  mouse and monitor plugged into the KVM are off until the PIN is typed on
+  the front touch screen. It locks at every start, from the web page or the
+  screen, and, if you choose, after a time without a touch. During a remote
+  session the monitor on a locked KVM still shows the computer.
+- When the selected computer sends no picture, the viewer says so instead of
+  keeping the last picture, which could be another computer's.
+- GL-RM1PE: a computer connected after the KVM had started could stay without
+  a picture until the display mode was changed. The HDMI input is now read
+  again when its first measurement isn't finished.
+- The message at the end of a paste no longer disappears at once.
+- The page no longer stays blank ("updateState is not defined") when its
+  scripts load slowly.
+- Linux 6.1.196 (from 6.1.195), Go modules updated.
+- Buildroot 2026.11 with its branch's fixes up to 2026-12-23: Dropbear
+  2026.95 and a newer glibc 2.44, both with security fixes. SecureKVM's SSH
+  host key is Ed25519, so Dropbear's ECDSA timing leak (CVE-2026-146431)
+  didn't affect it.
+
+### Security
+
+The first three from nullfieldloop's fork (thank you):
+
+- Changing computers ends a paste or key combination that is still being
+  typed. Before, the rest of the text, which can be a password, was typed
+  on the new computer.
+- Viewers' own keys and clicks are dropped during a change of computer and
+  for 2 seconds after it, so they don't reach a computer the viewer doesn't
+  see yet.
+- Logging out, or a session expiring, empties the paste box, the password
+  fields and the certificate key field in the page.
+- A press of the button confirms only the change that was waiting when the
+  press began, not one that replaced it meanwhile.
 
 ### Building
 
+- The build container is on Debian 13 as of 2026-12-18.
 - The kernel configuration no longer depends on the build host:
   `CC_CAN_LINK`, which the kernel sets by test-linking a program with its
   compiler (on an ARM64 host the native compiler succeeds, an x86-64
@@ -178,7 +226,7 @@ machine): build this tag yourself and compare with `scripts/repro-check.sh`.
 ### Known limits
 
 - The GL-RM4PE's local console (a monitor, keyboard and mouse plugged into
-  the KVM itself) hasn't been tested. Treat it as unsupported.
+  the KVM itself) has only been tried with one set of devices.
 - ATX power control and Wake-on-LAN aren't implemented yet.
 - No secure boot: the boot ROM loads GL's unsigned bootloader, so someone
   who can rewrite the eMMC can replace the firmware. dm-verity and signed

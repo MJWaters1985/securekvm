@@ -16,8 +16,9 @@
  *   - asks the controller to report that it is alive (command 0x21), then
  *     expects an interrupt at least every MISSES checks (CHECK_MS apart);
  *   - reads every interrupt's 8-byte packet: a first byte of 0xa0, 0xb0
- *     or 0xc0 is the controller reporting a fault; touch reports are
- *     ignored (touch is not used);
+ *     or 0xc0 is the controller reporting a fault, zero is a touch, passed
+ *     on through the input device "SecureKVM front touch" in the panel's
+ *     own (portrait) coordinates;
  *   - pulses the touch reset when the controller reports a fault, stops
  *     answering, or cannot be reached, backing off when resets do not
  *     bring it back. skvmd then turns the display off and on, which sets
@@ -25,6 +26,10 @@
  *     is what brings a silent controller back.
  *
  * It never writes the controller's firmware.
+ *
+ * Touch packet: byte 1 number of fingers (low half; the high half is 0),
+ * byte 2 bits 7-6 event (0 and 2: in contact) and bits 3-0 X high, byte 3 X
+ * low, byte 4 bits 3-0 Y high, byte 5 Y low.
  *
  * I2C framing (address 0x3b):
  *   command   b5 ab 5a a5 00 <n+1> 00 00 00 00 00 <n bytes> 00
@@ -39,6 +44,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
@@ -52,6 +58,8 @@
 #define MISSES		3	/* checks without a sign of life before a reset */
 #define WRITE_FAILS	3	/* failed keep-alive requests before a reset */
 #define PACKET		8
+#define PANEL_W		172
+#define PANEL_H		640
 #define REG_FW_VERSION	0x89
 #define CMD_ALIVE	0x21
 #define MIN_BACKOFF_MS	2000
@@ -65,6 +73,7 @@
 struct axs15205 {
 	struct i2c_client *client;
 	struct gpio_desc *reset;
+	struct input_dev *input;
 	struct delayed_work work;
 	struct mutex lock;		/* the bus and everything below */
 	bool armed;			/* alive reports requested */
@@ -169,6 +178,8 @@ static void axs_reset(struct axs15205 *axs, const char *reason)
 	axs->alive = false;
 	axs->misses = 0;
 	axs->write_fails = 0;
+	input_report_key(axs->input, BTN_TOUCH, 0);
+	input_sync(axs->input);
 	mutex_unlock(&axs->lock);
 	enable_irq(axs->client->irq);
 }
@@ -204,6 +215,25 @@ static void axs_check(struct work_struct *work)
 	schedule_delayed_work(&axs->work, msecs_to_jiffies(CHECK_MS));
 }
 
+static void axs_touch(struct axs15205 *axs, const u8 *p)
+{
+	unsigned int x = (p[2] & 0x0f) << 8 | p[3];
+	unsigned int y = (p[4] & 0x0f) << 8 | p[5];
+	u8 event = p[2] >> 6;
+	bool down = (p[1] & 0x0f) && (event == 0 || event == 2);
+
+	if (p[1] & 0xf0)
+		return;		/* not a touch report */
+	if (down) {
+		if (x > PANEL_W || y > PANEL_H)
+			return;
+		input_report_abs(axs->input, ABS_X, min(x, PANEL_W - 1U));
+		input_report_abs(axs->input, ABS_Y, min(y, PANEL_H - 1U));
+	}
+	input_report_key(axs->input, BTN_TOUCH, down);
+	input_sync(axs->input);
+}
+
 static irqreturn_t axs_irq(int irq, void *data)
 {
 	struct axs15205 *axs = data;
@@ -213,10 +243,14 @@ static irqreturn_t axs_irq(int irq, void *data)
 	axs->misses = 0;
 	axs->alive = true;
 	axs->answered = true;
-	if (!axs_read_packet(axs, p) && (p[0] == 0xa0 || p[0] == 0xb0 || p[0] == 0xc0)) {
-		axs->last_code = p[0];
-		axs->reset_pending = true;
-		mod_delayed_work(system_wq, &axs->work, 0);
+	if (!axs_read_packet(axs, p)) {
+		if (p[0] == 0xa0 || p[0] == 0xb0 || p[0] == 0xc0) {
+			axs->last_code = p[0];
+			axs->reset_pending = true;
+			mod_delayed_work(system_wq, &axs->work, 0);
+		} else if (!p[0]) {
+			axs_touch(axs, p);
+		}
 	}
 	mutex_unlock(&axs->lock);
 	return IRQ_HANDLED;
@@ -284,6 +318,17 @@ static int axs15205_probe(struct i2c_client *client)
 	if (IS_ERR(axs->reset))
 		return dev_err_probe(dev, PTR_ERR(axs->reset), "reset line\n");
 	/* The line is released: the controller keeps running. */
+	axs->input = devm_input_allocate_device(dev);
+	if (!axs->input)
+		return -ENOMEM;
+	axs->input->name = "SecureKVM front touch";
+	axs->input->id.bustype = BUS_I2C;
+	input_set_capability(axs->input, EV_KEY, BTN_TOUCH);
+	input_set_abs_params(axs->input, ABS_X, 0, PANEL_W - 1, 0, 0);
+	input_set_abs_params(axs->input, ABS_Y, 0, PANEL_H - 1, 0, 0);
+	ret = input_register_device(axs->input);
+	if (ret)
+		return dev_err_probe(dev, ret, "touch input\n");
 	ret = devm_request_threaded_irq(dev, client->irq, NULL, axs_irq, IRQF_ONESHOT,
 					"axs15205", axs);
 	if (ret)

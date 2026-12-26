@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -69,5 +70,20 @@ func TestToPanelAndBMP(t *testing.T) {
 	o := 54 + (PanelW-1)*3
 	if b[o+2] != 255 || b[o] != 0 {
 		t.Fatal("bmp pixel order")
+	}
+}
+
+func TestCanShow(t *testing.T) {
+	if r, ok := CanShow("Media server Büro №2 Ω"); !ok {
+		t.Errorf("can't show %q", r)
+	}
+	for _, s := range []string{"a😀", "主机"} {
+		if _, ok := CanShow(s); ok {
+			t.Errorf("claims to show %q", s)
+		}
+	}
+	// The longest name still fits the page.
+	if _, w := (line{strings.Repeat("W", 24), 56, true, fg}).fit(); w > Width-2*marginX {
+		t.Errorf("24 wide letters take %d pixels", w)
 	}
 }

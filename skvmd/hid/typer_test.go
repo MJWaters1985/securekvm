@@ -6,6 +6,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -120,7 +124,7 @@ func TestTypeNotReading(t *testing.T) {
 func TestComboReports(t *testing.T) {
 	d, kr, _ := fakeDevice(t)
 	// Ctrl+Alt+Delete
-	if err := pressCombo(d, []byte{0xe0, 0xe2, 0x4c}, 0); err != nil {
+	if err := pressCombo(context.Background(), d, []byte{0xe0, 0xe2, 0x4c}, 0); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]byte{
@@ -152,5 +156,179 @@ func TestValidCombo(t *testing.T) {
 		if err := ValidCombo(c); err != nil {
 			t.Fatalf("% x: %v", c, err)
 		}
+	}
+}
+
+// Before the keyboard goes to another computer: nothing of the paste follows.
+func TestStop(t *testing.T) {
+	d, kr, mr := fakeDevice(t)
+	var got []byte
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		got, _ = io.ReadAll(kr)
+	}()
+	go func() { _, _ = io.Copy(io.Discard, mr) }()
+	ty := NewTyper(d)
+	ended := make(chan TypeStatus, 1)
+	if _, err := ty.Start(strings.Repeat("a", 500), false, func(st TypeStatus) { ended <- st }); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	ty.Stop()
+	if took := time.Since(start); took > stopWait/2 {
+		t.Errorf("took %v", took)
+	}
+	if st := <-ended; !st.Cancelled || st.Done == 0 || st.Done == st.Total {
+		t.Fatalf("status %+v", st)
+	}
+	ty.Stop() // with nothing to stop
+	if _, err := ty.Start("b", false, nil); !errors.Is(err, ErrSwitching) {
+		t.Errorf("a paste during the switch: %v", err)
+	}
+	ty.Resume(0)
+	if err := ty.Combo([]byte{0x05}); !errors.Is(err, ErrSwitching) {
+		t.Errorf("a combination during the other switch: %v", err)
+	}
+	ty.Resume(100 * time.Millisecond)
+	if err := ty.Combo([]byte{0x05}); !errors.Is(err, ErrSwitching) {
+		t.Errorf("a combination right after it: %v", err)
+	}
+	time.Sleep(110 * time.Millisecond)
+	if err := ty.Combo([]byte{0xe0}); err != nil {
+		t.Errorf("a combination later: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	d.Close() // ends the reader
+	<-read
+	if n := bytes.Count(got, []byte{0, 0, 0x04, 0, 0, 0, 0, 0}); n == 0 || n > 20 {
+		t.Fatalf("%d keys pressed", n)
+	}
+	if !bytes.HasSuffix(got, make([]byte, 8)) {
+		t.Fatal("a key stayed down")
+	}
+}
+
+// A live key that slips in between Stop and the switch is not still held
+// for the new computer.
+func TestResumeForgetsKeys(t *testing.T) {
+	d, kr, mr := fakeDevice(t)
+	go func() { _, _ = io.Copy(io.Discard, kr) }()
+	go func() { _, _ = io.Copy(io.Discard, mr) }()
+	ty := NewTyper(d)
+	ty.Stop()
+	if err := d.Key(0x04, true); err != nil {
+		t.Fatal(err)
+	}
+	ty.Resume(0)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.keys) != 0 || d.mods != 0 || d.buttons != 0 {
+		t.Fatalf("still held: % x, %x, %x", d.keys, d.mods, d.buttons)
+	}
+}
+
+// slowDevice has a keyboard that holds one report until the computer takes
+// it, as f_hid does.
+func slowDevice(t *testing.T) (*Device, *os.File) {
+	t.Helper()
+	var p [2]int
+	if err := syscall.Pipe2(p[:], syscall.O_DIRECT|syscall.O_NONBLOCK); err != nil {
+		t.Fatal(err)
+	}
+	const setPipeSize = 1031
+	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(p[1]), setPipeSize, 1); e != 0 {
+		t.Fatal(e)
+	}
+	r := os.NewFile(uintptr(p[0]), "r")
+	d := &Device{kbd: p[1], mouse: -1}
+	t.Cleanup(func() { d.Close(); r.Close() })
+	return d, r
+}
+
+// A computer that hardly reads its keyboard: Stop gives up waiting, and even
+// then nothing but released keys comes after it.
+func TestStopSlowComputer(t *testing.T) {
+	for name, start := range map[string]func(*Typer){
+		"paste": func(ty *Typer) { _, _ = ty.Start("ABCDEF", false, nil) },
+		"keys":  func(ty *Typer) { go ty.Combo([]byte{0xe0, 0xe2, 0x04, 0x05, 0x06, 0x07, 0x08}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, r := slowDevice(t)
+			ty := NewTyper(d)
+			start(ty)
+			take := func(wait time.Duration) []byte {
+				b := make([]byte, 8)
+				_ = r.SetReadDeadline(time.Now().Add(wait))
+				if n, _ := r.Read(b); n != 8 {
+					return nil
+				}
+				return b
+			}
+			for i := 0; i < 2; i++ {
+				time.Sleep(300 * time.Millisecond)
+				take(time.Second)
+			}
+			stopped := make(chan struct{})
+			go func() { ty.Stop(); close(stopped) }()
+			time.Sleep(300 * time.Millisecond)
+			take(time.Second)
+			<-stopped
+			take(10 * time.Millisecond) // written before Stop: the old computer's
+			for i := 0; i < 8; i++ {
+				if b := take(200 * time.Millisecond); b != nil && !bytes.Equal(b, make([]byte, 8)) {
+					t.Fatalf("after Stop: % x", b)
+				}
+			}
+		})
+	}
+}
+
+// A paste that fails with Shift down lets go of it.
+func TestFailedPasteReleases(t *testing.T) {
+	d, r := slowDevice(t)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- typeText(context.Background(), d, "A", 0, func(int) {})
+	}()
+	time.Sleep(600 * time.Millisecond) // Shift is waiting, the key gives up
+	b := make([]byte, 8)
+	if _, err := io.ReadFull(r, b); err != nil || b[0] != 0x02 {
+		t.Fatalf("% x, %v", b, err)
+	}
+	if _, err := io.ReadFull(r, b); err != nil || !bytes.Equal(b, make([]byte, 8)) {
+		t.Fatalf("% x, %v", b, err)
+	}
+	if err := <-ended; !errors.Is(err, errNotReading) {
+		t.Fatal(err)
+	}
+}
+
+// Live input is dropped during a switch and just after it.
+func TestLiveDuringSwitch(t *testing.T) {
+	d, kr, mr := fakeDevice(t)
+	go func() { _, _ = io.Copy(io.Discard, kr) }()
+	go func() { _, _ = io.Copy(io.Discard, mr) }()
+	ty := NewTyper(d)
+	held := func() int {
+		if err := ty.Live([]byte{msgKey, 1, 0x04}); err != nil {
+			t.Fatal(err)
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.keys)
+	}
+	ty.Stop()
+	if held() != 0 {
+		t.Fatal("a key went through during the switch")
+	}
+	ty.Resume(50 * time.Millisecond)
+	if held() != 0 {
+		t.Fatal("a key went through right after the switch")
+	}
+	time.Sleep(60 * time.Millisecond)
+	if held() != 1 {
+		t.Fatal("keys stay blocked")
 	}
 }

@@ -27,13 +27,19 @@ async function call(path, body, msgEl) {
   return data;
 }
 
-// A root-level change waits on the device for a press of the reset button
+// A root-level change waits on the device for a press of its button
 // (privd's confirmer). Show what it is and follow it until it is done,
 // fails, expires or is cancelled. Resolves to the change's result (or {}),
 // or null if it did not happen.
 function waitConfirm(st, msgEl) {
   const dlg = $('confirm-dlg');
   $('confirm-dlg-summary').textContent = st.summary;
+  const hold = !!current?.button?.present; // the RM4PE's front button
+  $('confirm-dlg-press').hidden = hold || !!st.pin;
+  $('confirm-dlg-hold').hidden = !hold || !!st.pin;
+  $('confirm-dlg-pin').hidden = !st.pin;
+  $('confirm-dlg-why').hidden = !!st.pin;
+  $('confirm-dlg-locked').hidden = !current?.lock?.on;
   const left = (s) => { $('confirm-dlg-time').textContent = s.seconds > 0 ? `Waiting ${s.seconds} s…` : ''; };
   left(st);
   dlg.showModal();
@@ -122,6 +128,7 @@ async function loadSettings() {
   if (!r.ok) return;
   current = await r.json();
   deviceTZ = current.time.timezone || 'UTC';
+  setComputerNames(current.names); // switch.js
   renderNetwork(current.network);
   renderTime(current.time);
   renderSecurity(current.security);
@@ -130,6 +137,10 @@ async function loadSettings() {
   renderVideo(current.video);
   $('led-row').hidden = !current.led.present;
   $('led-enabled').checked = current.led.enabled;
+  renderNames();
+  $('button-row').hidden = !current.button.present;
+  $('button-switch').checked = current.button.switch;
+  renderLock();
   renderScreen(current.screen);
 }
 
@@ -151,6 +162,107 @@ $('led-enabled').addEventListener('change', async (e) => {
     $('led-msg').textContent = on ? 'On.' : 'Off.';
   } else {
     e.target.checked = !on;
+  }
+});
+
+// ---- names of the computers (RM4PE) ----
+
+function renderNames() {
+  $('names-form').hidden = !current.names?.length; // no port switch
+  if (!current.names) return;
+  const grid = $('names-grid');
+  current.names.forEach((name, i) => {
+    let f = $(`name-${i + 1}`);
+    if (!f) {
+      const label = document.createElement('label');
+      label.htmlFor = `name-${i + 1}`;
+      label.textContent = `Computer ${i + 1}`;
+      f = document.createElement('input');
+      f.id = `name-${i + 1}`;
+      f.maxLength = 24;
+      f.placeholder = `Computer ${i + 1}`;
+      grid.append(label, f);
+    }
+    f.value = name;
+  });
+}
+
+$('names-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const names = current.names.map((_, i) => $(`name-${i + 1}`).value);
+  const res = await call('/api/settings/computers', { names }, $('names-msg'));
+  if (!res) return;
+  current.names = res.names;
+  setComputerNames(res.names);
+  renderNames();
+  renderDisplay(current.video.display); // its labels
+  $('names-msg').textContent = 'Saved.';
+});
+
+$('button-switch').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  if (await call('/api/settings/button', { switch: on }, $('button-msg'))) {
+    $('button-msg').textContent = on ? 'On.' : 'Off.';
+  } else {
+    e.target.checked = !on;
+  }
+});
+
+// ---- PIN lock (RM4PE) ----
+
+const LOCK_MINUTES = [0, 1, 2, 5, 10, 15, 30, 60];
+
+function renderLock() {
+  const { present, on, locked, timeout } = current.lock;
+  $('lock-form').hidden = !present;
+  if (!present) return;
+  $('lock-state').textContent = !on ? 'The lock is off.' : locked ? 'The lock is on. The KVM is locked.' : 'The lock is on. The KVM is unlocked.';
+  $('lock-pin-label').textContent = on ? 'New PIN' : 'PIN';
+  $('lock-set').textContent = on ? 'Change PIN' : 'Turn on';
+  $('lock-now').hidden = !on;
+  $('lock-now').disabled = locked;
+  $('lock-off').hidden = !on;
+  const choices = LOCK_MINUTES.includes(timeout) ? LOCK_MINUTES : [...LOCK_MINUTES, timeout].sort((a, b) => a - b);
+  $('lock-timeout').replaceChildren(...choices.map((m) => {
+    const o = document.createElement('option');
+    o.value = m;
+    o.textContent = m === 0 ? 'Never' : m === 1 ? 'After 1 minute' : `After ${m} minutes`;
+    return o;
+  }));
+  $('lock-timeout').value = timeout;
+}
+
+$('lock-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pin = $('lock-pin').value;
+  $('lock-pin').value = '';
+  if (!await call('/api/settings/lock/pin', { pin }, $('lock-msg'))) return;
+  $('lock-msg').textContent = current.lock.on ? 'PIN changed.' : 'On.';
+  current.lock = { ...current.lock, on: true, locked: false };
+  renderLock();
+});
+
+$('lock-off').addEventListener('click', async () => {
+  if (!await call('/api/settings/lock/off', {}, $('lock-msg'))) return;
+  current.lock = { ...current.lock, on: false, locked: false };
+  renderLock();
+  $('lock-msg').textContent = 'Off.';
+});
+
+$('lock-now').addEventListener('click', async () => {
+  if (!await call('/api/settings/lock/now', {}, $('lock-msg'))) return;
+  current.lock.locked = true;
+  renderLock();
+  $('lock-msg').textContent = 'Locked.';
+});
+
+$('lock-timeout').addEventListener('change', async (e) => {
+  const minutes = Number(e.target.value);
+  if (await call('/api/settings/lock/timeout', { minutes }, $('lock-msg'))) {
+    current.lock.timeout = minutes;
+    $('lock-msg').textContent = 'Saved.';
+  } else {
+    e.target.value = current.lock.timeout;
   }
 });
 
@@ -296,7 +408,7 @@ function renderDisplay(d) {
     row.className = 'inline-form';
     const label = document.createElement('label');
     label.htmlFor = `display-mode-${port}`;
-    label.textContent = d.modes.length > 1 ? `Computer ${port}` : 'Resolution';
+    label.textContent = d.modes.length > 1 ? portName(port) : 'Resolution';
     const sel = document.createElement('select');
     sel.id = `display-mode-${port}`;
     const opt = (value, text) => {
@@ -331,7 +443,7 @@ async function saveDisplayMode(port, sel, flash) {
     sel.dataset.saved = mode;
     $('display-msg').textContent = res.redetect
       ? 'Saved. The computer is detecting the new display mode; its picture returns in a few seconds.'
-      : (flash ? 'Saved; the HDMI bridge already had it.' : `Saved. Computer ${port} gets it when you switch to it.`);
+      : (flash ? 'Saved; the HDMI bridge already had it.' : `Saved. ${portName(port)} gets it when you switch to it.`);
   } finally {
     for (const s of $('display-modes').querySelectorAll('select')) s.disabled = false;
   }

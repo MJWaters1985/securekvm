@@ -1,9 +1,9 @@
 # Upstream stable fixes on Rockchip's kernel
 
 Rockchip's `develop-6.1` (pinned in `sources.lock`) stops at Linux 6.1.172.
-`linux-6.1.195-on-rockchip-77168c8.patch.xz` brings it to 6.1.195: it is
+`linux-6.1.196-on-rockchip-77168c8.patch.xz` brings it to 6.1.196: it is
 the difference between the pinned Rockchip commit and merges of the
-upstream stable tags `v6.1.194`, then `v6.1.195`, into it. `kernel-prepare.sh` checks it
+upstream stable tags `v6.1.194`, `v6.1.195`, then `v6.1.196`, into it. `kernel-prepare.sh` checks it
 against `SHA256SUMS` and applies it before SecureKVM's own patches.
 
 ## Reproducing it
@@ -18,7 +18,10 @@ git checkout -b merge rk && git merge v6.1.194     # merge base: v6.1.172
 git fetch --shallow-exclude=v6.1.193 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git tag v6.1.195
 git merge v6.1.195
 # resolve as in "Merging v6.1.195", commit, then:
-git diff rk HEAD | xz -9e > linux-6.1.195-on-rockchip-77168c8.patch.xz
+git fetch --shallow-exclude=v6.1.194 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git tag v6.1.196
+git merge v6.1.196
+# resolve as in "Merging v6.1.196", commit, then:
+git diff rk HEAD | xz -9e > linux-6.1.196-on-rockchip-77168c8.patch.xz
 ```
 
 ## Conflict resolutions (38 files, merging v6.1.194)
@@ -63,3 +66,9 @@ Rockchip's whole file kept (upstream changes in these are left out):
 | --- | --- |
 | `drivers/usb/host/xhci.c` | upstream's fix (free the slot by the local `slot_id`, as `udev->slot_id` is not set yet when allocation fails), applied to Rockchip's combined `xhci_disable_and_free_slot()` call |
 | `sound/soc/rockchip/Kconfig` | SPDIF selects both Rockchip's `SND_PCM_IEC958` and upstream's `REGMAP_MMIO` |
+
+## Merging v6.1.196 (1 file)
+
+| File | Resolution |
+| --- | --- |
+| `drivers/usb/core/quirks.c` | both table entries, in vendor-ID order: Rockchip's (Lexar Flash) and upstream's (Mobapad C2 Lite) |

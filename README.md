@@ -4,14 +4,13 @@ Hardened, auditable firmware for Rockchip RV1126B KVM-over-IP devices.
 Targets: GL.iNet Comet PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE; in
 testing).
 
-**Status: early release (v0.1.2).** Tested on one GL-RM1PE and one
+**Status: early release (v0.2.0).** Tested on one GL-RM1PE and one
 GL-RM4PE. Installing is reversible (`scripts/uninstall.sh` puts GL's
 firmware back), but expect rough edges, and keep GL's firmware image for
 your model.
 
-Not tested yet: the GL-RM4PE's local console (a monitor, keyboard and mouse
-plugged into the KVM itself, and the button that changes between the local
-and remote session). Treat it as unsupported until it is tested.
+Tried with one set of devices only: the GL-RM4PE's local console (a monitor,
+keyboard and mouse plugged into the KVM itself).
 
 Not affiliated with or endorsed by GL.iNet. "GL.iNet" and "Comet" are used
 only to identify compatible hardware.
@@ -113,7 +112,7 @@ own (`kernel/drivers/`).
    Add `--ssh-key ~/.ssh/id_ed25519.pub` (your public key) to keep SSH on
    for that key. You need SSH to run `uninstall.sh` later, though you can
    also add a key in Settings → Security after installing (confirmed with
-   a short press of the device's reset button).
+   the button on the device).
 3. Type stock's root password when asked. The installer checks the device
    (model, stock version, partition layout, and that the bootloader is GL's
    own), shows what it will do, and changes nothing until you type

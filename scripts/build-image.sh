@@ -17,7 +17,7 @@ case "$VARIANT" in release|dev) ;; *) echo "VARIANT must be release or dev" >&2;
 export SECUREKVM_VARIANT=$VARIANT   # read by build-skvmd.sh and post-build.sh
 O=$PWD/work/br-$BOARD-$VARIANT
 
-# Buildroot at the pinned tag: fetched again when sources.lock changes, and
+# Buildroot at the pinned commit or tag: fetched again when sources.lock changes, and
 # an output directory is only reused with the Buildroot that made it.
 br_ref=$(lock_field buildroot 3)
 if [ "$(cat "$BR/.securekvm-ref" 2>/dev/null)" != "$br_ref" ]; then
@@ -25,8 +25,7 @@ if [ "$(cat "$BR/.securekvm-ref" 2>/dev/null)" != "$br_ref" ]; then
     git_fetch_pinned buildroot "$BR"
     echo "$br_ref" > "$BR/.securekvm-ref"
 fi
-grep -q "^export BR2_VERSION := $br_ref\$" "$BR/Makefile" ||
-    { echo "work/buildroot is not Buildroot $br_ref" >&2; exit 1; }
+check_buildroot "$BR"
 if [ -d "$O" ] && [ "$(cat "$O/.securekvm-buildroot" 2>/dev/null)" != "$br_ref" ]; then
     echo "Buildroot is now $br_ref: starting $O afresh"
     rm -rf "$O"

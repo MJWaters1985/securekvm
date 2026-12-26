@@ -60,7 +60,7 @@ github.com/pion/mdns/v2
 # github.com/pion/randutil v0.1.0
 ## explicit; go 1.14
 github.com/pion/randutil
-# github.com/pion/rtcp v1.2.20
+# github.com/pion/rtcp v1.2.21
 ## explicit; go 1.24.0
 github.com/pion/rtcp
 # github.com/pion/rtp v1.10.6
@@ -93,7 +93,7 @@ github.com/pion/transport/v5/reuseport
 github.com/pion/transport/v5/stdnet
 github.com/pion/transport/v5/utils/xor
 github.com/pion/transport/v5/vnet
-# github.com/pion/turn/v5 v5.1.4
+# github.com/pion/turn/v5 v5.1.5
 ## explicit; go 1.24.0
 github.com/pion/turn/v5
 github.com/pion/turn/v5/internal/allocation
@@ -102,7 +102,7 @@ github.com/pion/turn/v5/internal/client
 github.com/pion/turn/v5/internal/ipnet
 github.com/pion/turn/v5/internal/proto
 github.com/pion/turn/v5/internal/server
-# github.com/pion/webrtc/v4 v4.2.29
+# github.com/pion/webrtc/v4 v4.2.30
 ## explicit; go 1.24.0
 github.com/pion/webrtc/v4
 github.com/pion/webrtc/v4/internal/fmtp
@@ -113,7 +113,7 @@ github.com/pion/webrtc/v4/pkg/rtcerr
 # github.com/wlynxg/anet v0.0.5
 ## explicit; go 1.20
 github.com/wlynxg/anet
-# golang.org/x/crypto v0.61.0
+# golang.org/x/crypto v0.62.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/bcrypt
 golang.org/x/crypto/blowfish

@@ -1,0 +1,107 @@
+From: SecureKVM
+Subject: [PATCH] media: i2c: lt6911c: read the input again after a bad sample
+
+The chip announces a signal change with one short interrupt. When the
+driver reads the timings before the chip has measured them (HTOTAL 0xFFFF),
+patch 0002 skips the sample and counts on the next poll, but the driver no
+longer polls. If no other interrupt follows, the driver never learns the
+resolution: a computer connected after the KVM had started had no picture
+until the chip was reset. Repeat the read a few times, further and further
+apart; every new interrupt starts over.
+
+Found on the GL.iNet GL-RM1PE (RV1126B).
+
+--- a/drivers/media/i2c/lt6911c.c
++++ b/drivers/media/i2c/lt6911c.c
+@@ -146,6 +146,7 @@ struct lt6911c_state {
+ 	bool is_audio_present;
+ 	int plugin_irq;
+ 	int res_irq;
++	unsigned int res_retry;	/* repeats since the last signal change */
+ 	u32 mbus_fmt_code;
+ 	u8 csi_lanes_in_use;
+ 	u32 module_index;
+@@ -746,6 +747,34 @@ static inline void enable_stream(struct v4l2_subdev *s
+ 			__func__, enable ? "en" : "dis");
+ }
+ 
++/*
++ * SecureKVM: a signal change is one short interrupt, and the chip often has
++ * not finished measuring when it is handled. Nothing polls, so without a
++ * repeat a computer connected after the start could stay without a picture
++ * until the next change. Repeat after 0.5, 1, 2, 4 and 8 s, then stop: reads
++ * during the acquisition can keep the chip from locking (see probe).
++ */
++#define LT6911C_RES_RETRIES	5
++
++static void lt6911c_retry_res_change(struct lt6911c_state *lt6911c)
++{
++	unsigned int n = READ_ONCE(lt6911c->res_retry);
++
++	if (n >= LT6911C_RES_RETRIES)
++		return;
++	WRITE_ONCE(lt6911c->res_retry, n + 1);
++	schedule_delayed_work(&lt6911c->delayed_work_res_change, (HZ / 2) << n);
++}
++
++/* Reads the input after delay, with all repeats available again. */
++static void lt6911c_queue_res_change(struct lt6911c_state *lt6911c,
++				     unsigned long delay)
++{
++	WRITE_ONCE(lt6911c->res_retry, 0);
++	/* mod_: a repeat that is still waiting must not hold this one up */
++	mod_delayed_work(system_wq, &lt6911c->delayed_work_res_change, delay);
++}
++
+ static void lt6911c_format_change(struct v4l2_subdev *sd)
+ {
+ 	struct lt6911c_state *lt6911c = to_state(sd);
+@@ -760,10 +789,12 @@ static void lt6911c_format_change(struct v4l2_subdev *
+ 	if (ret == -EAGAIN) {
+ 		/* v18: transiente Fehlmessung - Zustand halten, nichts umschalten */
+ 		v4l2_dbg(1, debug, sd, "%s: skip bad sample\n", __func__);
++		lt6911c_retry_res_change(lt6911c);
+ 	} else if (ret) {
+ 		enable_stream(sd, false);
+ 
+ 		v4l2_dbg(1, debug, sd, "%s: No signal\n", __func__);
++		lt6911c_retry_res_change(lt6911c);
+ 	} else {
+ 		if (!v4l2_match_dv_timings(&lt6911c->timings, &timings,
+ 					   LT6911C_PCLK_DELTA, false)) {
+@@ -784,7 +815,7 @@ static int lt6911c_isr(struct v4l2_subdev *sd, u32 sta
+ {
+ 	struct lt6911c_state *lt6911c = to_state(sd);
+ 
+-	schedule_delayed_work(&lt6911c->delayed_work_res_change, HZ / 20);
++	lt6911c_queue_res_change(lt6911c, HZ / 20);
+ 	*handled = true;
+ 
+ 	return 0;
+@@ -1548,7 +1579,7 @@ out:
+ 	if (lt->plugin_irq >= 0)
+ 		enable_irq(lt->plugin_irq);
+ 	enable_irq(lt->res_irq);
+-	schedule_delayed_work(&lt->delayed_work_res_change, HZ / 2);
++	lt6911c_queue_res_change(lt, HZ / 2);
+ 	mutex_unlock(&lt_edid_mutex);
+ 	kfree(cur);
+ 	if (ret < 0)
+@@ -1583,7 +1614,7 @@ static ssize_t reset_store(struct device *dev, struct 
+ 
+ 	lt6911c_reset(lt6911c);
+ 	gpiod_set_value(lt6911c->hpd_ctl_gpio, 1);
+-	schedule_delayed_work(&lt6911c->delayed_work_res_change, HZ / 2);
++	lt6911c_queue_res_change(lt6911c, HZ / 2);
+ 	return count;
+ }
+ static DEVICE_ATTR_WO(reset);
+@@ -2073,7 +2104,7 @@ static int lt6911c_probe(struct i2c_client *client,
+ 	 * vorausgegangenen Interrupt. Das ist kein Poll - er laeuft genau
+ 	 * einmal, danach traegt wieder der IRQ.
+ 	 */
+-	schedule_delayed_work(&lt6911c->delayed_work_res_change, HZ / 20);
++	lt6911c_queue_res_change(lt6911c, HZ / 20);
+ 
+ 	return 0;
+ 

@@ -54,14 +54,14 @@
     clearInterval(poll);
     poll = 0;
     render(st);
+    if (!st.cancelled && !st.error) text.value = ''; // often a password: don't keep it in the page
+    check(); // before the messages: it clears them
     if (st.cancelled) msg(`Stopped after ${st.done} of ${st.total} characters.`);
     else if (st.error) msg(`Typing stopped after ${st.done} of ${st.total} characters: ${st.error}`, true);
     else {
       msg(`Typed ${st.total} characters.`);
-      text.value = ''; // often a password: don't keep it in the page
       $('paste-progress-row').hidden = true;
     }
-    check();
   }
 
   async function refresh() {
@@ -97,6 +97,16 @@
     render(body);
     poll = setInterval(refresh, 250);
   }
+
+  // Logged out: whoever uses the browser next must not find the text.
+  window.clearPaste = () => {
+    clearInterval(poll);
+    poll = 0;
+    text.value = '';
+    render({});
+    msg('');
+    if (dlg.open) dlg.close();
+  };
 
   $('paste-btn').addEventListener('click', () => {
     dlg.showModal();

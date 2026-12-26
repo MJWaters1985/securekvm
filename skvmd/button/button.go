@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-// Package button reads a push button on a GPIO line and reports a long
-// hold. On the RM1PE the reset button is GPIO5 line 28, low while pressed;
+// Package button reads a push button on a GPIO line and tells taps and
+// holds apart (gesture.go). On the RM1PE and the RM4PE the button is GPIO5 line 28, low while pressed;
 // the kernel's gpio-keys driver only sees its edges, so the level is read
 // here through the GPIO character device.
 package button
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
@@ -117,42 +115,3 @@ func (b *Button) Pressed() (bool, error) {
 
 // Close releases the line.
 func (b *Button) Close() { b.handle.Close() }
-
-// WaitHeld polls pressed every tick and returns nil once the button has been
-// held down for hold without a break. progress is called on every poll with
-// how long it has been held so far (0 only when not pressed), so a caller
-// can show feedback or notice a short press. It returns ctx.Err() when ctx ends, or a read error.
-func WaitHeld(ctx context.Context, pressed func() (bool, error), hold, tick time.Duration, now func() time.Time, progress func(time.Duration)) error {
-	var since time.Time
-	t := time.NewTicker(tick)
-	defer t.Stop()
-	for {
-		down, err := pressed()
-		if err != nil {
-			return err
-		}
-		held := time.Duration(0)
-		if down {
-			if since.IsZero() {
-				since = now()
-			}
-			held = now().Sub(since)
-			if held <= 0 {
-				held = time.Nanosecond // down: never reported as 0
-			}
-		} else {
-			since = time.Time{}
-		}
-		if progress != nil {
-			progress(held)
-		}
-		if down && held >= hold {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-		}
-	}
-}

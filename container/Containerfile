@@ -2,12 +2,12 @@
 # (amd64) and ARM64 hosts; both give byte-identical images.
 #
 # Pinned for reproducible builds: the base image by digest (the multi-arch
-# index of debian:13, image date 2026-11-23) and its packages to the
+# index of debian:13, snapshot date 2026-12-18) and its packages to the
 # Debian snapshot of the same date, so every builder gets the same
 # compilers and tools. To move forward, change both together: the image's
 # /etc/apt/sources.list.d/debian.sources names its own snapshot date.
-FROM docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
-ARG SNAPSHOT=20261123T000000Z
+FROM docker.io/library/debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+ARG SNAPSHOT=20261218T000000Z
 
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 TZ=UTC
 # The GCC plugin headers and libgmp-dev: the kernel's GCC plugins

@@ -7,7 +7,14 @@ let lastVideo = '';
 let lastAudio = 'unavailable';
 const input = new RemoteInput($('screen'), renderStatus);
 
+// What was typed into the page and not sent: gone after a logout.
+function forgetTyped() {
+  window.clearPaste?.(); // paste.js
+  for (const f of document.querySelectorAll('input[type=password]:not(#password), #inst-key')) f.value = '';
+}
+
 function show(id) {
+  if (id === 'login') forgetTyped();
   for (const s of ['setup', 'login', 'updating', 'viewer', 'settings']) $(s).hidden = s !== id;
   const inApp = id === 'viewer' || id === 'settings';
   $('logout').hidden = !inApp;
@@ -17,7 +24,7 @@ function show(id) {
   $('keys-btn').hidden = id !== 'viewer';
   $('settings-close').hidden = id !== 'settings';
   if (id !== 'viewer') $('sound-btn').hidden = true;
-  if (id !== 'viewer') $('ports').hidden = true;
+  if (id !== 'viewer') $('port-select').hidden = true;
 }
 
 function api(path, opts = {}) {
@@ -153,6 +160,7 @@ function waitForIce(conn) {
 
 function stopViewer() {
   window.endSwitch?.();
+  window.coverPicture?.(false); // switch.js
   input.releaseAll();
   if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
   if (pc) { pc.close(); pc = null; }
@@ -208,6 +216,7 @@ async function pollStatus() {
   lastAudio = s.audio || 'unavailable';
   renderStatus();
   window.renderSwitch?.(s.switch); // switch.js
+  window.pictureProgress?.(s.video);
   window.switchProgress?.(s.video);
 }
 
@@ -222,4 +231,5 @@ $('sound-btn').addEventListener('click', () => {
 });
 $('media-btn').addEventListener('click', () => { location.hash = '#settings/media'; });
 
-init().catch((e) => setStatus('error: ' + e));
+// After the other scripts have run: init uses functions from them.
+document.addEventListener('DOMContentLoaded', () => init().catch((e) => setStatus('error: ' + e)));

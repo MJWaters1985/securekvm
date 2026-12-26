@@ -20,6 +20,14 @@
  *   ports     one line per port: "<port> <hdmi> <usb>", 1 when a source
  *             is connected to its HDMI input / a computer to its USB port
  *   firmware  the chip's firmware version
+ *   local_usb      the USB ports for a keyboard and mouse plugged into the
+ *                  KVM itself: 1 on, 0 off
+ *   local_monitor  the 5 V supply of the HDMI side: 1 on; 0 turns the output
+ *                  for a monitor off and also stops the capture (the HDMI
+ *                  receiver loses its input)
+ *
+ * Both are off until skvmd turns them on, so that a device with a PIN lock
+ * isn't open while it starts.
  */
 
 #include <linux/delay.h>
@@ -181,10 +189,69 @@ static ssize_t firmware_show(struct device *dev, struct device_attribute *attr, 
 }
 static DEVICE_ATTR_RO(firmware);
 
+/* Off drops the ports' two lines and holds the hub behind them in reset. The
+ * KVM's own USB device port is not on that hub and stays connected.
+ */
+static ssize_t local_usb_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct gsv2705 *gsv = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", gpiod_get_value_cansleep(gsv->usb_local_host->desc[0]));
+}
+
+static ssize_t local_usb_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct gsv2705 *gsv = dev_get_drvdata(dev);
+	unsigned int i;
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+	mutex_lock(&gsv->lock);
+	/* Logical 1 is reset. */
+	gpiod_set_value_cansleep(gsv->host_hub_reset, !on);
+	for (i = 0; i < gsv->usb_local_host->ndescs; i++)
+		gpiod_set_value_cansleep(gsv->usb_local_host->desc[i], on);
+	mutex_unlock(&gsv->lock);
+	dev_info(dev, "local USB %s\n", on ? "on" : "off");
+	return count;
+}
+static DEVICE_ATTR_RW(local_usb);
+
+static ssize_t local_monitor_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct gsv2705 *gsv = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", gpiod_get_value_cansleep(gsv->hdmi_en));
+}
+
+static ssize_t local_monitor_store(struct device *dev, struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct gsv2705 *gsv = dev_get_drvdata(dev);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+	mutex_lock(&gsv->lock);
+	gpiod_set_value_cansleep(gsv->hdmi_en, on);
+	mutex_unlock(&gsv->lock);
+	dev_info(dev, "local monitor %s\n", on ? "on" : "off");
+	return count;
+}
+static DEVICE_ATTR_RW(local_monitor);
+
 static struct attribute *gsv2705_attrs[] = {
 	&dev_attr_port.attr,
 	&dev_attr_ports.attr,
 	&dev_attr_firmware.attr,
+	&dev_attr_local_usb.attr,
+	&dev_attr_local_monitor.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(gsv2705);
@@ -220,12 +287,12 @@ static int gsv2705_probe(struct i2c_client *client)
 	gsv->pwdnn = devm_gpiod_get(dev, "pwdnn", GPIOD_OUT_LOW);
 	gsv->hdmi_en = devm_gpiod_get(dev, "hdmi_en", GPIOD_OUT_LOW);
 	gsv->oe = devm_gpiod_get(dev, "oe", GPIOD_OUT_HIGH);	/* multiplexer on */
-	gsv->host_hub_reset = devm_gpiod_get_optional(dev, "usb_host_hub_reset", GPIOD_OUT_LOW);
+	gsv->host_hub_reset = devm_gpiod_get_optional(dev, "usb_host_hub_reset", GPIOD_OUT_HIGH);
 	gsv->otg_hub_reset = devm_gpiod_get_optional(dev, "usb_otg_hub_reset", GPIOD_OUT_LOW);
 	gsv->sel = get_array(dev, "sel", GPIOD_OUT_LOW, 2);
 	gsv->usb_host = get_array(dev, "usb_host", GPIOD_OUT_LOW, PORTS);
 	gsv->usb_detect = get_array(dev, "usb_otg_detect", GPIOD_IN, PORTS);
-	gsv->usb_local_host = get_array(dev, "usb_local_host", GPIOD_OUT_HIGH, 2);
+	gsv->usb_local_host = get_array(dev, "usb_local_host", GPIOD_OUT_LOW, 2);
 	if (IS_ERR(gsv->reset) || IS_ERR(gsv->pwdn) || IS_ERR(gsv->pwdnn) ||
 	    IS_ERR(gsv->hdmi_en) || IS_ERR(gsv->oe) || IS_ERR(gsv->host_hub_reset) ||
 	    IS_ERR(gsv->otg_hub_reset) || IS_ERR(gsv->sel) || IS_ERR(gsv->usb_host) ||
@@ -255,12 +322,7 @@ static int gsv2705_probe(struct i2c_client *client)
 	mutex_lock(&gsv->lock);
 	ret = gsv_select(gsv, 1);
 	mutex_unlock(&gsv->lock);
-	if (ret)
-		return ret;
-	/* HDMI 5 V on once the switch has settled, as GL's firmware does. */
-	msleep(2000);
-	gpiod_set_value_cansleep(gsv->hdmi_en, 1);
-	return 0;
+	return ret;
 }
 
 static const struct of_device_id gsv2705_of_match[] = {
