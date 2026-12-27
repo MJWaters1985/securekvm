@@ -17,10 +17,10 @@ VERITY=${VERITY:-out/$BOARD/verity}
 # Both boards share the SoC, the defconfig and the hardening; a board adds
 # its fragment (kernel/<board>.config) and device tree.
 case "$BOARD" in
-    rm1pe) B=work/kernel-build; SUFFIX=; FRAGS="kernel/hardening.config kernel/rm1pe.config"
+    rm1pe) B=work/kernel-build; SUFFIX=; FRAGS="kernel/hardening.config kernel/hardening-arm64.config kernel/rm1pe.config"
            DTB=rockchip/rv1126bp-gl-rm1-poe.dtb ;;
     rm4pe) B=work/kernel-build-rm4pe; SUFFIX=-rm4pe
-           FRAGS="kernel/hardening.config kernel/rm1pe.config kernel/rm4pe.config"
+           FRAGS="kernel/hardening.config kernel/hardening-arm64.config kernel/rm1pe.config kernel/rm4pe.config"
            DTB=rockchip/rv1126bp-gl-rm4-poe.dtb ;;
     *) echo "unknown BOARD $BOARD" >&2; exit 2 ;;
 esac
