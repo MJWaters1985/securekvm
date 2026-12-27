@@ -242,8 +242,8 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
   at 30 fps, switching moves the input (it locks again about 3 s later),
   and a UDC soft disconnect is enough to move the keyboard and mouse: each
   computer enumerates them within a second (GL's firmware unbinds the USB
-  controller instead). The viewer shows the 4K input and switches ports
-  from its buttons.
+  controller instead). The viewer shows the 4K input and changes computers
+  from its menu.
 
 ### Hardware encoder
 
@@ -266,7 +266,8 @@ the in-tree driver and `kmpp` must not be used together.
 
 ## Userland
 
-- Upstream Buildroot LTS with `BR2_EXTERNAL=SECUREKVM`, built in a container,
+- Upstream Buildroot (the current release's branch, pinned in
+  `sources.lock`) with `BR2_EXTERNAL=SECUREKVM`, built in a container,
   aiming for reproducible output. BusyBox init, read-only squashfs root,
   persistent settings on `/data` only.
 - KVM server: **skvmd** (`skvmd/`, Go + a small C layer), purpose-built:
@@ -338,7 +339,7 @@ Sections:
 | Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
 | About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, Go and the vendored Go modules) |
-| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); front display (RM4PE: time and date formats, brightness, dimming periods); firmware update (signed bundle upload); reset all settings |
+| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); names of the computers, front button, PIN lock and front display (RM4PE; the display's time and date formats, brightness, dimming periods); firmware update (signed bundle upload); reset all settings |
 
 Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.
@@ -473,8 +474,8 @@ or replaced.
   cancels), or Settings → System with the password and code and then a
   press of the reset button (see below), deletes every
   setting in `/data` (passwords, two-factor, SSH and host keys, root
-  password, network, time, display mode, LED, audio, front display, TLS
-  certificate) and restarts into first-run setup. The audit log, with an
+  password, network, time, display mode, LED, audio, front display, names of
+  the computers, front button, PIN lock, TLS certificate) and restarts into first-run setup. The audit log, with an
   entry for the reset, and virtual-media images are kept. The RM1PE's
   LT6911C keeps the last EDID written to its flash until the display mode
   is set again. The
@@ -563,16 +564,18 @@ A different platform from the RM1PE and RM4PE.
 | Video | GSV1127 front end into Axera's proprietary media stack (`ax_*` out-of-tree modules + `libax_*` userspace). **No V4L2 capture or encode nodes.** |
 | Network | Wi-Fi only (AIC8800, out-of-tree driver); no Ethernet |
 | Recovery | Axera USB download protocol (AXDL); GL publishes a fork of `axdl-rs` (Apache-2.0) |
-| Kernel source | None published by GL that we have found (`gl-inet/kernel-4.19` has no Axera support). Axera's `ax620e_bsp_sdk` opens only the application layer. |
+| Kernel source | None published by GL that we have found (`gl-inet/kernel-4.19` has no Axera support). Others have published kernels for the AX620E family since: `sipeed/maix_ax620e_sdk_kernel` (Axera's 4.19 BSP), `onekvm/linux-6.18-ax620e` with the video drivers in `onekvm/osdrv-ax620e`, and `cocoa-xu/linux-ax620e` (7.3, open drivers). None has the RMQ1's board files; not reviewed or tried yet. |
 
 Implications:
 - The shared userland (policy, hardening, firewall, time, auth, update agent)
   applies as-is, rebuilt for 32-bit ARM with a tighter memory budget.
-- Capture and encode need an **Axera backend** behind the encoder interface,
-  using the vendor `libax_*` libraries and modules copied from the owner's
-  device (not redistributed); the RM1PE and RM4PE need no vendor modules.
-- Kernel: phase 1 for RMQ1 keeps the stock kernel and boot chain (no source).
-  A GPL source request to GL.iNet is the path to a rebuilt, hardened kernel.
+- On the stock kernel, capture and encode need an **Axera backend** behind
+  the encoder interface, using the vendor `libax_*` libraries and modules
+  copied from the owner's device (not redistributed). The published open
+  drivers may make that unnecessary; the RM1PE and RM4PE need no vendor
+  modules.
+- Kernel: to be decided after reviewing the published AX620E kernels: one of
+  them with a board file for the RMQ1, or the stock kernel first.
 - Storage: needs an MTD/UBI flavour of the installer, backup and restore.
 
 ## Install and recovery
@@ -717,8 +720,8 @@ Implications:
      seccomp and Landlock, with a root helper), and the STACKLEAK GCC
      plugin is on.
 2. **Trustworthy installs and updates** (outline below).
-3. RMQ1: userland on the stock kernel with an Axera media backend; kernel
-   rebuild once GL publishes the source.
+3. RMQ1 (being examined): a kernel from the published AX620E sources, or the
+   stock kernel with an Axera media backend (see GL-RMQ1 above).
 4. **RM4PE** (in progress): own GSV1127x and GSV2705 drivers, device tree
    and port switcher (see RM4PE above). Installed from stock with
    `install.sh` and updated there with a signed bundle.

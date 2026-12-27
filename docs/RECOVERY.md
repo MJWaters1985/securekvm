@@ -30,6 +30,9 @@ none of the manual steps has been tried on one yet.
   setting, including the network settings, and restarts into first-run
   setup, which stays open for 15 minutes. Virtual-media images and the
   audit log are kept.
+- **Forgotten PIN (GL-RM4PE's PIN lock):** the same 10-second hold, which
+  works while the device is locked and deletes the PIN with every other
+  setting. The web page can't turn the lock off without the PIN.
 - **Without the reset:** over SSH with your key, `skvmd passwd` sets a new
   web password and `skvmd totp disable` turns off two-factor login. The
   same works on the serial console, if a root password was set on the

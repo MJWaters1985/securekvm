@@ -46,11 +46,17 @@ signed bundle from the releases page (Settings → System → Firmware update).
 
 Turning SSH on, allowing SSH password login, adding an SSH key, setting
 the root password and resetting the settings from the web page each take
-effect only after a short press of the device's reset button (within 2
-minutes). The web service can ask for them but cannot carry them out, so a
+effect only after the button on the device is used (within 2 minutes): on
+the GL-RM1PE a short press (under 3 seconds), on the GL-RM4PE, where a tap
+changes computers, a hold of 3 to 8 seconds. The web service can ask for them but cannot carry them out, so a
 compromised web service does not give root by itself. On the GL-RM1PE,
-which has no screen, check in the audit log (Settings → System) what was
-confirmed; the GL-RM4PE's front screen shows it before you press.
+which has no screen, check in Settings → Audit log what was
+confirmed; the GL-RM4PE's front screen shows it before you confirm.
+
+The GL-RM4PE's optional PIN lock restricts people at the device: the front
+button and the keyboard, mouse and monitor plugged into the KVM. It doesn't
+stop someone from unplugging a computer from the KVM, or from resetting all
+settings with the button (10 seconds), which deletes the PIN too.
 
 ## Known limits (not vulnerabilities)
 

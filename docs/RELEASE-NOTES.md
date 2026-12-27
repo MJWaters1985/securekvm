@@ -1,5 +1,11 @@
 # SecureKVM release notes
 
+## Unreleased
+
+- Documentation: the security policy describes how each model confirms
+  root-level changes, and the recovery guide says what to do about a
+  forgotten PIN.
+
 ## 0.2.0 (2026-12-26)
 
 - GL-RM4PE: a tap on the front button changes to the next computer that has

@@ -183,8 +183,9 @@ needs `openssl` and works with
 OpenSSL and LibreSSL. Install folders from v0.1.2 on carry it.
 
 A device shows a bundle's signer and version before you install it. Builds
-are reproducible (so far confirmed on one build machine): build the
-release's tag yourself and compare with
+are reproducible: two separate builds of v0.2.0 on one machine were
+identical, and earlier versions also matched between an x86-64 and an ARM64
+builder. Build the release's tag yourself and compare with
 `scripts/repro-check.sh <your out/<board>> <release folder>`. See
 [keys/README.md](keys/README.md) for how the keys are kept.
 
