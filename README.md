@@ -2,7 +2,7 @@
 
 Hardened, auditable firmware for Rockchip RV1126B and RV1126 KVM-over-IP
 devices. Targets: GL.iNet Comet PoE (GL-RM1PE), Comet PoE 4-port (GL-RM4PE; in
-testing) and Comet (GL-RM1).
+testing) and Comet (GL-RM1, first version; not the RM1V2).
 
 **Status: early release (v0.2.0).** Tested on one GL-RM1PE, one
 GL-RM4PE and one GL-RM1. Installing is reversible (`scripts/uninstall.sh`
