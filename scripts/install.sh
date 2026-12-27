@@ -95,11 +95,14 @@ KNOWN=$(dirname "$0")/stock-firmware.txt
 
 TMP=$(mktemp -d)
 CTL="$TMP/stock.ctl"
+SKVM_CTL="$TMP/skvm.ctl"
 # The one-time key is kept until the install finishes, so a failed install
 # can still be reached over SSH: $KEYDIR/id.
 KEYDIR="$HOME/.securekvm-install/$ADDR"
+skvm_close() { ssh -o ControlPath="$SKVM_CTL" -O exit "$HOST" >/dev/null 2>&1 || true; }
 cleanup() {
 	ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
+	skvm_close
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -155,7 +158,8 @@ fi
 STOCK="ssh ${INSTALL_SSH_OPTS:-} -o ControlMaster=auto -o ControlPath=$CTL -o ControlPersist=900 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes $HOST"
 # SecureKVM: a one-time login key, and a host key made on the device before
 # SecureKVM first starts (with stock's dropbearkey) and pinned here, so the
-# installer knows it is talking to the system it just wrote.
+# installer knows it is talking to the system it just wrote. One connection is
+# reused here too: SecureKVM's firewall limits new SSH connections.
 mkdir -p "$KEYDIR" && chmod 700 "$KEYDIR"
 rm -f "$KEYDIR/id" "$KEYDIR/id.pub" "$KEYDIR/known_hosts"
 : > "$KEYDIR/known_hosts"
@@ -163,7 +167,8 @@ ssh-keygen -q -t ed25519 -N '' -C securekvm-install -f "$KEYDIR/id"
 skvm() {
 	ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$KEYDIR/id" -o UserKnownHostsFile="$KEYDIR/known_hosts" \
 		-o StrictHostKeyChecking=yes -o HostKeyAlias=securekvm-install -o HostKeyAlgorithms=ssh-ed25519 -o ForwardAgent=no \
-		-o ClearAllForwardings=yes -o ConnectTimeout=8 "root@$ADDR" "$@"
+		-o ClearAllForwardings=yes -o ConnectTimeout=8 -o ControlMaster=auto -o ControlPath="$SKVM_CTL" \
+		-o ControlPersist=900 -o ServerAliveInterval=10 -o ServerAliveCountMax=6 "root@$ADDR" "$@"
 }
 SKVM=skvm
 
@@ -349,7 +354,8 @@ find_by_mac() {
 		if (ip != "" && mac != "" && norm(mac) == norm(want)) print ip
 	}' | grep .
 }
-wait_ssh() { # seconds
+wait_ssh() { # seconds; after a restart, so the old connection is dead
+	skvm_close
 	end=$(( $(date +%s) + $1 ))
 	next_scan=$(( $(date +%s) + 90 ))
 	sleep 20

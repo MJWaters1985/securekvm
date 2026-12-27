@@ -54,9 +54,12 @@ ADDR=${HOST#*@}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+CTL="$TMP/ssh.ctl"
+ssh_close() { ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true; }
+trap 'ssh_close; rm -rf "$TMP"' EXIT
 trap 'echo >&2; die interrupted' INT TERM HUP
-SSH="ssh -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=8 ${INSTALL_SSH_OPTS:-} $HOST"
+# One connection is reused: SecureKVM's firewall limits new SSH connections.
+SSH="ssh -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=8 ${INSTALL_SSH_OPTS:-} -o ControlMaster=auto -o ControlPath=$CTL -o ControlPersist=900 -o ServerAliveInterval=10 -o ServerAliveCountMax=6 $HOST"
 PARTFN='part() { for u in /sys/class/block/mmcblk0p*/uevent; do grep -qx "PARTNAME=$1" "$u" && { echo /dev/$(sed -n "s/^DEVNAME=//p" "$u"); return 0; }; done; return 1; }'
 
 # ---- stock images ----
@@ -124,6 +127,7 @@ fi
 if [ "$(get root)" != "$(get part_backup)" ]; then
 	say "== Starting SecureKVM's spare slot once"
 	$SSH 'nohup skvmd boot-test-slot </dev/null >/dev/null 2>&1 &' || true
+	ssh_close
 	sleep 20
 	end=$(( $(date +%s) + 300 ))
 	ok=
