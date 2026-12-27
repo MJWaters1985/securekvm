@@ -15,7 +15,8 @@ cd "$(dirname "$0")/.."
 BOARD=${1:-rm1pe}
 SLOT=${SLOT:-b}
 case "$BOARD" in rm1pe) KO=out/kernel-$SLOT ;; *) KO=out/kernel-$BOARD-$SLOT ;; esac
-KERNEL=$KO/Image
+KARCH=arm64 KERNEL=$KO/Image
+[ "$BOARD" != rm1 ] || { KARCH=arm; KERNEL=$KO/zImage; }
 DTB=$KO/board.dtb
 OUT=out/$BOARD/boot-$SLOT.img
 
@@ -65,6 +66,7 @@ cat > "$W/boot.its" <<'ITS'
     };
 };
 ITS
+sed -i "s/arch = \"arm64\"/arch = \"$KARCH\"/" "$W/boot.its"
 (cd "$W" && mkimage -f boot.its -E -p 0x800 -B 0x200 out.img >/dev/null)
 fdtget -p "$W/out.img" /images/kernel | grep -q data-position || { echo "payloads not external" >&2; exit 1; }
 mkdir -p "out/$BOARD"

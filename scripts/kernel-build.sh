@@ -14,14 +14,22 @@ K=work/kernel
 BOARD=${BOARD:-rm1pe}
 SLOT=${SLOT:-b}
 VERITY=${VERITY:-out/$BOARD/verity}
-# Both boards share the SoC, the defconfig and the hardening; a board adds
-# its fragment (kernel/<board>.config) and device tree.
+# The RM1PE and RM4PE share the SoC, the defconfig and the hardening; a board
+# adds its fragment (kernel/<board>.config) and device tree. The RM1 has the
+# 32-bit RV1126, with Rockchip's own defconfig.
+KARCH=arm64 CROSS=aarch64-linux-gnu- IMAGE=Image UART=0x20810000
+DEFCONFIG=securekvm_rm1pe_defconfig
 case "$BOARD" in
-    rm1pe) B=work/kernel-build; SUFFIX=; FRAGS="kernel/hardening.config kernel/rm1pe.config"
+    rm1pe) B=work/kernel-build; SUFFIX=; FRAGS="kernel/hardening.config kernel/hardening-arm64.config kernel/rm1pe.config"
            DTB=rockchip/rv1126bp-gl-rm1-poe.dtb ;;
     rm4pe) B=work/kernel-build-rm4pe; SUFFIX=-rm4pe
-           FRAGS="kernel/hardening.config kernel/rm1pe.config kernel/rm4pe.config"
+           FRAGS="kernel/hardening.config kernel/hardening-arm64.config kernel/rm1pe.config kernel/rm4pe.config"
            DTB=rockchip/rv1126bp-gl-rm4-poe.dtb ;;
+    rm1) B=work/kernel-build-rm1; SUFFIX=-rm1
+         KARCH=arm CROSS=arm-linux-gnueabihf- IMAGE=zImage UART=0xff570000
+         DEFCONFIG=rv1126_defconfig
+         FRAGS="kernel/hardening.config kernel/rm1.config"
+         DTB=rv1126-gl-rm1.dtb ;;
     *) echo "unknown BOARD $BOARD" >&2; exit 2 ;;
 esac
 case "$SLOT" in
@@ -46,11 +54,10 @@ echo "$ROOT_HASH$SALT" | grep -qxE '[0-9a-f]{128}' || { echo "$VERITY: bad root 
 # match restarts the device (restart_on_corruption). skvm.root names the
 # partition for scripts and skvm-update, as root= is the mapped device.
 TABLE="vroot,,,ro,0 $((DATA_BLOCKS * 8)) verity 1 $ROOTDEV $ROOTDEV 4096 4096 $DATA_BLOCKS $HASH_START sha256 $ROOT_HASH $SALT 1 restart_on_corruption"
-CMDLINE="console=ttyFIQ0 earlycon=uart8250,mmio32,0x20810000 dm-mod.create=\\\"$TABLE\\\" dm-mod.waitfor=$ROOTDEV root=/dev/dm-0 skvm.root=$ROOTDEV rootfstype=squashfs ro rootwait${ONFAIL:+ $ONFAIL} coherent_pool=32K panic=10"
+CMDLINE="console=ttyFIQ0 earlycon=uart8250,mmio32,$UART dm-mod.create=\\\"$TABLE\\\" dm-mod.waitfor=$ROOTDEV root=/dev/dm-0 skvm.root=$ROOTDEV rootfstype=squashfs ro rootwait${ONFAIL:+ $ONFAIL} coherent_pool=32K panic=10"
 mkdir -p work
 SLOTCFG=work/kernel$SUFFIX-slot-$SLOT.config # outside $B, which may be started over below
 printf 'CONFIG_CMDLINE="%s"\n' "$CMDLINE" > "$SLOTCFG"
-DEFCONFIG=securekvm_rm1pe_defconfig
 # Reproducible: the version string's build time comes from SOURCE_DATE_EPOCH
 # and its build number is fixed (Kbuild counts builds in the build directory).
 : "${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH not set (run through scripts/in-container.sh)}"
@@ -62,7 +69,7 @@ export KBUILD_BUILD_VERSION=1
 # give the same result in a clone, a copy without .git and the source
 # archive.
 export GIT_CEILING_DIRECTORIES="$PWD/work"
-MAKE="make -C $K O=$PWD/$B ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=securekvm KBUILD_BUILD_HOST=securekvm"
+MAKE="make -C $K O=$PWD/$B ARCH=$KARCH CROSS_COMPILE=$CROSS KBUILD_BUILD_USER=securekvm KBUILD_BUILD_HOST=securekvm"
 
 scripts/kernel-prepare.sh   # no-op when the tree is current
 # Start the build directory over when the source tree was re-prepared.
@@ -96,10 +103,10 @@ fi
 # Kbuild doesn't notice a new KBUILD_BUILD_TIMESTAMP for the built-in
 # initramfs, whose entries carry it: make it again every time.
 rm -f "$B"/usr/initramfs_data.cpio*
-$MAKE -j"${JOBS:-$(nproc)}" Image "$DTB"
+$MAKE -j"${JOBS:-$(nproc)}" "$IMAGE" "$DTB"
 
 mkdir -p "$O"
-cp "$B/arch/arm64/boot/Image" "$B/.config" "$O/"
-cp "$B/arch/arm64/boot/dts/$DTB" "$O/board.dtb"
+cp "$B/arch/$KARCH/boot/$IMAGE" "$B/.config" "$O/"
+cp "$B/arch/$KARCH/boot/dts/$DTB" "$O/board.dtb"
 $MAKE -s kernelrelease > "$O/kernelrelease"
 echo "kernel $(cat "$O/kernelrelease") ($BOARD, slot $SLOT) -> $O"

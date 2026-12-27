@@ -31,6 +31,10 @@ const char *skvm_media_error(skvm_media *m);
  * interlaced, or -1 with a message in errbuf (no signal, bad timings). */
 int skvm_query_input(const char *subdev, int *width, int *height, int *fps_mhz,
                      int *interlaced, char *errbuf, int errlen);
+
+/* Set the RV1126 ISP and its main path to the input's size (RM1). */
+int skvm_isp_setup(const char *isp, const char *bridge, const char *video, int width,
+		   int height, char *errbuf, int errlen);
 void skvm_media_close(skvm_media *m);
 
 #endif

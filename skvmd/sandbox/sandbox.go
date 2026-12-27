@@ -272,11 +272,11 @@ func Seccomp(denied []uintptr) error {
 	)
 	prog := []unix.SockFilter{
 		{Code: ldAbsW, K: offArch},
-		{Code: jeqK, Jt: 1, Jf: 0, K: unix.AUDIT_ARCH_AARCH64},
+		{Code: jeqK, Jt: 1, Jf: 0, K: auditArch},
 		{Code: retK, K: unix.SECCOMP_RET_KILL_PROCESS},
 		{Code: ldAbsW, K: offNr},
 	}
-	for _, nr := range denied {
+	for _, nr := range append(archDenied, denied...) {
 		prog = append(prog,
 			unix.SockFilter{Code: jeqK, Jt: 0, Jf: 1, K: uint32(nr)},
 			unix.SockFilter{Code: retK, K: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)})

@@ -552,6 +552,32 @@ or replaced.
   OTP fuses to be programmed. That step is **irreversible**, so it is
   documented as an optional step for owners and is never done by the installer.
 
+## GL-RM1 (Comet)
+
+The same system as the RM1PE on an older, 32-bit SoC.
+
+| | RM1 |
+| --- | --- |
+| SoC | Rockchip RV1126, quad-core Cortex-A7 (armv7l) |
+| RAM / storage | 1 GB / 8 GB eMMC, with the RM1PE's partitions except `rootfs` (256 MiB) |
+| Kernel | The same Rockchip 6.1 tree and patches, `rv1126_defconfig` plus `kernel/rm1.config` |
+| Video | LT6911C, through the ISP (`rkisp`) rather than `rkcif`; `rkvenc` H.264 |
+| Device tree | `kernel/dts/arm/rv1126-gl-rm1.dts`, with pins from GL's `gl-inet/kernel-4.19` |
+
+Differences:
+- **Capture:** `/dev/video0` is the ISP's main path. The ISP and the main path
+  keep their own sizes and crops, so skvmd sets them to the HDMI input's size
+  before every capture (`setupISP` in `skvmd/media/input.go`).
+- **HDMI power:** the pin that GL's driver calls `pwdn` switches the bridge's
+  3.3 V supply. It is a regulator here, so the LT6911C driver needs no code
+  for it.
+- **Kernel hardening:** KASLR, page-table checks and STACKLEAK are not
+  available on 32-bit ARM in 6.1 (`kernel/hardening-arm64.config`).
+- **One-time start of the spare slot:** `reboot(2)` has another number on 32-bit
+  ARM, so the installer picks it from the running system.
+- **Stock root filesystem:** zstd, so `uninstall.sh` needs Python 3.14 or the
+  `zstd` program on the computer.
+
 ## GL-RMQ1 (Comet Q)
 
 A different platform from the RM1PE and RM4PE.

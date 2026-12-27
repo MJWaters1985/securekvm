@@ -5,6 +5,7 @@
 - Documentation: the security policy describes how each model confirms
   root-level changes, and the recovery guide says what to do about a
   forgotten PIN.
+- Support for the GL-RM1 (Comet, 32-bit RV1126).
 
 ## 0.2.0 (2026-12-26)
 

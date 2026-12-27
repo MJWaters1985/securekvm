@@ -10,7 +10,7 @@
 set -eu
 TARGET=$1
 BOARD=${2:?post-build: no board (BR2_ROOTFS_POST_SCRIPT_ARGS)}
-case "$BOARD" in rm1pe|rm4pe) ;; *) echo "post-build: unknown board $BOARD" >&2; exit 1 ;; esac
+case "$BOARD" in rm1|rm1pe|rm4pe) ;; *) echo "post-build: unknown board $BOARD" >&2; exit 1 ;; esac
 SRC=/src
 DEV=$SRC/device
 

@@ -312,6 +312,99 @@ int skvm_query_input(const char *subdev, int *width, int *height, int *fps_mhz,
 	return 0;
 }
 
+/*
+ * On the RM1 (RV1126) the capture device is the ISP's main path. The ISP keeps
+ * its own input and output size, which has to follow the HDMI input: set the
+ * bridge's bus format and the new size on its sink pad, crop to all of it, and
+ * pass YUV through to its source pad.
+ */
+int skvm_isp_setup(const char *isp, const char *bridge, const char *video, int width,
+		   int height, char *errbuf, int errlen)
+{
+	enum { ISP_SINK = 0, ISP_SOURCE = 2 };
+	struct v4l2_subdev_format in, out;
+	struct v4l2_subdev_selection sel;
+	struct v4l2_selection crop;
+	int fd, ret = -1;
+
+	fd = open(bridge, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		set_err(errbuf, errlen, "open %s: %s", bridge, strerror(errno));
+		return -1;
+	}
+	memset(&in, 0, sizeof(in));
+	in.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+	if (xioctl(fd, VIDIOC_SUBDEV_G_FMT, &in) < 0) {
+		set_err(errbuf, errlen, "%s: G_FMT: %s", bridge, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	close(fd);
+
+	fd = open(isp, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		set_err(errbuf, errlen, "open %s: %s", isp, strerror(errno));
+		return -1;
+	}
+	in.pad = ISP_SINK;
+	in.format.width = (unsigned int)width;
+	in.format.height = (unsigned int)height;
+	in.format.field = V4L2_FIELD_NONE;
+	if (xioctl(fd, VIDIOC_SUBDEV_S_FMT, &in) < 0) {
+		set_err(errbuf, errlen, "ISP input %dx%d: %s", width, height, strerror(errno));
+		goto done;
+	}
+	memset(&sel, 0, sizeof(sel));
+	sel.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+	sel.pad = ISP_SINK;
+	sel.target = V4L2_SEL_TGT_CROP;
+	sel.r.width = (unsigned int)width;
+	sel.r.height = (unsigned int)height;
+	if (xioctl(fd, VIDIOC_SUBDEV_S_SELECTION, &sel) < 0) {
+		set_err(errbuf, errlen, "ISP crop %dx%d: %s", width, height, strerror(errno));
+		goto done;
+	}
+	memset(&out, 0, sizeof(out));
+	out.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+	out.pad = ISP_SOURCE;
+	out.format.code = MEDIA_BUS_FMT_YUYV8_2X8;
+	out.format.width = (unsigned int)width;
+	out.format.height = (unsigned int)height;
+	/* the encoder's stream is limited range, as on the other boards */
+	out.format.quantization = V4L2_QUANTIZATION_LIM_RANGE;
+	if (xioctl(fd, VIDIOC_SUBDEV_S_FMT, &out) < 0) {
+		set_err(errbuf, errlen, "ISP output %dx%d: %s", width, height, strerror(errno));
+		goto done;
+	}
+	close(fd);
+
+	/* The main path has its own crop. The driver shrinks it with the ISP's
+	 * output but never grows it, and scales it to the capture size. */
+	fd = open(video, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		set_err(errbuf, errlen, "open %s: %s", video, strerror(errno));
+		return -1;
+	}
+	memset(&crop, 0, sizeof(crop));
+	crop.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	crop.target = V4L2_SEL_TGT_CROP;
+	crop.r.width = (unsigned int)width;
+	crop.r.height = (unsigned int)height;
+	if (xioctl(fd, VIDIOC_S_SELECTION, &crop) < 0) {
+		set_err(errbuf, errlen, "capture crop %dx%d: %s", width, height, strerror(errno));
+		goto done;
+	}
+	if (crop.r.width != (unsigned int)width || crop.r.height != (unsigned int)height) {
+		set_err(errbuf, errlen, "capture crop %dx%d: driver chose %ux%u", width, height,
+			crop.r.width, crop.r.height);
+		goto done;
+	}
+	ret = 0;
+done:
+	close(fd);
+	return ret;
+}
+
 skvm_media *skvm_media_open(const char *dev, int width, int height, int fps,
 			    int bitrate_bps, char *errbuf, int errlen)
 {

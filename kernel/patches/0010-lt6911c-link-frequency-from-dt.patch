@@ -1,0 +1,66 @@
+lt6911c: take the CSI-2 link frequency from the device tree
+
+The receiver's settle time follows from the link frequency. GL's kernel uses
+500 MHz on the GL-RM1; this driver has a fixed 400 MHz, which stays the
+default for boards that don't set link-frequencies on the endpoint.
+
+--- a/drivers/media/i2c/lt6911c.c
++++ b/drivers/media/i2c/lt6911c.c
+@@ -107,10 +107,6 @@ MODULE_PARM_DESC(debug, "debug level (0-
+ 
+ #define LT6911C_NAME			"LT6911C"
+ 
+-static const s64 link_freq_menu_items[] = {
+-	LT6911C_LINK_FREQ,
+-};
+-
+ struct lt6911c_state {
+ 	struct v4l2_mbus_config_mipi_csi2 bus;
+ 	struct v4l2_subdev sd;
+@@ -122,6 +118,7 @@ struct lt6911c_state {
+ 	struct v4l2_ctrl *audio_sampling_rate_ctrl;
+ 	struct v4l2_ctrl *audio_present_ctrl;
+ 	struct v4l2_ctrl *link_freq;
++	s64 link_freq_item;
+ 	struct v4l2_ctrl *pixel_rate;
+ 	struct delayed_work delayed_work_enable_hotplug;
+ 	struct delayed_work delayed_work_res_change;
+@@ -1697,17 +1694,26 @@ static DEVICE_ATTR_RO(audio_sampling_rat
+ static int lt6911c_init_v4l2_ctrls(struct lt6911c_state *lt6911c)
+ {
+ 	struct v4l2_subdev *sd;
++	struct device_node *ep;
++	u64 freq = LT6911C_LINK_FREQ;
+ 	int ret;
+ 
++	/* a board can give its CSI-2 rate as the endpoint's link-frequencies */
++	ep = of_graph_get_next_endpoint(lt6911c->i2c_client->dev.of_node, NULL);
++	if (ep) {
++		of_property_read_u64(ep, "link-frequencies", &freq);
++		of_node_put(ep);
++	}
++	lt6911c->link_freq_item = freq;
++
+ 	sd = &lt6911c->sd;
+ 	ret = v4l2_ctrl_handler_init(&lt6911c->hdl, 5);
+ 	if (ret)
+ 		return ret;
+ 
+ 	lt6911c->link_freq = v4l2_ctrl_new_int_menu(&lt6911c->hdl, NULL,
+-			V4L2_CID_LINK_FREQ,
+-			ARRAY_SIZE(link_freq_menu_items) - 1, 0,
+-			link_freq_menu_items);
++			V4L2_CID_LINK_FREQ, 0, 0,
++			&lt6911c->link_freq_item);
+ 	lt6911c->pixel_rate = v4l2_ctrl_new_std(&lt6911c->hdl, NULL,
+ 			V4L2_CID_PIXEL_RATE,
+ 			0, LT6911C_PIXEL_RATE, 1, LT6911C_PIXEL_RATE);
+@@ -1729,7 +1735,7 @@ static int lt6911c_init_v4l2_ctrls(struc
+ 		return ret;
+ 	}
+ 
+-	__v4l2_ctrl_s_ctrl(lt6911c->link_freq, link_freq_menu_items[0]);
++	__v4l2_ctrl_s_ctrl(lt6911c->link_freq, 0);
+ 	__v4l2_ctrl_s_ctrl_int64(lt6911c->pixel_rate, LT6911C_PIXEL_RATE);
+ 
+ 	if (lt6911c_update_controls(sd)) {

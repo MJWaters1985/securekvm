@@ -36,6 +36,7 @@ RUN sed -i -e "s|^URIs: http://deb.debian.org/debian-security|URIs: http://snaps
         libssl-dev patch perl python3 rsync u-boot-tools unzip wget xz-utils \
         binutils-aarch64-linux-gnu \
         "$plugin" libgmp-dev \
+        gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross \
     && rm -rf /var/lib/apt/lists/*
 
 # Go toolchain for skvmd (built outside Buildroot's older host-go, with

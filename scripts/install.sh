@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Install SecureKVM on a GL.iNet GL-RM1PE or GL-RM4PE running the stock
+# Install SecureKVM on a GL.iNet GL-RM1, GL-RM1PE or GL-RM4PE running the stock
 # firmware, over SSH.
 #
 #   sh install.sh [options] root@<kvm-address> <bundle.skvm | release-dir>
@@ -29,8 +29,8 @@
 #   --yes              don't ask for confirmation
 #
 # What it does:
-#   1. Checks the device: a stock RM1PE or RM4PE, matching the release, with
-#      the expected partition layout (the same on both), a stock version
+#   1. Checks the device: a stock RM1, RM1PE or RM4PE, matching the release, with
+#      the expected partition layout, a stock version
 #      listed in stock-firmware.txt, and a uboot partition identical to GL's
 #      image of that version.
 #   2. Writes SecureKVM to the spare slot (recovery + backup partitions) and
@@ -95,11 +95,14 @@ KNOWN=$(dirname "$0")/stock-firmware.txt
 
 TMP=$(mktemp -d)
 CTL="$TMP/stock.ctl"
+SKVM_CTL="$TMP/skvm.ctl"
 # The one-time key is kept until the install finishes, so a failed install
 # can still be reached over SSH: $KEYDIR/id.
 KEYDIR="$HOME/.securekvm-install/$ADDR"
+skvm_close() { ssh -o ControlPath="$SKVM_CTL" -O exit "$HOST" >/dev/null 2>&1 || true; }
 cleanup() {
 	ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
+	skvm_close
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -136,7 +139,9 @@ if [ -f "$REL/securekvm-release" ]; then
 	grep -q " \*\{0,1\}securekvm-release\$" "$REL/SHA256SUMS" || die "SHA256SUMS doesn't list securekvm-release"
 	BOARD=$(sed -n "s/^SECUREKVM_BOARD=//p" "$REL/securekvm-release")
 fi
+ROOTFS_MIB=1024 # stock's rootfs partition
 case "$BOARD" in
+rm1) MODEL=RM1 ROOTFS_MIB=256 ;;
 rm1pe) MODEL=RM1PE ;;
 rm4pe) MODEL=RM4PE ;;
 *) die "$REL is for an unknown board '$BOARD'" ;;
@@ -153,7 +158,8 @@ fi
 STOCK="ssh ${INSTALL_SSH_OPTS:-} -o ControlMaster=auto -o ControlPath=$CTL -o ControlPersist=900 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes $HOST"
 # SecureKVM: a one-time login key, and a host key made on the device before
 # SecureKVM first starts (with stock's dropbearkey) and pinned here, so the
-# installer knows it is talking to the system it just wrote.
+# installer knows it is talking to the system it just wrote. One connection is
+# reused here too: SecureKVM's firewall limits new SSH connections.
 mkdir -p "$KEYDIR" && chmod 700 "$KEYDIR"
 rm -f "$KEYDIR/id" "$KEYDIR/id.pub" "$KEYDIR/known_hosts"
 : > "$KEYDIR/known_hosts"
@@ -161,7 +167,8 @@ ssh-keygen -q -t ed25519 -N '' -C securekvm-install -f "$KEYDIR/id"
 skvm() {
 	ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$KEYDIR/id" -o UserKnownHostsFile="$KEYDIR/known_hosts" \
 		-o StrictHostKeyChecking=yes -o HostKeyAlias=securekvm-install -o HostKeyAlgorithms=ssh-ed25519 -o ForwardAgent=no \
-		-o ClearAllForwardings=yes -o ConnectTimeout=8 "root@$ADDR" "$@"
+		-o ClearAllForwardings=yes -o ConnectTimeout=8 -o ControlMaster=auto -o ControlPath="$SKVM_CTL" \
+		-o ControlPersist=900 -o ServerAliveInterval=10 -o ServerAliveCountMax=6 "root@$ADDR" "$@"
 }
 SKVM=skvm
 
@@ -194,12 +201,12 @@ get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
 [ "$(get running)" != securekvm ] || die "the device already runs SecureKVM; update it from its web page (Settings -> System -> Firmware update) with a signed .skvm bundle"
 case "$(get model)" in
 "$MODEL") ;;
-RM1PE|RM4PE) die "this release is for the GL-$MODEL; the device is a GL-$(get model)" ;;
+RM1|RM1PE|RM4PE) die "this release is for the GL-$MODEL; the device is a GL-$(get model)" ;;
 *) die "not a GL-$MODEL running the stock firmware (model '$(get model)')" ;;
 esac
 [ "$(get python3)" = yes ] || die "the stock firmware has no python3 (needed to start the spare slot once)"
 [ "$(get dropbearkey)" = yes ] || die "the stock firmware has no dropbearkey (needed to make SecureKVM's SSH host key)"
-for want in "uboot 4" "misc 4" "boot 32" "recovery 32" "backup 32" "rootfs 1024" "oem 192" "userdata 1024" "factory 1"; do
+for want in "uboot 4" "misc 4" "boot 32" "recovery 32" "backup 32" "rootfs $ROOTFS_MIB" "oem 192" "userdata 1024" "factory 1"; do
 	n=${want% *} mib=${want#* }
 	got=$(get "part_$n")
 	[ "${got#* }" = "$mib" ] || die "unexpected partition layout: $n is '${got:-missing}', expected $mib MiB"
@@ -316,7 +323,8 @@ $STOCK 'sync; nohup python3 -I -c "
 import ctypes, os, time
 os.sync(); time.sleep(1)
 libc = ctypes.CDLL(None, use_errno=True)
-libc.syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, ctypes.c_char_p(b\"recovery\"))
+nr = 142 if os.uname().machine == \"aarch64\" else 88  # reboot(2) on 64- and 32-bit ARM
+libc.syscall(nr, ctypes.c_ulong(0xfee1dead), ctypes.c_ulong(672274793), ctypes.c_ulong(0xA1B2C3D4), ctypes.c_char_p(b\"recovery\"))
 " >/dev/null 2>&1 &'
 ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
 
@@ -346,7 +354,8 @@ find_by_mac() {
 		if (ip != "" && mac != "" && norm(mac) == norm(want)) print ip
 	}' | grep .
 }
-wait_ssh() { # seconds
+wait_ssh() { # seconds; after a restart, so the old connection is dead
+	skvm_close
 	end=$(( $(date +%s) + $1 ))
 	next_scan=$(( $(date +%s) + 90 ))
 	sleep 20
