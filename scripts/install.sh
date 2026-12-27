@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Install SecureKVM on a GL.iNet GL-RM1PE or GL-RM4PE running the stock
+# Install SecureKVM on a GL.iNet GL-RM1, GL-RM1PE or GL-RM4PE running the stock
 # firmware, over SSH.
 #
 #   sh install.sh [options] root@<kvm-address> <bundle.skvm | release-dir>
@@ -29,8 +29,8 @@
 #   --yes              don't ask for confirmation
 #
 # What it does:
-#   1. Checks the device: a stock RM1PE or RM4PE, matching the release, with
-#      the expected partition layout (the same on both), a stock version
+#   1. Checks the device: a stock RM1, RM1PE or RM4PE, matching the release, with
+#      the expected partition layout, a stock version
 #      listed in stock-firmware.txt, and a uboot partition identical to GL's
 #      image of that version.
 #   2. Writes SecureKVM to the spare slot (recovery + backup partitions) and
@@ -136,7 +136,9 @@ if [ -f "$REL/securekvm-release" ]; then
 	grep -q " \*\{0,1\}securekvm-release\$" "$REL/SHA256SUMS" || die "SHA256SUMS doesn't list securekvm-release"
 	BOARD=$(sed -n "s/^SECUREKVM_BOARD=//p" "$REL/securekvm-release")
 fi
+ROOTFS_MIB=1024 # stock's rootfs partition
 case "$BOARD" in
+rm1) MODEL=RM1 ROOTFS_MIB=256 ;;
 rm1pe) MODEL=RM1PE ;;
 rm4pe) MODEL=RM4PE ;;
 *) die "$REL is for an unknown board '$BOARD'" ;;
@@ -194,12 +196,12 @@ get() { echo "$info" | sed -n "s/^$1=//p" | head -n1; }
 [ "$(get running)" != securekvm ] || die "the device already runs SecureKVM; update it from its web page (Settings -> System -> Firmware update) with a signed .skvm bundle"
 case "$(get model)" in
 "$MODEL") ;;
-RM1PE|RM4PE) die "this release is for the GL-$MODEL; the device is a GL-$(get model)" ;;
+RM1|RM1PE|RM4PE) die "this release is for the GL-$MODEL; the device is a GL-$(get model)" ;;
 *) die "not a GL-$MODEL running the stock firmware (model '$(get model)')" ;;
 esac
 [ "$(get python3)" = yes ] || die "the stock firmware has no python3 (needed to start the spare slot once)"
 [ "$(get dropbearkey)" = yes ] || die "the stock firmware has no dropbearkey (needed to make SecureKVM's SSH host key)"
-for want in "uboot 4" "misc 4" "boot 32" "recovery 32" "backup 32" "rootfs 1024" "oem 192" "userdata 1024" "factory 1"; do
+for want in "uboot 4" "misc 4" "boot 32" "recovery 32" "backup 32" "rootfs $ROOTFS_MIB" "oem 192" "userdata 1024" "factory 1"; do
 	n=${want% *} mib=${want#* }
 	got=$(get "part_$n")
 	[ "${got#* }" = "$mib" ] || die "unexpected partition layout: $n is '${got:-missing}', expected $mib MiB"
@@ -316,7 +318,8 @@ $STOCK 'sync; nohup python3 -I -c "
 import ctypes, os, time
 os.sync(); time.sleep(1)
 libc = ctypes.CDLL(None, use_errno=True)
-libc.syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, ctypes.c_char_p(b\"recovery\"))
+nr = 142 if os.uname().machine == \"aarch64\" else 88  # reboot(2) on 64- and 32-bit ARM
+libc.syscall(nr, ctypes.c_ulong(0xfee1dead), ctypes.c_ulong(672274793), ctypes.c_ulong(0xA1B2C3D4), ctypes.c_char_p(b\"recovery\"))
 " >/dev/null 2>&1 &'
 ssh -o ControlPath="$CTL" -O exit "$HOST" >/dev/null 2>&1 || true
 

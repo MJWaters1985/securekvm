@@ -4,7 +4,7 @@
 # The complete corresponding source of a release, for publishing beside its
 # images (GPL-2.0 section 3, GPL-3.0/LGPL-3.0 section 6):
 #
-#   scripts/in-container.sh scripts/source-bundle.sh [board...]   (default: rm1pe rm4pe)
+#   scripts/in-container.sh scripts/source-bundle.sh [board...]   (default: rm1 rm1pe rm4pe)
 #     -> out/release/securekvm-<version>-source.tar
 #
 # Run it after build-image.sh for every board in the release, from the same
@@ -23,7 +23,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
-BOARDS=${*:-rm1pe rm4pe}
+BOARDS=${*:-rm1 rm1pe rm4pe}
 VARIANT=${VARIANT:-release}
 # Same sources, in the same order, as the images: git first, then the files
 # written into a tree without .git (post-build.sh, in-container.sh). A stale

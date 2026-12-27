@@ -89,6 +89,36 @@ func FindBridge() string {
 	return ""
 }
 
+// findISP returns the V4L2 subdev of the ISP that dev captures from, or ""
+// when dev receives the bridge's video directly (RM1PE, RM4PE).
+func findISP(dev string) string {
+	const class = "/sys/class/video4linux/"
+	b, err := os.ReadFile(class + filepath.Base(dev) + "/name")
+	if err != nil || strings.TrimSpace(string(b)) != "rkisp_mainpath" {
+		return ""
+	}
+	names, _ := filepath.Glob(class + "v4l-subdev*/name")
+	for _, n := range names {
+		if b, err := os.ReadFile(n); err == nil && strings.TrimSpace(string(b)) == "rkisp-isp-subdev" {
+			return "/dev/" + filepath.Base(filepath.Dir(n))
+		}
+	}
+	return ""
+}
+
+// setupISP sets the ISP and the capture device's crop to the input's size.
+func setupISP(isp, bridge, dev string, m Mode) error {
+	cisp, cbridge, cdev := C.CString(isp), C.CString(bridge), C.CString(dev)
+	defer C.free(unsafe.Pointer(cisp))
+	defer C.free(unsafe.Pointer(cbridge))
+	defer C.free(unsafe.Pointer(cdev))
+	var errbuf [256]C.char
+	if C.skvm_isp_setup(cisp, cbridge, cdev, C.int(m.Width), C.int(m.Height), &errbuf[0], C.int(len(errbuf))) != 0 {
+		return errors.New(C.GoString(&errbuf[0]))
+	}
+	return nil
+}
+
 // InputChanged is returned by Follower.Next when the input mode changed and
 // the capture must be opened again.
 type InputChanged struct{ From, To Mode }
@@ -154,6 +184,11 @@ func OpenFollower(dev, subdev string, fallback Mode, baseBitrate int) (*Follower
 			return nil, qerr
 		}
 		mode = fallback
+	}
+	if isp := findISP(dev); isp != "" {
+		if err := setupISP(isp, subdev, dev, mode); err != nil {
+			return nil, fmt.Errorf("%s: %w", mode, err)
+		}
 	}
 	enc, err := Open(dev, mode.Width, mode.Height, mode.FPS(), Bitrate(baseBitrate, mode))
 	if err != nil {

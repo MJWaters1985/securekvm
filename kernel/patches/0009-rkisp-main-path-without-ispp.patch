@@ -1,0 +1,43 @@
+rkisp: without the ISPP driver, capture from the main path
+
+On ISP 2.0 (RV1126) the driver starts with the ISP's output linked to the
+bridge that feeds the ISPP, a second image processor, and with the main
+path's link off, so capturing from the main path fails with EPERM until
+userspace changes the links. A kernel without the ISPP driver has nothing
+behind the bridge: leave the bridge out and link the main path from the start.
+
+--- a/drivers/media/platform/rockchip/isp/bridge.c
++++ b/drivers/media/platform/rockchip/isp/bridge.c
+@@ -560,7 +560,8 @@ int rkisp_register_bridge_subdev(struct
+ 	int ret;
+ 
+ 	memset(bridge, 0, sizeof(*bridge));
+-	if ((dev->isp_ver != ISP_V20 && dev->isp_ver != ISP_V30) ||
++	if (!IS_ENABLED(CONFIG_VIDEO_ROCKCHIP_ISPP) ||
++	    (dev->isp_ver != ISP_V20 && dev->isp_ver != ISP_V30) ||
+ 	    check_remote_node(dev) < 0)
+ 		return 0;
+ 
+@@ -604,7 +605,8 @@ void rkisp_unregister_bridge_subdev(stru
+ {
+ 	struct v4l2_subdev *sd = &dev->br_dev.sd;
+ 
+-	if ((dev->isp_ver != ISP_V20 && dev->isp_ver != ISP_V30) ||
++	if (!IS_ENABLED(CONFIG_VIDEO_ROCKCHIP_ISPP) ||
++	    (dev->isp_ver != ISP_V20 && dev->isp_ver != ISP_V30) ||
+ 	    check_remote_node(dev) < 0)
+ 		return;
+ 	v4l2_device_unregister_subdev(sd);
+--- a/drivers/media/platform/rockchip/isp/capture_v20.c
++++ b/drivers/media/platform/rockchip/isp/capture_v20.c
+@@ -1996,8 +1996,8 @@ static int rkisp_stream_init(struct rkis
+ 	spin_lock_init(&stream->vbq_lock);
+ 
+ 	stream->linked = true;
+-	/* isp2 disable MP/SP, enable BRIDGE default */
+-	if (id == RKISP_STREAM_MP)
++	/* isp2 disable MP/SP, enable BRIDGE default (without ISPP: MP) */
++	if (id == RKISP_STREAM_MP && IS_ENABLED(CONFIG_VIDEO_ROCKCHIP_ISPP))
+ 		stream->linked = false;
+ 
+ 	switch (id) {

@@ -1,13 +1,13 @@
 # SecureKVM
 
-Hardened, auditable firmware for Rockchip RV1126B KVM-over-IP devices.
-Targets: GL.iNet Comet PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE; in
-testing).
+Hardened, auditable firmware for Rockchip RV1126B and RV1126 KVM-over-IP
+devices. Targets: GL.iNet Comet PoE (GL-RM1PE), Comet PoE 4-port (GL-RM4PE; in
+testing) and Comet (GL-RM1).
 
-**Status: early release (v0.2.0).** Tested on one GL-RM1PE and one
-GL-RM4PE. Installing is reversible (`scripts/uninstall.sh` puts GL's
-firmware back), but expect rough edges, and keep GL's firmware image for
-your model.
+**Status: early release (v0.2.0).** Tested on one GL-RM1PE, one
+GL-RM4PE and one GL-RM1. Installing is reversible (`scripts/uninstall.sh`
+puts GL's firmware back), but expect rough edges, and keep GL's firmware
+image for your model.
 
 Tried with one set of devices only: the GL-RM4PE's local console (a monitor,
 keyboard and mouse plugged into the KVM itself).
@@ -49,7 +49,7 @@ filesystem. On a Mac, build inside a Linux VM: Docker Desktop's sharing
 of Mac folders fails parts of the build now and then.
 
 ```sh
-scripts/in-container.sh scripts/build-image.sh rm1pe     # or rm4pe
+scripts/in-container.sh scripts/build-image.sh rm1pe     # or rm4pe, rm1
 ```
 
 This builds the root filesystem, both slots' kernels and both boot images
@@ -71,10 +71,11 @@ own (`kernel/drivers/`).
 
 ### What you need
 
-- A GL-RM1PE or GL-RM4PE running GL's stock firmware, at a version listed in
-  [`scripts/stock-firmware.txt`](scripts/stock-firmware.txt) (GL-RM1PE:
-  V1.5.1 or V1.10.3; GL-RM4PE: V1.10.3 or V1.10.5). The installer reads the version
-  from the device and refuses others unless you add `--any-stock`.
+- A GL-RM1PE, GL-RM4PE or GL-RM1 running GL's stock firmware, at a version
+  listed in [`scripts/stock-firmware.txt`](scripts/stock-firmware.txt)
+  (GL-RM1PE: V1.5.1 or V1.10.3; GL-RM4PE: V1.10.3 or V1.10.5; GL-RM1:
+  V1.10.3). The installer reads the version from the device and refuses
+  others unless you add `--any-stock`.
 - SSH to the stock firmware. It is on by default; the login is `root` with
   the admin password you set in GL's web page. Log in once with
   `ssh root@<kvm-address>` first: that checks it and records the device's

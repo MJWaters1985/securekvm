@@ -10,6 +10,8 @@ package settings
 // with pins on other products".
 func BoardGPIO(board string) (button, led string) {
 	switch board {
+	case "rm1":
+		return "gpio3:0", "gpio2:31,30"
 	case "rm1pe":
 		return "gpio5:28", "gpio5:26,27"
 	case "rm4pe":

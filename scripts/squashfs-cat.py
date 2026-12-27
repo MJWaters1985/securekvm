@@ -6,15 +6,29 @@
 
 The uninstaller uses it to read RK_MODEL from GL's stock root filesystem, so
 it never writes one board's stock firmware to the other board. Needs only the
-standard library (gzip, xz and lzma images); follows symlinks inside the
+standard library for gzip, xz and lzma images; zstd ones (the RM1's stock
+firmware) need Python 3.14 or the zstd program. Follows symlinks inside the
 image; files up to 1 MiB.
 """
 import lzma
+import shutil
 import struct
+import subprocess
 import sys
 import zlib
 
 MAX_FILE = 1 << 20
+
+
+def unzstd(b):
+    try:
+        from compression import zstd  # Python 3.14
+        return zstd.decompress(b)
+    except ImportError:
+        pass
+    if not shutil.which("zstd"):
+        raise ValueError("this image needs Python 3.14 or the zstd program")
+    return subprocess.run(["zstd", "-dcq"], input=b, stdout=subprocess.PIPE, check=True).stdout
 
 
 class Squash:
@@ -32,6 +46,7 @@ class Squash:
             1: zlib.decompress,
             2: lambda b: lzma.decompress(b, format=lzma.FORMAT_ALONE),
             4: lambda b: lzma.decompress(b, format=lzma.FORMAT_XZ),
+            6: unzstd,
         }.get(comp)
         if self.decompress is None:
             raise ValueError(f"unsupported compression {comp}")
@@ -156,7 +171,8 @@ def main():
         sys.exit(__doc__.strip().splitlines()[2].strip())
     try:
         sys.stdout.buffer.write(Squash(sys.argv[1]).cat(sys.argv[2]))
-    except (OSError, ValueError, struct.error, zlib.error, lzma.LZMAError) as e:
+    except (OSError, ValueError, struct.error, zlib.error, lzma.LZMAError,
+            subprocess.CalledProcessError) as e:
         sys.exit(f"squashfs-cat: {sys.argv[2]}: {e}")
 
 

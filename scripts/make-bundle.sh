@@ -28,6 +28,7 @@ V=$(rel SECUREKVM_VERSION) B=$(rel SECUREKVM_BOARD) RB=$(rel SECUREKVM_ROLLBACK)
 echo "$V" | grep -qE '^[A-Za-z0-9._+-]{1,64}$' || die "bad version '$V'"
 case "$RB" in ''|*[!0-9]*) die "the build has no rollback index (rebuild it)" ;; esac
 case "$BOARD" in
+rm1) COMPAT=glinet,gl-rm1 ;;
 rm1pe) COMPAT=glinet,gl-rm1pe ;;
 rm4pe) COMPAT=glinet,gl-rm4pe ;;
 *) die "unknown board $BOARD" ;;

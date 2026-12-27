@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 K=work/kernel
 DTS_DIR=arch/arm64/boot/dts/rockchip
-STAMP=$(cat sources.lock kernel/dts/* kernel/rm1pe_defconfig $(find kernel/drivers -type f | LC_ALL=C sort) kernel/stable/* kernel/patches/*.patch | sha256sum | cut -d' ' -f1)
+STAMP=$(cat sources.lock kernel/rm1pe_defconfig $(find kernel/dts kernel/drivers -type f | LC_ALL=C sort) kernel/stable/* kernel/patches/*.patch | sha256sum | cut -d' ' -f1)
 
 if [ "$(cat "$K/.securekvm-prepared" 2>/dev/null)" = "$STAMP" ]; then
     echo "kernel tree already prepared in $K"
@@ -33,6 +33,11 @@ done
 cp kernel/dts/*.dts kernel/dts/*.dtsi "$K/$DTS_DIR/"
 for d in kernel/dts/*.dts; do
     echo "dtb-\$(CONFIG_ARCH_ROCKCHIP) += $(basename "$d" .dts).dtb" >> "$K/$DTS_DIR/Makefile"
+done
+# The RM1's SoC (RV1126) is 32-bit
+cp kernel/dts/arm/*.dts "$K/arch/arm/boot/dts/"
+for d in kernel/dts/arm/*.dts; do
+    echo "dtb-\$(CONFIG_ARCH_ROCKCHIP) += $(basename "$d" .dts).dtb" >> "$K/arch/arm/boot/dts/Makefile"
 done
 cp kernel/rm1pe_defconfig "$K/arch/arm64/configs/securekvm_rm1pe_defconfig"
 (cd kernel/drivers && find . -type f) | while read -r f; do

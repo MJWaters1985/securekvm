@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Put the stock GL.iNet firmware back on a GL-RM1PE or GL-RM4PE running
+# Put the stock GL.iNet firmware back on a GL-RM1, GL-RM1PE or GL-RM4PE running
 # SecureKVM.
 #
 #   sh uninstall.sh [options] root@<kvm-address> <stock-source>
@@ -90,7 +90,7 @@ command -v python3 >/dev/null || die "python3 is needed to read the stock root f
 python3 -I "$HERE/squashfs-cat.py" "$D/rootfs.img" /etc/version > "$TMP/version" ||
 	die "can't read the stock firmware's model"
 STOCK_MODEL=$(sed -n "s/^RK_MODEL=//p" "$TMP/version" | head -n1)
-case "$STOCK_MODEL" in RM1PE|RM4PE) ;; *) die "the stock firmware is for an unknown model '$STOCK_MODEL'" ;; esac
+case "$STOCK_MODEL" in RM1|RM1PE|RM4PE) ;; *) die "the stock firmware is for an unknown model '$STOCK_MODEL'" ;; esac
 [ -f "$SRC" ] && say "GL firmware for the GL-$STOCK_MODEL: $(basename "$SRC")"
 
 # ---- the device ----

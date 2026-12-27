@@ -14,6 +14,7 @@ ssh -o BatchMode=yes -o ForwardAgent=no "$1" '
 import ctypes, os, time
 os.sync(); time.sleep(1)
 libc = ctypes.CDLL(None, use_errno=True)
-libc.syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, ctypes.c_char_p(b\"recovery\"))
+nr = 142 if os.uname().machine == \"aarch64\" else 88  # reboot(2) on 64- and 32-bit ARM
+libc.syscall(nr, ctypes.c_ulong(0xfee1dead), ctypes.c_ulong(672274793), ctypes.c_ulong(0xA1B2C3D4), ctypes.c_char_p(b\"recovery\"))
 " >/dev/null 2>&1 &'
 echo "rebooting into SecureKVM (one shot). Power-cycle to return to stock."

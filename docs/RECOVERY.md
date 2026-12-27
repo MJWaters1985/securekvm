@@ -7,7 +7,8 @@ Installing and using SecureKVM doesn't need a serial console; only the
 marked **untested** have not been carried out on an RM1PE yet; read the
 whole section before starting one. The RM4PE has the same partition layout
 and slots, so the same steps apply; its automatic update path has run, but
-none of the manual steps has been tried on one yet.
+none of the manual steps has been tried on one yet. The RM1 has
+the same slots and a smaller `rootfs` partition (256 MiB).
 
 ## Handled automatically
 
