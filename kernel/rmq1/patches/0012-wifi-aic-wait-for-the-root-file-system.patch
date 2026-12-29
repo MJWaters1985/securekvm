@@ -1,0 +1,50 @@
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c
+index e4663d296..cb0526c1a 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c
+@@ -2448,6 +2448,33 @@ void aicwf_cfg80211_deinit(struct aicwf_hw *aicwf_hw)
+ 	wiphy_free(aicwf_hw->wiphy);
+ }
+ 
++#ifndef MODULE
++/*
++ * Built in, the driver would look for its firmware before the root file
++ * system is mounted, and not again. So it waits until the first program runs.
++ */
++static void aicwf_register_work(struct work_struct *work);
++static DECLARE_DELAYED_WORK(aicwf_register, aicwf_register_work);
++
++static void aicwf_register_work(struct work_struct *work)
++{
++	int ret;
++
++	if (system_state < SYSTEM_RUNNING) {
++		schedule_delayed_work(&aicwf_register, msecs_to_jiffies(50));
++		return;
++	}
++	ret = aicwf_sdio_register();
++	if (ret)
++		pr_err("aic8800: not registered: %d\n", ret);
++}
++
++static int __init aicwf_mod_init(void)
++{
++	schedule_delayed_work(&aicwf_register, 0);
++	return 0;
++}
++#else
+ static int __init aicwf_mod_init(void)
+ {
+ 	return aicwf_sdio_register();
+@@ -2457,9 +2484,10 @@ static void __exit aicwf_mod_exit(void)
+ {
+ 	aicwf_sdio_exit();
+ }
++module_exit(aicwf_mod_exit);
++#endif
+ 
+ module_init(aicwf_mod_init);
+-module_exit(aicwf_mod_exit);
+ 
+ MODULE_DESCRIPTION(RW_DRV_DESCRIPTION);
+ MODULE_AUTHOR(RW_DRV_COPYRIGHT " " RW_DRV_AUTHOR);

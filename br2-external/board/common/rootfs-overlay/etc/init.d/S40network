@@ -1,11 +1,13 @@
 #!/bin/sh
-# Wired network (IPv4) from the settings in /data/network.conf, written by
+# Network (IPv4; Ethernet, or on the GL-RMQ1 the Wi-Fi that S39wifi starts) from the settings in /data/network.conf, written by
 # skvmd. The file is parsed, never sourced, and every value is checked again
 # here. No file: DHCP with the default hostname.
-#   S40network start|stop|restart [config-file]|hostname
+#   S40network start|stop|restart [config-file]|renew|hostname
 # skvmd uses "restart <trial file>" for a change on trial and plain
-# "restart" to go back to the saved settings.
+# "restart" to go back to the saved settings, and "renew" after joining
+# another Wi-Fi network.
 IF=eth0
+grep -qx SECUREKVM_BOARD=rmq1 /etc/securekvm-release && IF=wlan0 # skvmd settings/board.go
 PIDFILE=/run/udhcpc.$IF.pid
 RUNDIR=/run/securekvm
 # hosts and resolv.conf (/etc links here); skvmd may read this directory
@@ -86,6 +88,13 @@ restart)
     stop
     start "$2"
     ;;
+renew)
+    # Give up the old network's address and ask for a new one. A static
+    # address stays.
+    [ -f "$PIDFILE" ] || exit 0
+    pid=$(cat "$PIDFILE")
+    kill -USR2 "$pid" && sleep 1 && kill -USR1 "$pid"
+    ;;
 hostname) load /data/network.conf; set_hostname ;;
-*) echo "usage: $0 start|stop|restart [config]|hostname" >&2; exit 1 ;;
+*) echo "usage: $0 start|stop|restart [config]|renew|hostname" >&2; exit 1 ;;
 esac

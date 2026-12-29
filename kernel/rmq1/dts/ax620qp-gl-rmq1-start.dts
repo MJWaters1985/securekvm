@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* GL-RMQ1 for the start program's kernel: only what it uses. */
+#include "ax620qp-gl-rmq1.dts"
+
+&sd { status = "disabled"; };
+&usb { status = "disabled"; };
+&i2c0 { status = "disabled"; };
+&i2c1 { status = "disabled"; };
+&mipi_rx { status = "disabled"; };
+&vin { status = "disabled"; };
+&venc { status = "disabled"; };
+&dmaper { status = "disabled"; };
+&hdmi_audio { status = "disabled"; };
+
+/* A new start program is started from memory before it goes to the flash. The
+ * one that starts it changes this text in the image ("flash." to "memory"),
+ * where the device tree is not compressed (skvmd/cmd/starter/replace.go). */
+/ { chosen { skvm,start-from = "skvm-start-from:flash."; }; };
+
+/* An installation (skvmd/cmd/starter/install.go) also writes to env and
+ * media, a replacement of the start program to recovery. */
+&{/soc/spi@1a00000/flash@0/partitions/partition@280000} { /delete-property/ read-only; };
+&{/soc/spi@1a00000/flash@0/partitions/partition@1280000} { /delete-property/ read-only; };
+&{/soc/spi@1a00000/flash@0/partitions/partition@1e80000} { /delete-property/ read-only; };
+
+/* The picture the bootloader shows (skvmd/cmd/starter/logo.go). */
+&{/soc/spi@1a00000/flash@0/partitions/partition@300000} { /delete-property/ read-only; };

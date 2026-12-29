@@ -3,6 +3,7 @@
 package screen
 
 import (
+	"fmt"
 	"image"
 	"log"
 	"os"
@@ -20,13 +21,19 @@ import (
 // clock is set, then the date and time; the backlight follows the setting's
 // level and dimming periods.
 type Screen struct {
-	poke   chan struct{}
-	ready  atomic.Bool
-	prompt atomic.Value // string: a change waiting for the button
-	msg    atomic.Pointer[message]
-	page   atomic.Pointer[customPage]
-	locked atomic.Bool
-	log    *log.Logger
+	poke     chan struct{}
+	ready    atomic.Bool
+	prompt   atomic.Value // string: a change waiting for the button
+	msg      atomic.Pointer[message]
+	page     atomic.Pointer[customPage]
+	progress atomic.Pointer[Progress]
+	locked   atomic.Bool
+	log      *log.Logger
+	round    bool // the RMQ1's
+	home     atomic.Pointer[func() Home]
+	rotation atomic.Int32 // of the picture on the round screen
+
+	idle idle
 
 	ctlPath  string // the controller driver's status, "" if none
 	ctlWoken bool   // the display was restarted to start the controller
@@ -55,7 +62,11 @@ func Start(logger *log.Logger) *Screen {
 		return nil
 	}
 	s := &Screen{poke: make(chan struct{}, 1), log: logger, ctlPath: findController()}
+	s.idle.active(time.Now())
 	s.prompt.Store("")
+	d.wait = true
+	w, h := d.Size()
+	s.round = w == RoundSize && h == RoundSize
 	go s.run(d)
 	return s
 }
@@ -80,8 +91,115 @@ func (s *Screen) Message(title, sub string, d time.Duration) {
 		s.msg.Store(nil)
 	} else {
 		s.msg.Store(&message{title, sub, time.Now().Add(d)})
+		s.idle.active(time.Now())
 	}
 	s.Refresh()
+}
+
+// Progress shows how far something is, over everything else, until it is
+// called with nil. Touches do nothing meanwhile (Busy). Only on the round
+// screen.
+func (s *Screen) Progress(p *Progress) {
+	if s == nil || !s.round {
+		return
+	}
+	if old := s.progress.Swap(p); old != nil && p != nil && *old == *p {
+		return
+	}
+	s.idle.active(time.Now())
+	s.Refresh()
+}
+
+// Busy reports whether Progress is on the screen.
+func (s *Screen) Busy() bool { return s != nil && s.progress.Load() != nil }
+
+// Dismiss ends a message, and reports whether one was on the screen: the
+// touch that ends it must not press what is below.
+func (s *Screen) Dismiss() bool {
+	if s == nil {
+		return false
+	}
+	m := s.msg.Swap(nil)
+	if m == nil || !time.Now().Before(m.until) {
+		return false
+	}
+	s.Refresh()
+	return true
+}
+
+// Touched counts a touch, and reports whether the screen had turned itself
+// off: that touch only turns it on again.
+func (s *Screen) Touched() bool {
+	if s == nil || !s.idle.touch(time.Now()) {
+		return false
+	}
+	s.Refresh()
+	return true
+}
+
+// Round reports whether this is the RMQ1's round screen.
+func (s *Screen) Round() bool { return s != nil && s.round }
+
+// FromPanel is where on the round screen's page a touch in the panel's own
+// coordinates is.
+func (s *Screen) FromPanel(p image.Point) image.Point {
+	return RoundFromPanel(p, int(s.rotation.Load()))
+}
+
+// Wake turns the round screen on, as if it had been touched.
+func (s *Screen) Wake() {
+	if s != nil {
+		s.idle.active(time.Now())
+		s.Refresh()
+	}
+}
+
+// SetHome gives the round screen what it shows about the network.
+func (s *Screen) SetHome(f func() Home) {
+	if s != nil {
+		s.home.Store(&f)
+		s.Refresh()
+	}
+}
+
+func (s *Screen) homeNow() Home {
+	if f := s.home.Load(); f != nil {
+		return (*f)()
+	}
+	return Home{}
+}
+
+// The pages, for this screen's shape; run turns the round ones for the panel.
+
+func (s *Screen) splashPage(status string) *image.RGBA {
+	if s.round {
+		return RoundProgress(Starting(BootNetwork))
+	}
+	return ToPanel(Splash(status))
+}
+
+func (s *Screen) messagePage(title, sub string) *image.RGBA {
+	if s.round {
+		return RoundMessage(title, sub)
+	}
+	return ToPanel(Message(title, sub))
+}
+
+func (s *Screen) confirmPage(summary string, locked bool) *image.RGBA {
+	switch {
+	case s.round:
+		return RoundConfirm(summary)
+	case locked:
+		return ToPanel(ConfirmLocked(summary))
+	}
+	return ToPanel(Confirm(summary))
+}
+
+func (s *Screen) custom(img *image.RGBA) *image.RGBA {
+	if s.round {
+		return img
+	}
+	return ToPanel(img)
 }
 
 // Prompt shows a change waiting for the button ("" for none): the owner
@@ -123,6 +241,7 @@ func (s *Screen) Page(id string, img *image.RGBA) {
 		s.page.Store(nil)
 	} else {
 		s.page.Store(&customPage{id, img})
+		s.idle.active(time.Now())
 	}
 	s.Refresh()
 }
@@ -192,6 +311,9 @@ func (s *Screen) checkController(d *Display) bool {
 	return true
 }
 
+// homeEvery: how soon the round screen notices a new address.
+const homeEvery = 5 * time.Second
+
 func findController() string {
 	m, _ := filepath.Glob("/sys/bus/i2c/drivers/axs15205/*/status")
 	if len(m) == 0 {
@@ -226,6 +348,16 @@ func (s *Screen) run(d *Display) {
 		}
 		cfg := settings.Screen()
 		now := time.Now().In(settings.Location())
+		show := func(img *image.RGBA) error {
+			if !s.round {
+				return d.Show(img)
+			}
+			err := d.Show(RoundToPanel(img, cfg.Rotation))
+			if err == nil {
+				s.rotation.Store(int32(cfg.Rotation))
+			}
+			return err
+		}
 		var (
 			text string
 			draw func() error
@@ -233,37 +365,56 @@ func (s *Screen) run(d *Display) {
 		prompt := s.prompt.Load().(string)
 		msg := s.msg.Load()
 		page := s.page.Load()
+		progress := s.progress.Load()
 		locked := s.locked.Load()
 		if msg != nil && !time.Now().Before(msg.until) {
 			msg = nil
 		}
 		switch {
+		case progress != nil:
+			text = fmt.Sprintf("progress\n%+v", *progress)
+			draw = func() error {
+				err := show(RoundProgress(*progress))
+				if err == nil {
+					err = d.Keep() // it may end with a restart
+				}
+				return err
+			}
 		case msg != nil:
 			text = "message\n" + msg.title + "\n" + msg.sub
-			draw = func() error { return d.Show(ToPanel(Message(msg.title, msg.sub))) }
+			draw = func() error { return show(s.messagePage(msg.title, msg.sub)) }
 		case page != nil:
 			text = "page\n" + page.id
-			draw = func() error { return d.Show(ToPanel(page.img)) }
+			draw = func() error { return show(s.custom(page.img)) }
 		case prompt != "" && locked:
 			text = "unlock\n" + prompt
-			draw = func() error { return d.Show(ToPanel(ConfirmLocked(prompt))) }
+			draw = func() error { return show(s.confirmPage(prompt, true)) }
 		case prompt != "":
 			text = "confirm\n" + prompt
-			draw = func() error { return d.Show(ToPanel(Confirm(prompt))) }
+			draw = func() error { return show(s.confirmPage(prompt, false)) }
 		case !s.ready.Load():
 			text = "boot"
-			draw = func() error { return d.Show(ToPanel(Splash("Starting…"))) }
+			draw = func() error { return show(s.splashPage("Starting…")) }
+		case s.round:
+			c, dt := "", ""
+			if clockValid(now) {
+				c, dt = cfg.Texts(now)
+			}
+			h := s.homeNow()
+			text = c + "\n" + dt + "\n" + h.Network + "\n" + h.Address + "\n" + strconv.Itoa(h.Remote)
+			draw = func() error { return show(RoundHome(c, dt, h)) }
 		case !clockValid(now):
 			text = "noclock"
-			draw = func() error { return d.Show(ToPanel(Splash("Waiting for the time"))) }
+			draw = func() error { return show(s.splashPage("Waiting for the time")) }
 		default:
 			c, dt := cfg.Texts(now)
 			if locked {
 				dt = strings.TrimPrefix(dt+" · Locked", " · ")
 			}
 			text = c + "\n" + dt
-			draw = func() error { return d.Show(ToPanel(Clock(c, dt))) }
+			draw = func() error { return show(ToPanel(Clock(c, dt))) }
 		}
+		text += "\n" + strconv.Itoa(cfg.Rotation)
 		if text != lastText {
 			if err := draw(); err != nil {
 				if !failed {
@@ -279,8 +430,17 @@ func (s *Screen) run(d *Display) {
 		if clockValid(now) && prompt == "" {
 			level = cfg.LevelAt(now)
 		}
-		if (prompt != "" || msg != nil || page != nil) && level < 50 { // readable even while dimmed or off
+		if (prompt != "" || msg != nil || page != nil || progress != nil) && level < 50 { // readable even while dimmed or off
 			level = 50
+		}
+		var offIn time.Duration
+		if s.round {
+			var off bool
+			// What waits for the owner is always visible.
+			off, offIn = s.idle.update(time.Now(), time.Duration(cfg.OffAfter)*time.Second, prompt != "" || msg != nil || progress != nil)
+			if off {
+				level = 0
+			}
 		}
 		if level != lastLevel && bl.set(level) == nil {
 			lastLevel = level
@@ -293,6 +453,12 @@ func (s *Screen) run(d *Display) {
 		wait := now.Truncate(step).Add(step).Sub(time.Now().In(now.Location())) + 5*time.Millisecond
 		if s.ctlPath != "" && wait > controllerCheckEvery {
 			wait = controllerCheckEvery
+		}
+		if s.round && wait > homeEvery {
+			wait = homeEvery // the network may have changed
+		}
+		if offIn > 0 {
+			wait = min(wait, offIn)
 		}
 		if msg != nil {
 			wait = max(0, min(wait, time.Until(msg.until)))

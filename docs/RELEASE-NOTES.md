@@ -1,10 +1,78 @@
 # SecureKVM release notes
 
-## Unreleased
+## 0.2.1 (2026-12-29)
 
+New: the **GL.iNet Comet Q (GL-RMQ1)**, and fixes for the GL-RM1PE and
+GL-RM4PE.
+
+### GL-RMQ1, first release
+
+Everything the GL-RM1PE's firmware does, over one USB-C cable and Wi-Fi:
+
+- The managed computer's picture, sound, keyboard and mouse in the browser,
+  with the same login, two-factor codes, audit log, firewall and settings.
+- Its round touch screen shows the time, the address and "Remote Session"
+  while someone has the viewer open. Wi-Fi is set up there, with an
+  on-screen keyboard that also takes hidden networks; or later on the web
+  page. The picture can be turned in quarter turns, and the screen can turn
+  off by itself.
+- Changes that could give root access are confirmed on that screen, which
+  shows what is about to change.
+- Disk images are streamed from the browser: choose an `.iso` or disk image
+  on your computer and the managed computer can start from it. Nothing is
+  stored on the KVM. The page has to stay open while the drive is in use.
+- Two firmware slots with automatic fallback, signed updates from the web
+  page with one restart, and a progress bar on the screen while installing,
+  updating and starting.
+- Installing needs GL's firmware V1.8.7 or V1.10.1 and **erases it**. There is
+  no uninstaller; the way back is over USB. Read
+  [Installing on a GL-RMQ1](../README.md#installing-on-a-gl-rmq1) first.
+
+Known limits:
+
+- It was tested on one device with one computer. Display modes other than
+  1080p at 60 Hz weren't tried.
+- No PIN lock: anyone who can touch the screen can change the Wi-Fi network
+  and confirm a waiting change. A PIN lock is planned.
+- Starting a computer from a streamed image was tried with a virtual machine
+  (BIOS and UEFI), not yet with a computer's own firmware.
+- Sound works at 48 kHz only.
+- No company Wi-Fi with user names (802.1X).
+- The GL-RMQ1SE is not supported.
+
+### All models
+
+- Settings → Security → Automatic logout: choose after how long without
+  activity a session ends, from 5 minutes to 12 hours. Only using the mouse
+  or keyboard counts now. Before, a page left open counted as activity, so
+  it stayed logged in for 12 hours. The page warns in the last minute.
+- Turning SSH on without an SSH key is refused at once, with the reason.
+  Before, the KVM first asked for a confirmation on the device.
+- The last SSH key can be removed while SSH is off.
+- Turning SSH off is always in the audit log. It was missing when both login
+  methods were unticked at the same time.
+- The device no longer accepts route changes (ICMP redirects) from other
+  devices on the network. The setting that was meant to refuse them did not
+  cover the network interface itself.
+- When 16 sessions exist, a new login ends one that has already timed out,
+  not the oldest one in use.
+- A flood of half-open connections no longer keeps others from connecting
+  (SYN cookies).
+- Keyboard and mouse messages can't arrive out of order when the KVM has
+  several addresses (pion/ice 4.4.11; pion/sctp 1.12.4 and pion/webrtc
+  4.2.32 came with it).
 - Documentation: the security policy describes how each model confirms
   root-level changes, and the recovery guide says what to do about a
   forgotten PIN.
+
+### GL-RM1PE and GL-RM4PE
+
+- Virtual CDs larger than 2.2 GB, such as most Windows installers, are no
+  longer cut off.
+- The list of stored images also appears when no SSH key is set.
+- A computer that asks a virtual CD drive for something it can't do no
+  longer risks a wait of about 30 seconds and a restart of the keyboard and
+  mouse. (Seen on the GL-RMQ1; the same fault was in this kernel.)
 
 ## 0.2.0 (2026-12-26)
 

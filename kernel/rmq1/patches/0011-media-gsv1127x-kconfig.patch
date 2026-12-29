@@ -1,0 +1,30 @@
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index cdd7ba5da..bcc2dc712 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -1209,6 +1209,16 @@ config VIDEO_ISL7998X
+ 	  Support for Intersil ISL7998x analog to MIPI-CSI2 or
+ 	  BT.656 decoder.
+ 
++config VIDEO_GSV1127X
++	tristate "GScoolink GSV1127x to CSI-2 receiver"
++	depends on I2C && VIDEO_DEV && OF
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	select V4L2_ASYNC
++	help
++	  The video input of the GL.iNet GL-RMQ1 (SecureKVM).
++
+ config VIDEO_LT6911UXE
+ 	tristate "Lontium LT6911UXE decoder"
+ 	depends on ACPI && VIDEO_DEV && I2C
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index 57cdd8dc9..82bfd0407 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -165,3 +165,4 @@ obj-$(CONFIG_VIDEO_VP27SMPX) += vp27smpx.o
+ obj-$(CONFIG_VIDEO_VPX3220) += vpx3220.o
+ obj-$(CONFIG_VIDEO_WM8739) += wm8739.o
+ obj-$(CONFIG_VIDEO_WM8775) += wm8775.o
++obj-$(CONFIG_VIDEO_GSV1127X) += gsv1127x.o

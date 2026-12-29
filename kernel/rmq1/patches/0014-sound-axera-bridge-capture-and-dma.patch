@@ -1,0 +1,806 @@
+--- a/drivers/dma/axera-dmaper.c
++++ b/drivers/dma/axera-dmaper.c
+@@ -0,0 +1,440 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* AX620E peripheral DMA: cyclic receive using the native 64-byte LLI ring.
++ * Register/descriptor layout is hardware-specific, not DW AXI DMAC.
++ */
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/iopoll.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of_dma.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/reset.h>
++#include "virt-dma.h"
++
++#define AX_CHANNELS 16
++#define AX_ENABLE 0x00
++#define AX_CONTROL 0x04
++#define AX_START 0x0c
++#define AX_STATUS 0x10
++#define AX_LLI_H(c) (0x20 + (c) * 8)
++#define AX_LLI_L(c) (0x24 + (c) * 8)
++#define AX_CLEAR 0xa0
++#define AX_HIGH_PERF 0xa4
++#define AX_IRQ_ENABLE 0xd8
++#define AX_IRQ_STATUS 0xe0
++#define AX_IRQ_MASK(c) (0xf4 + (c) * 16)
++#define AX_IRQ_CLEAR(c) (0xf8 + (c) * 16)
++#define AX_IRQ_CAUSE(c) (0x100 + (c) * 16)
++#define AX_BLOCK_DONE BIT(1)
++#define AX_ERRORS GENMASK(5, 3)
++#define AX_IRQ_ALL GENMASK(5, 0)
++
++#define LLI_IRQ BIT_ULL(2)
++#define LLI_SOURCE_PERIPHERAL BIT_ULL(5)
++#define LLI_WRITE_BURST GENMASK_ULL(7, 6)
++#define LLI_READ_BURST GENMASK_ULL(9, 8)
++#define LLI_DEST_WIDTH GENMASK_ULL(26, 24)
++#define LLI_SOURCE_WIDTH GENMASK_ULL(29, 27)
++#define LLI_DEST_INCREMENT BIT_ULL(30)
++#define LLI_DEST_OUTSTANDING GENMASK_ULL(35, 32)
++#define LLI_SOURCE_OUTSTANDING GENMASK_ULL(39, 36)
++#define LLI_DEST_BURST GENMASK_ULL(51, 42)
++#define LLI_SOURCE_BURST GENMASK_ULL(61, 52)
++#define LLI_NEXT GENMASK_ULL(36, 0)
++#define LLI_TRANSFERS GENMASK_ULL(58, 37)
++
++struct ax_lli {
++	__le64 source, destination, control, next_count;
++	u64 reserved[4];
++};
++
++struct ax_ring {
++	struct virt_dma_desc vd;
++	struct ax_lli *lli;
++	dma_addr_t dma, buffer;
++	size_t bytes, period, allocation, completed;
++};
++
++struct ax_dmaper;
++struct ax_channel {
++	struct virt_dma_chan vc;
++	struct ax_dmaper *chip;
++	struct ax_ring *active;
++	struct dma_slave_config config;
++	u32 id, request;
++	bool failed;
++};
++
++struct ax_dmaper {
++	struct dma_device dma;
++	void __iomem *regs;
++	struct regmap *syscon;
++	struct ax_channel channels[AX_CHANNELS];
++	/* Shared enable registers; lock order is vc.lock then this lock. */
++	spinlock_t lock;
++};
++
++static struct ax_channel *ax_chan(struct dma_chan *chan)
++{
++	return container_of(to_virt_chan(chan), struct ax_channel, vc);
++}
++
++static void ax_update(struct ax_dmaper *chip, u32 reg, u32 mask, bool set)
++{
++	unsigned long flags;
++	u32 value;
++
++	spin_lock_irqsave(&chip->lock, flags);
++	value = readl(chip->regs + reg);
++	writel(set ? value | mask : value & ~mask, chip->regs + reg);
++	spin_unlock_irqrestore(&chip->lock, flags);
++}
++
++static void ax_desc_free(struct virt_dma_desc *vd)
++{
++	struct ax_ring *ring = container_of(vd, struct ax_ring, vd);
++
++	dma_free_coherent(vd->tx.chan->device->dev, ring->allocation,
++			  ring->lli, ring->dma);
++	kfree(ring);
++}
++
++static int ax_config(struct dma_chan *chan, struct dma_slave_config *config)
++{
++	if (config->direction != DMA_DEV_TO_MEM ||
++	    (config->src_addr_width != DMA_SLAVE_BUSWIDTH_2_BYTES &&
++	     config->src_addr_width != DMA_SLAVE_BUSWIDTH_4_BYTES) ||
++	    !config->src_maxburst || config->src_maxburst > 1023)
++		return -EINVAL;
++	ax_chan(chan)->config = *config;
++	return 0;
++}
++
++static struct dma_async_tx_descriptor *
++ax_prep_cyclic(struct dma_chan *chan, dma_addr_t buffer, size_t bytes,
++	       size_t period, enum dma_transfer_direction direction,
++	       unsigned long flags)
++{
++	struct ax_channel *c = ax_chan(chan);
++	struct ax_ring *ring;
++	unsigned int i, count, width = c->config.src_addr_width;
++	u64 control;
++
++	if (direction != DMA_DEV_TO_MEM || !width || !period ||
++	    period > 0x3ffff0 * width || bytes % period ||
++	    !IS_ALIGNED(buffer | period, 8))
++		return NULL;
++	count = bytes / period;
++	if (count < 2 || count > 256)
++		return NULL;
++	ring = kzalloc(sizeof(*ring), GFP_NOWAIT);
++	if (!ring)
++		return NULL;
++	ring->allocation = count * sizeof(*ring->lli);
++	ring->lli = dma_alloc_coherent(chan->device->dev, ring->allocation,
++				       &ring->dma, GFP_NOWAIT);
++	if (!ring->lli) {
++		kfree(ring);
++		return NULL;
++	}
++	ring->buffer = buffer;
++	ring->bytes = bytes;
++	ring->period = period;
++	/* The memory side packs into 64-bit writes; peripheral reads stay at
++	 * the FIFO sample width. Hardware burst lengths are counts, not log2.
++	 */
++	control = LLI_IRQ | LLI_SOURCE_PERIPHERAL | LLI_DEST_INCREMENT |
++		FIELD_PREP(LLI_WRITE_BURST, 2) | FIELD_PREP(LLI_READ_BURST, 1) |
++		FIELD_PREP(LLI_DEST_WIDTH, 3) |
++		FIELD_PREP(LLI_SOURCE_WIDTH, ilog2(width)) |
++		FIELD_PREP(LLI_DEST_OUTSTANDING, 15) |
++		FIELD_PREP(LLI_SOURCE_OUTSTANDING, 15) |
++		FIELD_PREP(LLI_DEST_BURST, c->config.src_maxburst * width / 8) |
++		FIELD_PREP(LLI_SOURCE_BURST, c->config.src_maxburst);
++	memset(ring->lli, 0, ring->allocation);
++	for (i = 0; i < count; i++) {
++		struct ax_lli *lli = &ring->lli[i];
++		dma_addr_t next = ring->dma + ((i + 1) % count) * sizeof(*lli);
++
++		lli->source = cpu_to_le64(c->config.src_addr);
++		lli->destination = cpu_to_le64(buffer + i * period);
++		lli->control = cpu_to_le64(control);
++		lli->next_count = cpu_to_le64(FIELD_PREP(LLI_NEXT, next) |
++					    FIELD_PREP(LLI_TRANSFERS, period / width));
++	}
++	return vchan_tx_prep(&c->vc, &ring->vd, flags);
++}
++
++static void ax_issue(struct dma_chan *chan)
++{
++	struct ax_channel *c = ax_chan(chan);
++	struct ax_dmaper *chip = c->chip;
++	struct virt_dma_desc *vd;
++	unsigned long flags;
++	u32 req = c->request, shift = c->id % 5 * 6;
++
++	spin_lock_irqsave(&c->vc.lock, flags);
++	if (!vchan_issue_pending(&c->vc) || c->active)
++		goto out;
++	vd = vchan_next_desc(&c->vc);
++	if (!vd)
++		goto out;
++	list_del(&vd->node);
++	c->active = container_of(vd, struct ax_ring, vd);
++	c->failed = false;
++	regmap_write(chip->syscon, req < 32 ? 0x138 : 0x130, BIT(req % 32));
++	regmap_write(chip->syscon, 0x15c - c->id / 5 * 8, 0x3f << shift);
++	regmap_write(chip->syscon, 0x158 - c->id / 5 * 8, req << shift);
++	writel(AX_IRQ_ALL, chip->regs + AX_IRQ_CLEAR(c->id));
++	writel(upper_32_bits(c->active->dma), chip->regs + AX_LLI_H(c->id));
++	writel(lower_32_bits(c->active->dma), chip->regs + AX_LLI_L(c->id));
++	dma_wmb();
++	ax_update(chip, AX_HIGH_PERF, BIT(c->id), true);
++	writel(AX_BLOCK_DONE | AX_ERRORS, chip->regs + AX_IRQ_MASK(c->id));
++	ax_update(chip, AX_IRQ_ENABLE, BIT(c->id), true);
++	ax_update(chip, AX_ENABLE, BIT(c->id), true);
++	writel(BIT(c->id), chip->regs + AX_START);
++out:
++	spin_unlock_irqrestore(&c->vc.lock, flags);
++}
++
++static enum dma_status ax_status(struct dma_chan *chan, dma_cookie_t cookie,
++				struct dma_tx_state *state)
++{
++	struct ax_channel *c = ax_chan(chan);
++	struct ax_ring *ring;
++	enum dma_status status;
++	unsigned long flags;
++
++	status = dma_cookie_status(chan, cookie, state);
++	if (status == DMA_COMPLETE)
++		return status;
++	spin_lock_irqsave(&c->vc.lock, flags);
++	ring = c->active;
++	if (ring && ring->vd.tx.cookie == cookie) {
++		if (c->failed)
++			status = DMA_ERROR;
++		/* The destination register may advance before the corresponding
++		 * writes are visible. Only completed blocks belong to the client.
++		 */
++		dma_set_residue(state, ring->bytes - ring->completed);
++	}
++	spin_unlock_irqrestore(&c->vc.lock, flags);
++	return status;
++}
++
++static int ax_terminate(struct dma_chan *chan)
++{
++	struct ax_channel *c = ax_chan(chan);
++	struct ax_dmaper *chip = c->chip;
++	unsigned long flags;
++	u32 value;
++
++	spin_lock_irqsave(&c->vc.lock, flags);
++	ax_update(chip, AX_IRQ_ENABLE, BIT(c->id), false);
++	writel(0, chip->regs + AX_IRQ_MASK(c->id));
++	/* Suspend has a bounded wait even if the external I2S clock vanished.
++	 * CLEAR flushes outstanding state before descriptors can be released.
++	 */
++	ax_update(chip, AX_CONTROL, BIT(c->id), true);
++	readl_poll_timeout_atomic(chip->regs + AX_STATUS, value,
++				 value & BIT(c->id), 1, 100);
++	writel(BIT(c->id), chip->regs + AX_CLEAR);
++	ax_update(chip, AX_ENABLE, BIT(c->id), false);
++	ax_update(chip, AX_CONTROL, BIT(c->id), false);
++	readl(chip->regs + AX_ENABLE);
++	writel(AX_IRQ_ALL, chip->regs + AX_IRQ_CLEAR(c->id));
++	if (c->active) {
++		vchan_terminate_vdesc(&c->active->vd);
++		c->active = NULL;
++	}
++	/* Pending descriptors have never been exposed to hardware. */
++	while (!list_empty(&c->vc.desc_issued)) {
++		struct virt_dma_desc *vd = vchan_next_desc(&c->vc);
++
++		list_del(&vd->node);
++		vchan_terminate_vdesc(vd);
++	}
++	list_splice_tail_init(&c->vc.desc_submitted, &c->vc.desc_terminated);
++	spin_unlock_irqrestore(&c->vc.lock, flags);
++	return 0;
++}
++
++static void ax_synchronize(struct dma_chan *chan)
++{
++	vchan_synchronize(&ax_chan(chan)->vc);
++}
++
++static void ax_free(struct dma_chan *chan)
++{
++	struct ax_channel *c = ax_chan(chan);
++
++	ax_terminate(chan);
++	ax_synchronize(chan);
++	regmap_write(c->chip->syscon, c->request < 32 ? 0x13c : 0x134,
++		     BIT(c->request % 32));
++	vchan_free_chan_resources(&c->vc);
++}
++
++static irqreturn_t ax_interrupt(int irq, void *data)
++{
++	struct ax_dmaper *chip = data;
++	u32 pending = readl(chip->regs + AX_IRQ_STATUS) & GENMASK(15, 0);
++	unsigned int i;
++
++	if (!pending)
++		return IRQ_NONE;
++	for (i = 0; i < AX_CHANNELS; i++) {
++		struct ax_channel *c = &chip->channels[i];
++		u32 cause;
++
++		if (!(pending & BIT(i)))
++			continue;
++		spin_lock(&c->vc.lock);
++		cause = readl(chip->regs + AX_IRQ_CAUSE(i));
++		writel(cause, chip->regs + AX_IRQ_CLEAR(i));
++		if (cause & AX_ERRORS) {
++			c->failed = true;
++			ax_update(chip, AX_IRQ_ENABLE, BIT(i), false);
++			dev_err_ratelimited(chip->dma.dev, "channel %u DMA error %#x\n", i, cause);
++		}
++		if (c->active && (cause & AX_BLOCK_DONE)) {
++			struct ax_ring *ring = c->active;
++
++			ring->completed = (ring->completed + ring->period) % ring->bytes;
++		}
++		if (c->active && (cause & (AX_BLOCK_DONE | AX_ERRORS)))
++			vchan_cyclic_callback(&c->active->vd);
++		spin_unlock(&c->vc.lock);
++	}
++	return IRQ_HANDLED;
++}
++
++static struct dma_chan *ax_xlate(struct of_phandle_args *spec, struct of_dma *of)
++{
++	struct ax_dmaper *chip = of->of_dma_data;
++	struct dma_chan *chan;
++
++	if (spec->args_count != 1 || spec->args[0] >= 64)
++		return NULL;
++	chan = dma_get_any_slave_channel(&chip->dma);
++	if (chan)
++		ax_chan(chan)->request = spec->args[0];
++	return chan;
++}
++
++static void ax_channels_cleanup(void *data)
++{
++	struct ax_dmaper *chip = data;
++	unsigned int i;
++
++	for (i = 0; i < AX_CHANNELS; i++) {
++		struct ax_channel *c = &chip->channels[i];
++
++		ax_terminate(&c->vc.chan);
++		vchan_synchronize(&c->vc);
++		vchan_free_chan_resources(&c->vc);
++		list_del(&c->vc.chan.device_node);
++	}
++}
++
++static void ax_of_unregister(void *data)
++{
++	of_dma_controller_free(data);
++}
++
++static int ax_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct ax_dmaper *chip;
++	struct reset_control *resets;
++	struct clk_bulk_data *clks;
++	int i, irq, ret;
++
++	chip = devm_kzalloc(dev, sizeof(*chip), GFP_KERNEL);
++	if (!chip)
++		return -ENOMEM;
++	chip->regs = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(chip->regs))
++		return PTR_ERR(chip->regs);
++	chip->syscon = syscon_regmap_lookup_by_phandle(dev->of_node, "axera,syscon");
++	if (IS_ERR(chip->syscon))
++		return PTR_ERR(chip->syscon);
++	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
++	if (ret < 0)
++		return ret;
++	resets = devm_reset_control_array_get_exclusive(dev);
++	if (IS_ERR(resets))
++		return PTR_ERR(resets);
++	ret = reset_control_deassert(resets);
++	if (ret)
++		return ret;
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(37));
++	if (ret)
++		return ret;
++	spin_lock_init(&chip->lock);
++	writel(0, chip->regs + AX_IRQ_ENABLE);
++	writel(0, chip->regs + AX_ENABLE);
++	writel(0, chip->regs + AX_CONTROL); /* disable LLI prefetch */
++	INIT_LIST_HEAD(&chip->dma.channels);
++	for (i = 0; i < AX_CHANNELS; i++) {
++		struct ax_channel *c = &chip->channels[i];
++
++		c->id = i;
++		c->chip = chip;
++		c->vc.desc_free = ax_desc_free;
++		vchan_init(&c->vc, &chip->dma);
++	}
++	ret = devm_add_action_or_reset(dev, ax_channels_cleanup, chip);
++	if (ret)
++		return ret;
++	dma_cap_set(DMA_SLAVE, chip->dma.cap_mask);
++	dma_cap_set(DMA_CYCLIC, chip->dma.cap_mask);
++	chip->dma.dev = dev;
++	chip->dma.directions = BIT(DMA_DEV_TO_MEM);
++	chip->dma.src_addr_widths = BIT(DMA_SLAVE_BUSWIDTH_2_BYTES) |
++		BIT(DMA_SLAVE_BUSWIDTH_4_BYTES);
++	chip->dma.dst_addr_widths = chip->dma.src_addr_widths;
++	chip->dma.residue_granularity = DMA_RESIDUE_GRANULARITY_SEGMENT;
++	chip->dma.device_config = ax_config;
++	chip->dma.device_prep_dma_cyclic = ax_prep_cyclic;
++	chip->dma.device_issue_pending = ax_issue;
++	chip->dma.device_tx_status = ax_status;
++	chip->dma.device_terminate_all = ax_terminate;
++	chip->dma.device_synchronize = ax_synchronize;
++	chip->dma.device_free_chan_resources = ax_free;
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++	ret = devm_request_irq(dev, irq, ax_interrupt, 0, dev_name(dev), chip);
++	if (ret)
++		return ret;
++	ret = dmaenginem_async_device_register(&chip->dma);
++	if (ret)
++		return ret;
++	ret = of_dma_controller_register(dev->of_node, ax_xlate, chip);
++	if (ret)
++		return ret;
++	return devm_add_action_or_reset(dev, ax_of_unregister, dev->of_node);
++}
++
++static const struct of_device_id ax_match[] = {
++	{ .compatible = "axera,ax620e-dmaper" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, ax_match);
++
++static struct platform_driver ax_driver = {
++	.probe = ax_probe,
++	.driver = {
++		.name = "axera-dmaper",
++		.of_match_table = ax_match,
++	},
++};
++module_platform_driver(ax_driver);
++MODULE_DESCRIPTION("AX620E peripheral cyclic RX DMA");
++MODULE_LICENSE("GPL");
+--- a/drivers/dma/Kconfig
++++ b/drivers/dma/Kconfig
+@@ -32,6 +32,15 @@
+ 
+ if DMADEVICES
+ 
++config AXERA_DMAPER
++	tristate "AX620E peripheral cyclic receive DMA"
++	depends on OF && (ARCH_AXERA || COMPILE_TEST)
++	select DMA_ENGINE
++	select DMA_VIRTUAL_CHANNELS
++	select MFD_SYSCON
++	help
++	  Cyclic receive support for the AX620E peripheral DMA controller.
++
+ comment "DMA Devices"
+ 
+ #core
+--- a/drivers/dma/Makefile
++++ b/drivers/dma/Makefile
+@@ -92,3 +92,5 @@
+ obj-y += stm32/
+ obj-y += ti/
+ obj-y += xilinx/
++
++obj-$(CONFIG_AXERA_DMAPER) += axera-dmaper.o
+--- a/sound/soc/axera/ax630c-hdmi.c
++++ b/sound/soc/axera/ax630c-hdmi.c
+@@ -0,0 +1,298 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Capture-only LT6911 -> AX630C I2S slave. External BCLK = 64 * Fs.
++ * PCM and DMA use 16-bit samples; the HDMI wire uses 32-bit slots.
++ */
++#include <linux/clk.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/reset.h>
++#include <sound/dmaengine_pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++
++#define IER 0x00
++#define IRER 0x04
++#define CER 0x0c
++#define CCR 0x10
++#define RXFFR 0x14
++#define RER(n) (0x28 + (n) * 0x40)
++#define RCR(n) (0x30 + (n) * 0x40)
++#define IMR(n) (0x3c + (n) * 0x40)
++#define ROR(n) (0x40 + (n) * 0x40)
++#define RFCR(n) (0x48 + (n) * 0x40)
++#define RXDMA 0x1c0
++#define RXDMA_RESET 0x1c4
++#define DMACR 0x200
++#define RX_DMA_ENABLE BIT(16)
++
++struct ax_hdmi {
++	struct snd_soc_card card;
++	struct snd_soc_dai_link link;
++	struct snd_soc_dai_link_component cpu, platform, codec;
++	struct snd_dmaengine_dai_dma_data capture;
++	struct snd_pcm_substream *substream;
++	void __iomem *base;
++	struct clk *pclk;
++	struct reset_control *bus_reset, *core_reset;
++	int irq;
++};
++
++/* ASoC owns dev->driver_data once the card has been registered. */
++static struct ax_hdmi *ax_hdmi_data(struct device *dev)
++{
++	return snd_soc_card_get_drvdata(dev_get_drvdata(dev));
++}
++
++static void ax_stop(struct ax_hdmi *hdmi)
++{
++	writel(0, hdmi->base + DMACR);
++	writel(0x33, hdmi->base + IMR(1));
++	writel(0, hdmi->base + IRER);
++	writel(0, hdmi->base + CER);
++	writel(0, hdmi->base + IER);
++}
++
++static int ax_startup(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct ax_hdmi *hdmi = ax_hdmi_data(dai->dev);
++	int ret;
++
++	/* The slave reset must be released with its APB clock gated. This
++	 * sequence also works when HDMI has stopped providing BCLK.
++	 */
++	ret = reset_control_assert(hdmi->core_reset);
++	if (ret)
++		return ret;
++	clk_disable_unprepare(hdmi->pclk);
++	ret = reset_control_deassert(hdmi->core_reset);
++	if (clk_prepare_enable(hdmi->pclk))
++		return -EIO;
++	if (ret)
++		return ret;
++	ax_stop(hdmi);
++	snd_soc_dai_set_dma_data(dai, substream, &hdmi->capture);
++	WRITE_ONCE(hdmi->substream, substream);
++	return snd_pcm_hw_constraint_step(substream->runtime, 0,
++					 SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 8);
++}
++
++static void ax_shutdown(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct ax_hdmi *hdmi = ax_hdmi_data(dai->dev);
++
++	ax_stop(hdmi);
++	WRITE_ONCE(hdmi->substream, NULL);
++	synchronize_irq(hdmi->irq);
++}
++
++static int ax_hw_params(struct snd_pcm_substream *substream,
++		       struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
++{
++	struct ax_hdmi *hdmi = ax_hdmi_data(dai->dev);
++	unsigned int i;
++
++	if (params_rate(params) != 48000 || params_channels(params) != 2 ||
++	    params_format(params) != SNDRV_PCM_FORMAT_S16_LE)
++		return -EINVAL;
++	ax_stop(hdmi);
++	for (i = 0; i < 4; i++) {
++		writel(0, hdmi->base + RER(i));
++		writel(0x33, hdmi->base + IMR(i));
++	}
++	/* AX630C's external codec route uses RX1 only. */
++	writel(2, hdmi->base + RCR(1));
++	writel(7, hdmi->base + RFCR(1));
++	writel(1, hdmi->base + RER(1));
++	writel(0x10, hdmi->base + CCR);
++	return 0;
++}
++
++static int ax_prepare(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct ax_hdmi *hdmi = ax_hdmi_data(dai->dev);
++
++	writel(1, hdmi->base + RXFFR);
++	writel(1, hdmi->base + RXDMA_RESET);
++	readl(hdmi->base + ROR(1));
++	return 0;
++}
++
++static int ax_trigger(struct snd_pcm_substream *substream, int cmd,
++		      struct snd_soc_dai *dai)
++{
++	struct ax_hdmi *hdmi = ax_hdmi_data(dai->dev);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++		writel(1, hdmi->base + IER);
++		writel(0x31, hdmi->base + IMR(1)); /* RX overflow interrupt only */
++		writel(1, hdmi->base + IRER);
++		writel(RX_DMA_ENABLE, hdmi->base + DMACR);
++		writel(1, hdmi->base + CER);
++		return 0;
++	case SNDRV_PCM_TRIGGER_STOP:
++		ax_stop(hdmi);
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static irqreturn_t ax_irq(int irq, void *data)
++{
++	struct ax_hdmi *hdmi = data;
++	struct snd_pcm_substream *substream;
++
++	if (!(readl(hdmi->base + ROR(1)) & 1))
++		return IRQ_NONE;
++	substream = READ_ONCE(hdmi->substream);
++	if (substream)
++		snd_pcm_stop_xrun(substream);
++	return IRQ_HANDLED;
++}
++
++static const struct snd_soc_dai_ops ax_dai_ops = {
++	.startup = ax_startup,
++	.shutdown = ax_shutdown,
++	.hw_params = ax_hw_params,
++	.prepare = ax_prepare,
++	.trigger = ax_trigger,
++};
++
++static struct snd_soc_dai_driver ax_dai = {
++	.name = "ax630c-hdmi-rx",
++	.capture = {
++		.stream_name = "HDMI Capture",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = SNDRV_PCM_RATE_48000,
++		.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	},
++	.ops = &ax_dai_ops,
++};
++
++static const struct snd_soc_component_driver ax_component = {
++	.name = "ax630c-hdmi-i2s",
++	.legacy_dai_naming = 1,
++};
++
++static const struct snd_pcm_hardware ax_pcm_hw = {
++	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_MMAP |
++		SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_BATCH,
++	.buffer_bytes_max = 256 * 1024,
++	.period_bytes_min = 256,
++	.period_bytes_max = 65536,
++	.periods_min = 2,
++	.periods_max = 256,
++};
++
++static const struct snd_dmaengine_pcm_config ax_pcm_config = {
++	.prepare_slave_config = snd_dmaengine_pcm_prepare_slave_config,
++	.pcm_hardware = &ax_pcm_hw,
++	.prealloc_buffer_size = 64 * 1024,
++};
++
++static int ax_card_probe(struct snd_soc_card *card)
++{
++	/* ALSA otherwise derives just "HDMI" from the last word of the name. */
++	snd_card_set_id(card->snd_card, "OneKVMHDMI");
++	return 0;
++}
++
++static int ax_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct ax_hdmi *hdmi;
++	struct regmap *syscon;
++	struct resource *res;
++	int ret;
++
++	hdmi = devm_kzalloc(dev, sizeof(*hdmi), GFP_KERNEL);
++	if (!hdmi)
++		return -ENOMEM;
++	hdmi->card.dev = dev;
++	hdmi->card.owner = THIS_MODULE;
++	hdmi->card.name = "OneKVM HDMI";
++	hdmi->card.late_probe = ax_card_probe;
++	hdmi->card.dai_link = &hdmi->link;
++	hdmi->card.num_links = 1;
++	snd_soc_card_set_drvdata(&hdmi->card, hdmi);
++	platform_set_drvdata(pdev, &hdmi->card);
++	hdmi->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
++	if (IS_ERR(hdmi->base))
++		return PTR_ERR(hdmi->base);
++	hdmi->capture.addr = res->start + RXDMA;
++	hdmi->capture.addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
++	hdmi->capture.maxburst = 8;
++	hdmi->pclk = devm_clk_get_enabled(dev, "pclk");
++	if (IS_ERR(hdmi->pclk))
++		return PTR_ERR(hdmi->pclk);
++	hdmi->bus_reset = devm_reset_control_get_exclusive(dev, "bus");
++	if (IS_ERR(hdmi->bus_reset))
++		return PTR_ERR(hdmi->bus_reset);
++	hdmi->core_reset = devm_reset_control_get_exclusive(dev, "core");
++	if (IS_ERR(hdmi->core_reset))
++		return PTR_ERR(hdmi->core_reset);
++	ret = reset_control_deassert(hdmi->bus_reset);
++	if (ret)
++		return ret;
++	syscon = syscon_regmap_lookup_by_phandle(dev->of_node, "axera,syscon");
++	if (IS_ERR(syscon))
++		return PTR_ERR(syscon);
++	u32 route = (3 << 9) | BIT(5);
++
++	device_property_read_u32(dev, "axera,slave-routing", &route);
++	if (route & ~GENMASK(10, 5))
++		return -EINVAL;
++	/* Modify only the slave/external-codec route, preserve master/TDM. */
++	ret = regmap_update_bits(syscon, 0x3c,
++		BIT(19) | BIT(17) | GENMASK(10, 5), BIT(19) | route);
++	if (ret)
++		return ret;
++	ax_stop(hdmi);
++	hdmi->irq = platform_get_irq(pdev, 0);
++	if (hdmi->irq < 0)
++		return hdmi->irq;
++	ret = devm_request_irq(dev, hdmi->irq, ax_irq, 0, dev_name(dev), hdmi);
++	if (ret)
++		return ret;
++	ret = devm_snd_dmaengine_pcm_register(dev, &ax_pcm_config, 0);
++	if (ret)
++		return dev_err_probe(dev, ret, "register DMA PCM\n");
++	ret = devm_snd_soc_register_component(dev, &ax_component, &ax_dai, 1);
++	if (ret)
++		return ret;
++	hdmi->cpu.of_node = dev->of_node;
++	hdmi->platform.of_node = dev->of_node;
++	hdmi->codec.name = "snd-soc-dummy";
++	hdmi->codec.dai_name = "snd-soc-dummy-dai";
++	hdmi->link.name = "HDMI";
++	hdmi->link.stream_name = "HDMI Capture";
++	hdmi->link.cpus = &hdmi->cpu;
++	hdmi->link.num_cpus = 1;
++	hdmi->link.platforms = &hdmi->platform;
++	hdmi->link.num_platforms = 1;
++	hdmi->link.codecs = &hdmi->codec;
++	hdmi->link.num_codecs = 1;
++	hdmi->link.capture_only = 1;
++	hdmi->link.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
++		SND_SOC_DAIFMT_CBP_CFP;
++	return devm_snd_soc_register_card(dev, &hdmi->card);
++}
++
++static const struct of_device_id ax_match[] = {
++	{ .compatible = "axera,ax630c-hdmi-audio" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, ax_match);
++static struct platform_driver ax_driver = {
++	.probe = ax_probe,
++	.driver = { .name = "ax630c-hdmi-audio", .of_match_table = ax_match },
++};
++module_platform_driver(ax_driver);
++MODULE_DESCRIPTION("AX630C HDMI I2S slave capture");
++MODULE_LICENSE("GPL");
+--- a/sound/soc/axera/Kconfig
++++ b/sound/soc/axera/Kconfig
+@@ -0,0 +1,9 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config SND_SOC_AX630C_HDMI
++	tristate "AX630C HDMI I2S capture"
++	depends on OF && (ARCH_AXERA || COMPILE_TEST)
++	depends on DMA_ENGINE
++	select SND_SOC_GENERIC_DMAENGINE_PCM
++	help
++	  Capture stereo PCM from the LT6911 HDMI bridge via the AX630C
++	  I2S slave (RX1) and peripheral DMA. Initial format: 48kHz S16_LE.
+--- a/sound/soc/axera/Makefile
++++ b/sound/soc/axera/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_SND_SOC_AX630C_HDMI) += ax630c-hdmi.o
+--- a/sound/soc/Kconfig
++++ b/sound/soc/Kconfig
+@@ -23,6 +23,8 @@
+ 
+ if SND_SOC
+ 
++source "sound/soc/axera/Kconfig"
++
+ config SND_SOC_AC97_BUS
+ 	bool
+ 
+--- a/sound/soc/Makefile
++++ b/sound/soc/Makefile
+@@ -83,3 +83,5 @@
+ obj-$(CONFIG_SND_SOC)	+= xilinx/
+ obj-$(CONFIG_SND_SOC)	+= xtensa/
+ obj-$(CONFIG_SND_SOC)	+= sdw_utils/
++
++obj-$(CONFIG_SND_SOC) += axera/

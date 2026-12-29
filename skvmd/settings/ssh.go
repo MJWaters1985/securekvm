@@ -101,7 +101,7 @@ func SSH() SSHStatus {
 		Enabled:            sshEnabled(),
 	}
 	_, keys := currentKeys()
-	st.Keys = keys
+	st.Keys = append([]SSHKey{}, keys...) // no keys: an empty list, not null
 	b, _ := os.ReadFile(imageKeysFile)
 	_, ik, _ := ParseKeys(string(b))
 	st.ImageKeys = len(ik)
@@ -238,10 +238,10 @@ func ParseKeys(text string) (string, []SSHKey, error) {
 	return out.String(), keys, nil
 }
 
-// SetSSHAuth chooses the login methods. At least one must stay on,
-// key-only login needs at least one key, and password login needs a root
-// password set in the settings.
-func SetSSHAuth(password, pubkey bool) error {
+// CheckSSHAuth reports why these login methods can't be chosen: at least one
+// must stay on, key-only login needs at least one key, and password login
+// needs a root password set in the settings.
+func CheckSSHAuth(password, pubkey bool) error {
 	if !password && !pubkey {
 		return errors.New("keep at least one login method on")
 	}
@@ -253,8 +253,16 @@ func SetSSHAuth(password, pubkey bool) error {
 	}
 	if pubkey && !password {
 		if _, keys := currentKeys(); len(keys) == 0 {
-			return errors.New("there are no SSH keys; add a key before turning password login off")
+			return errors.New("there are no SSH keys; add a key first, or use password login")
 		}
+	}
+	return nil
+}
+
+// SetSSHAuth chooses the login methods, if CheckSSHAuth allows them.
+func SetSSHAuth(password, pubkey bool) error {
+	if err := CheckSSHAuth(password, pubkey); err != nil {
+		return err
 	}
 	if err := setFlag(sshPubkeyOffFlag, !pubkey); err != nil {
 		return err
@@ -315,7 +323,7 @@ func AddSSHKeys(text string) ([]SSHKey, error) {
 }
 
 // RemoveSSHKey stops authorizing the key with this fingerprint. Removing
-// the last key is refused while key login is the only way in.
+// the last key is refused while SSH is on and key login is the only way in.
 func RemoveSSHKey(fingerprint string) (SSHKey, error) {
 	curText, cur := currentKeys()
 	lines := keyLines(curText)
@@ -333,8 +341,8 @@ func RemoveSSHKey(fingerprint string) (SSHKey, error) {
 		return SSHKey{}, errors.New("that key is not authorized")
 	}
 	st := SSH()
-	if len(keep) == 0 && st.PubkeyAuth && !st.PasswordAuth {
-		return SSHKey{}, errors.New("this is the last key and key login is the only way in; add another key or turn password login on first")
+	if len(keep) == 0 && st.Enabled && st.PubkeyAuth && !st.PasswordAuth {
+		return SSHKey{}, errors.New("this is the last key and the only way to log in over SSH; turn SSH off first, or add another key")
 	}
 	return gone, writeKeys(keep)
 }

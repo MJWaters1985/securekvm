@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+
+//go:build arm64
+
 /*
  * Capture (V4L2 mmap, NV12) + hardware H.264 encode (Rockchip MPP).
  *
@@ -19,7 +22,6 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include <linux/v4l2-subdev.h>
 #include <linux/videodev2.h>
 #include <rockchip/rk_mpi.h>
 
@@ -277,38 +279,6 @@ static int encoder_open(skvm_media *m, int fps, int bps, char *eb, int el)
 	/* SPS/PPS in front of every IDR so a new viewer can start at any IDR. */
 	m->mpi->control(m->ctx, MPP_ENC_SET_HEADER_MODE, &hm);
 	m->mpi->control(m->ctx, MPP_ENC_SET_SEI_CFG, &sei);
-	return 0;
-}
-
-int skvm_query_input(const char *subdev, int *width, int *height, int *fps_mhz,
-		     int *interlaced, char *errbuf, int errlen)
-{
-	struct v4l2_dv_timings t;
-	const struct v4l2_bt_timings *bt = &t.bt;
-	unsigned long long total;
-	int fd;
-
-	fd = open(subdev, O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
-		set_err(errbuf, errlen, "open %s: %s", subdev, strerror(errno));
-		return -1;
-	}
-	memset(&t, 0, sizeof(t));
-	if (xioctl(fd, VIDIOC_SUBDEV_QUERY_DV_TIMINGS, &t) < 0) {
-		set_err(errbuf, errlen, "no usable HDMI signal (%s)", strerror(errno));
-		close(fd);
-		return -1;
-	}
-	close(fd);
-	total = (unsigned long long)V4L2_DV_BT_FRAME_WIDTH(bt) * V4L2_DV_BT_FRAME_HEIGHT(bt);
-	if (t.type != V4L2_DV_BT_656_1120 || !bt->width || !bt->height || !total || !bt->pixelclock) {
-		set_err(errbuf, errlen, "no usable HDMI signal");
-		return -1;
-	}
-	*width = (int)bt->width;
-	*height = (int)bt->height;
-	*fps_mhz = (int)((bt->pixelclock * 1000ULL + total / 2) / total);
-	*interlaced = bt->interlaced ? 1 : 0;
 	return 0;
 }
 

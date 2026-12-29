@@ -1,0 +1,6 @@
+#!/bin/sh
+# GL-RMQ1: goes on with the start program's progress bar on the screen until
+# skvmd takes the screen over. Does nothing on other devices.
+[ "$1" = start ] || exit 0
+grep -qx SECUREKVM_BOARD=rmq1 /etc/securekvm-release || exit 0
+skvmd boot-progress </dev/null >/dev/null 2>&1 &

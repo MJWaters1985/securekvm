@@ -127,10 +127,10 @@ dialog h2 { margin-top: 0; }
 #keys-menu .keys button { margin: 0; padding: .35rem .6rem; font-size: .9rem; background: transparent; color: var(--fg); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); }
 #keys-menu .keys button:hover { border-color: var(--accent); }
 #keys-msg:empty { display: none; }
-#upd-steps { padding-left: 1.4rem; }
-#upd-steps li.done { color: var(--muted); }
-#upd-steps li.done::after { content: " \2713"; }
-#upd-steps li.now { font-weight: 600; }
+#upd-steps, #upd-start-steps { padding-left: 1.4rem; }
+#upd-steps li.done, #upd-start-steps li.done { color: var(--muted); }
+#upd-steps li.done::after, #upd-start-steps li.done::after { content: " \2713"; }
+#upd-steps li.now, #upd-start-steps li.now { font-weight: 600; }
 .banner.info { background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
 #setup-form input + label { margin-top: .75rem; }
 #ssh-key-table .small-button { margin: 0; padding: .2rem .6rem; font-size: .85rem; }

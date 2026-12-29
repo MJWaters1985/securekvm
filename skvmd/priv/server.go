@@ -17,9 +17,15 @@ import (
 // Handler serves one method: args is the raw JSON argument (may be empty).
 type Handler func(args json.RawMessage) (any, error)
 
+// StreamHandler serves a method that keeps its connection: once the caller
+// has been told it succeeded, run gets the connection, which belongs to the
+// method from then on. It is closed when run returns.
+type StreamHandler func(args json.RawMessage, c *net.UnixConn) (run func(), err error)
+
 // Server answers requests from one allowed uid.
 type Server struct {
 	Handlers map[string]Handler
+	Streams  map[string]StreamHandler
 	UID      int // only this uid (skvm) may call
 	Log      *log.Logger
 }
@@ -92,8 +98,29 @@ func (s *Server) handle(c *net.UnixConn) {
 	if err := json.NewDecoder(io.LimitReader(c, maxMessage)).Decode(&req); err != nil {
 		return
 	}
+	if h, ok := s.Streams[req.Method]; ok {
+		s.stream(h, req, c)
+		return
+	}
 	resp := s.call(req)
 	_ = json.NewEncoder(c).Encode(resp)
+}
+
+func (s *Server) stream(h StreamHandler, req Request, c *net.UnixConn) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.Log.Printf("privd: %s: panic: %v", req.Method, r)
+		}
+	}()
+	run, err := h(req.Args, c)
+	if err != nil {
+		_ = json.NewEncoder(c).Encode(Response{Error: err.Error()})
+		return
+	}
+	// run also cleans up, so it is called even if the caller has gone.
+	_ = json.NewEncoder(c).Encode(Response{})
+	_ = c.SetDeadline(time.Time{})
+	run()
 }
 
 func (s *Server) call(req Request) (resp Response) {

@@ -1,0 +1,6 @@
+config BR2_PACKAGE_AIC8800_FIRMWARE
+	bool "aic8800-firmware"
+	help
+	  Firmware for the AIC8800D80 Wi-Fi chip (GL-RMQ1), three files
+	  of linux-firmware. Buildroot's own linux-firmware package has no
+	  option for this chip and downloads the whole collection.

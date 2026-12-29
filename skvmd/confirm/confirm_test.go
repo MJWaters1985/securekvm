@@ -136,3 +136,29 @@ func TestPINInsteadOfButton(t *testing.T) {
 		t.Fatal("the PIN confirmed what needs the button")
 	}
 }
+
+// The audit log says how a change was confirmed.
+func TestAuditSaysHow(t *testing.T) {
+	c, r, _ := newTest(t)
+	run := func() (any, error) { return nil, nil }
+	last := func() string { return r.events[len(r.events)-1] }
+	want := func(text string) {
+		t.Helper()
+		if !strings.Contains(last(), text) {
+			t.Errorf("audit log %q, want %q", last(), text)
+		}
+	}
+	st := c.Request("ssh.auth", "turn SSH on", "", run)
+	want("waiting for the reset button")
+	c.Press(st.ID)
+	want("confirmed with the reset button")
+
+	c.OnScreen = true
+	st = c.Request("ssh.auth", "turn SSH on", "", run)
+	want("waiting for the touch screen")
+	c.Touch(st.ID)
+	want("confirmed with the touch screen")
+	st = c.Request("ssh.auth", "turn SSH on", "", run)
+	c.Press(st.ID)
+	want("confirmed with the reset button")
+}

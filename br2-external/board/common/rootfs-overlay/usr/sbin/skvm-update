@@ -20,6 +20,7 @@
 # while slot A is half-written still starts slot B, which then finishes the
 # copy. The switch is cleared only after slot A is written and verified.
 set -u
+grep -qx SECUREKVM_BOARD=rmq1 /etc/securekvm-release && exec /usr/sbin/skvm-update-slots "$@"
 STATE=/data/update/state
 DIR=/data/update
 AUDIT=/data/skvmd/audit.log

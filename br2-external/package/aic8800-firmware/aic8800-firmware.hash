@@ -1,0 +1,4 @@
+# Computed locally from the linux-firmware commit in the .mk
+sha256  ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42  fmacfw_8800d80_u02.bin
+sha256  4dace88ec62c6c6565a84e22c899c61d639f3401fa365e379ce53782d74fdfcc  aic_userconfig_8800d80.txt
+sha256  32abfdc0476b2ddb9942d01b0fbe798a581d4618c88931d50d8e0e8ab142f513  LICENSE.aic

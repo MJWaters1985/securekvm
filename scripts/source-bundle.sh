@@ -4,7 +4,7 @@
 # The complete corresponding source of a release, for publishing beside its
 # images (GPL-2.0 section 3, GPL-3.0/LGPL-3.0 section 6):
 #
-#   scripts/in-container.sh scripts/source-bundle.sh [board...]   (default: rm1pe rm4pe)
+#   scripts/in-container.sh scripts/source-bundle.sh [board...]   (default: rm1pe rm4pe rmq1)
 #     -> out/release/securekvm-<version>-source.tar
 #
 # Run it after build-image.sh for every board in the release, from the same
@@ -16,6 +16,8 @@
 #   buildroot-<ref>.tar.xz       Buildroot at the pinned commit (legal-info
 #                                doesn't save it)
 #   linux-rockchip-<commit>.tar.xz  the pinned rockchip-linux/kernel commit
+#                                (GL-RM1PE, GL-RM4PE)
+#   linux-<version>.tar.xz       kernel.org's archive, as pinned (GL-RMQ1)
 #   legal-info/sources/          every target package's source and patches
 #                                (from Buildroot's legal-info, all boards)
 #   legal-info/<board>/          each board's manifest.csv and buildroot.config
@@ -23,7 +25,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
-BOARDS=${*:-rm1pe rm4pe}
+BOARDS=${*:-rm1pe rm4pe rmq1}
 VARIANT=${VARIANT:-release}
 # Same sources, in the same order, as the images: git first, then the files
 # written into a tree without .git (post-build.sh, in-container.sh). A stale
@@ -47,7 +49,7 @@ if [ -d .git ]; then
     git archive --format=tar --prefix="securekvm-$V/" HEAD > "$S/repo.tar"
 else
     $TAR --transform "s|^|securekvm-$V/|" --exclude .DS_Store -cf "$S/repo.tar" \
-        .github .gitignore LICENSE README.md br2-external container docs kernel keys \
+        .github .gitignore LICENSE README.md SECURITY.md br2-external container docs kernel keys \
         licenses scripts skvmd sources.lock
 fi
 mkdir -p "$S/meta/securekvm-$V"
@@ -61,11 +63,26 @@ rm -rf "$S/repo.tar" "$S/meta"
 br=$(lock_field buildroot 3)
 check_buildroot work/buildroot
 git -C work/buildroot archive --prefix="buildroot-$br/" HEAD | xz -9 -T1 > "$S/buildroot-$br.tar.xz"
-kc=$(lock_field rockchip_kernel 3)
-[ "$(git -C work/kernel rev-parse HEAD)" = "$kc" ] ||
-    { echo "source-bundle: work/kernel is not at $kc" >&2; exit 1; }
-git -C work/kernel archive --prefix="linux-rockchip-$(echo "$kc" | cut -c1-12)/" HEAD |
-    xz -9 -T1 > "$S/linux-rockchip-$(echo "$kc" | cut -c1-12).tar.xz"
+KERNELS=
+case " $BOARDS " in *" rm1pe "*|*" rm4pe "*)
+    kc=$(lock_field rockchip_kernel 3) k12=$(lock_field rockchip_kernel 3 | cut -c1-12)
+    [ "$(git -C work/kernel rev-parse HEAD)" = "$kc" ] ||
+        { echo "source-bundle: work/kernel is not at $kc" >&2; exit 1; }
+    git -C work/kernel archive --prefix="linux-rockchip-$k12/" HEAD | xz -9 -T1 > "$S/linux-rockchip-$k12.tar.xz"
+    KERNELS="- \`linux-rockchip-$k12.tar.xz\`: rockchip-linux/kernel at $kc. The
+  GL-RM1PE's and GL-RM4PE's kernel is this tree with \`kernel/stable/\`, \`kernel/dts/\`,
+  \`kernel/drivers/\` and \`kernel/patches/\` applied by \`scripts/kernel-prepare.sh\`."
+    ;;
+esac
+case " $BOARDS " in *" rmq1 "*)
+    lt=$(basename "$(lock_field linux 2)")
+    echo "$(lock_field linux 3)  dl/$lt" | sha256sum -c --quiet || { echo "source-bundle: dl/$lt is not the pinned archive" >&2; exit 1; }
+    cp "dl/$lt" "$S/"
+    KERNELS="$KERNELS${KERNELS:+
+}- \`$lt\`: Linux from kernel.org. The GL-RMQ1's kernels are this with the patches,
+  driver and device trees in \`kernel/rmq1/\` applied by \`scripts/kernel-rmq1.sh\`."
+    ;;
+esac
 
 # Target package sources and patches, from each board's legal-info.
 for b in $BOARDS; do
@@ -93,9 +110,7 @@ This is the complete source of the SecureKVM $V images for: $BOARDS.
   trees, drivers, patches and the upstream stable merge (\`kernel/\`), the
   Buildroot external tree, skvmd with its vendored Go modules, and the build scripts.
 - \`buildroot-$br.tar.xz\`: Buildroot $br.
-- \`linux-rockchip-$(echo "$kc" | cut -c1-12).tar.xz\`: rockchip-linux/kernel at $kc. The
-  image's kernel is this tree with \`kernel/stable/\`, \`kernel/dts/\`,
-  \`kernel/drivers/\` and \`kernel/patches/\` applied by \`scripts/kernel-prepare.sh\`.
+$KERNELS
 - \`legal-info/sources/\`: the source and applied patches of every package in
   the root filesystem, as Buildroot used them. \`legal-info/<board>/manifest.csv\`
   lists them with their licenses.
@@ -113,7 +128,8 @@ those locations go away.
 ## Installing a modified version
 
 Build an image and install it with \`scripts/install.sh\` (from the stock
-firmware), or onto a SecureKVM device with SSH on and your key added
+firmware; the GL-RMQ1 has \`scripts/install-rmq1.sh\`, which takes a bundle you
+sign), or onto a SecureKVM device with SSH on and your key added
 (Settings → Security) with \`scripts/slot.sh\`. Your own build trusts any root
 certificate you add to \`keys/update-roots/\`, so it can also take update
 bundles you sign yourself (\`keys/README.md\`). See \`docs/ARCHITECTURE.md\`

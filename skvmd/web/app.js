@@ -50,6 +50,61 @@ function renderStatus() {
   $('hint').hidden = !input.ready() || input.active;
 }
 
+// ---- idle logout ----
+// The KVM ends a session after a time without activity (Settings, Security).
+// What the page asks for by itself doesn't count, so it says when somebody
+// uses it. Browsers also send a pointer event when only the page moved under
+// a resting pointer: that is not somebody.
+let lastActivity = 0;
+let lastPointer = '';
+let idleTimer = null;
+
+const loggedIn = () => !$('viewer').hidden || !$('settings').hidden;
+
+function activity(e) {
+  if (!e.isTrusted || e.repeat || !loggedIn()) return;
+  if (e.type === 'pointermove') {
+    const at = e.screenX + ',' + e.screenY;
+    if (at === lastPointer) return;
+    lastPointer = at;
+  }
+  const warned = !$('idle-note').hidden;
+  if (Date.now() - lastActivity < (warned ? 1000 : 20000)) return;
+  lastActivity = Date.now();
+  api('/api/activity', { method: 'POST' }).then(() => { if (warned) checkIdle(); }).catch(() => {});
+}
+for (const t of ['pointermove', 'pointerdown', 'keydown', 'wheel']) {
+  document.addEventListener(t, activity, { capture: true, passive: true });
+}
+
+async function checkIdle() {
+  clearTimeout(idleTimer);
+  let wait = 10000;
+  if (loggedIn()) {
+    try {
+      const r = await api('/api/session', { cache: 'no-store' });
+      const s = r.ok ? await r.json() : null;
+      if (s && !s.authenticated && loggedIn()) {
+        $('idle-note').hidden = true;
+        stopViewer();
+        await init();
+        $('login-note').textContent = 'You were logged out.';
+        $('login-note').hidden = $('login').hidden;
+      } else if (s) {
+        const left = s.idleSeconds || 0;
+        $('idle-note').hidden = left > 60;
+        $('idle-left').textContent = left;
+        if (left <= 60) wait = 1000;
+      }
+    } catch (e) { /* not answering: the next time */ }
+  } else {
+    $('idle-note').hidden = true;
+  }
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(checkIdle, wait);
+}
+idleTimer = setTimeout(checkIdle, 10000);
+
 async function init() {
   const s = await (await api('/api/session')).json();
   if (!s.passwordSet) return showSetup(s.setupSeconds || 0);

@@ -1,9 +1,12 @@
 # Recovery
 
+The first part is about the GL-RM1PE and GL-RM4PE. The GL-RMQ1 starts
+differently and has [its own section](#gl-rmq1).
+
 What to do when a SecureKVM device doesn't come up as it should, from the
 cases it handles by itself to the ones that need a serial console.
 Installing and using SecureKVM doesn't need a serial console; only the
-"Slot A doesn't start" case below does. Steps
+"Slot A doesn't start" case below does, on the GL-RM1PE and GL-RM4PE. Steps
 marked **untested** have not been carried out on an RM1PE yet; read the
 whole section before starting one. The RM4PE has the same partition layout
 and slots, so the same steps apply; its automatic update path has run, but
@@ -87,7 +90,91 @@ holding an eMMC line low while powering on. Where to do that on the RM1PE,
 and which loader to use with `rkdeveloptool`, hasn't been worked out yet.
 GL's web failsafe (U-Boot's recovery page) does not work on this board.
 
+## GL-RMQ1
+
+### Handled automatically
+
+- **An update that doesn't work.** The new version is written to the spare
+  slot. If it doesn't start, the start program tries it three times and then
+  goes back to the version before. If it starts but fails its own check (web
+  page, services and network up within 3 minutes), it goes back by itself.
+  Tried on a device: about 3.5 minutes until the old version was back in the
+  first case, about 4.5 in the second. The audit log says what happened
+  (`update_failed`).
+- **A damaged slot.** The start program checks a slot's signature before it
+  starts it and passes over one that is damaged. Every block of the root
+  filesystem is checked by dm-verity when it is read.
+- **A power cut during the installation.** It starts over at the next start.
+
+If the screen stays on a logo or a progress bar, wait at least 10 minutes
+before you unplug the device.
+
+### Locked out, device working
+
+- **Forgotten web password or lost authenticator:** hold the RESET button
+  (in the pinhole) for 10 seconds. After 3 seconds the screen warns that
+  this deletes all settings; letting go before the 10 seconds are over
+  cancels it. The Wi-Fi network is deleted too: set it up again on the
+  screen, then open the address it shows within 15 minutes of the start. The
+  audit log is kept.
+- **Not reachable over Wi-Fi** (new router, other password): touch the
+  screen, then **Wi-Fi**, and choose a network. This needs no web page.
+- Over SSH with your key, `skvmd passwd` and `skvmd totp disable` work as on
+  the other models.
+
+### Back to GL's firmware
+
+This is also the way out if the device doesn't start any more, for example
+after a power cut while the start program was being replaced. It doesn't
+depend on what is in the flash: the processor's own USB mode does the work.
+Everything on the device is lost: Wi-Fi network, passwords, SSH keys.
+
+**Don't write GL's recovery file as it is with `axdl-cli`.** It holds an
+image for the `factory` area, where each device keeps data of its own, and
+the tool writes every image in the file. The script below leaves that
+area out.
+
+You need a Linux computer with a USB port, Python 3.11 or newer, a pin for
+the RESET hole, and:
+
+- GL's 1.8.7 USB recovery file,
+  `glkvm-RMQ1-nand-1.8.7-1122-1795337617.axp`, from GL's download page. Only
+  this version was tried. The script checks its SHA-256.
+- `axdl-cli` from [ciniml/axdl-rs](https://github.com/ciniml/axdl-rs), with
+  its udev rule (its README explains both). Commit `0d4479faa484` was used.
+
+Steps:
+
+1. Make the file to write (the script is in `scripts/` of this repository
+   and in the release folder):
+
+   ```sh
+   python3 rmq1-stock-axp.py glkvm-RMQ1-nand-1.8.7-1122-1795337617.axp stock.axp
+   ```
+
+2. Start the tool. It waits for the device:
+
+   ```sh
+   axdl-cli -f stock.axp -w
+   ```
+
+3. Unplug every cable from the KVM. Press and hold RESET **first**, then
+   plug a cable from the computer into the USB-C port that normally goes to
+   the managed computer. Hold RESET for about 3 seconds more, or until the
+   tool starts to write. The screen stays black: that is right. If it shows
+   a logo, RESET wasn't held in time: unplug and try again.
+4. Writing takes about 35 seconds. When the tool is done, unplug the KVM and
+   plug it in again. GL's firmware starts as on a new device.
+
+If the tool stops halfway, repeat from step 2. This was done three times on
+one GL-RMQ1, from SecureKVM installed over 1.8.7 and over 1.10.1. It wasn't
+tried on a device that GL sold with a newer firmware than 1.8.7.
+
 ## Secure boot (owner's decision; not supported yet)
+
+This is about the GL-RM1PE and GL-RM4PE; the GL-RMQ1's processor wasn't
+examined for it. SecureKVM never programs fuses on any of them.
+
 
 The boot ROM loads GL's bootloader without checking a signature, so
 someone who can rewrite the eMMC (with the device open, or as root on it)

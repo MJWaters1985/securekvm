@@ -9,27 +9,36 @@ let fwBundle = null; // the checked bundle: version, signer, created, rollback, 
 
 function renderFirmware(sys, fw) {
   const pairs = [['Installed version', sys.version], ['Security level', fw.rollback]];
+  if (fw.start?.present) pairs.push(['Start program', fw.start.number ? 'number ' + fw.start.number : 'unknown']);
   if (fw.last) {
     const e = fw.last;
     const when = e.uptime ? '' : fmtDate(e.time);
     pairs.push(['Last update', (e.event === 'update_installed' ? 'installed' : 'failed') +
       (when ? ' ' + when : '') + ': ' + (e.detail || '')]);
   }
+  if (fw.lastStart) {
+    const e = fw.lastStart;
+    const when = e.uptime ? '' : fmtDate(e.time);
+    pairs.push(['Last start program', (e.event === 'start_program_replaced' ? 'installed' : 'failed') +
+      (when ? ' ' + when : '') + ': ' + (e.detail || '')]);
+  }
   kv($('fw-info'), pairs);
   $('fw-none').hidden = !!fw.acceptsUpdates;
   $('fw-upload-row').hidden = !fw.acceptsUpdates;
-  showUpdateResult(sys);
+  showUpdateResult(sys, fw);
 }
 
 function fwReady(b) {
   fwBundle = b;
   $('fw-ready').hidden = !b;
   if (!b) return;
+  $('fw-start-note').hidden = !b.start;
   kv($('fw-bundle'), [
+    ...(b.start ? [['Start program', 'number ' + b.rollback]] : []),
     ['Version', b.version],
     ['Signed by', b.signer],
     ['Built', fmtDate(b.created)],
-    ['Security level', String(b.rollback)],
+    ...(b.start ? [] : [['Security level', String(b.rollback)]]),
   ]);
 }
 
@@ -97,18 +106,27 @@ function updateState() {
 
 let updTimer = null;
 
-function waitForUpdate(version) {
+// once: this model starts the new version in its spare slot and stays there
+// (GL-RMQ1); the others copy it and restart a second time. start: the start
+// program is replaced; the web page is away once, until that is done.
+function waitForUpdate(version, once, start) {
   let st = updateState();
-  if (!st || st.version !== version || st.done) st = { version, start: Date.now(), downs: 0, up: true };
+  if (!st || st.version !== version || st.done) st = { version, once: !!once, program: !!start, start: Date.now(), downs: 0, up: true };
   const save = () => sessionStorage.setItem(UPD_KEY, JSON.stringify(st));
   save();
   stopViewer();
   show('updating');
   $('upd-version').textContent = version;
+  $('upd-title').textContent = st.program ? 'Replacing the start program' : 'Installing an update';
+  $('upd-what').textContent = st.program ? 'Version' : 'SecureKVM';
+  $('upd-steps').hidden = $('upd-note').hidden = !!st.program;
+  $('upd-start-steps').hidden = $('upd-start-note').hidden = !st.program;
+  $('upd-second').hidden = st.once;
+  $('upd-times').textContent = st.once ? 'once' : 'twice';
   const render = () => {
     // 0 written; 1 restarting into it; 2 testing; 3 restarting into the result
-    const now = st.downs === 0 ? 1 : st.downs === 1 ? (st.up ? 2 : 1) : 3;
-    $('upd-steps').querySelectorAll('li').forEach((li, i) => {
+    const now = st.downs === 0 ? 1 : st.downs === 1 || st.once ? (st.up ? 2 : 1) : 3;
+    $(st.program ? 'upd-start-steps' : 'upd-steps').querySelectorAll('li').forEach((li, i) => {
       li.className = i < now ? 'done' : i === now ? 'now' : '';
     });
     const secs = Math.round((Date.now() - st.start) / 1000);
@@ -118,13 +136,15 @@ function waitForUpdate(version) {
   clearTimeout(updTimer);
   const tick = async () => {
     let ok = false;
+    let testing = false;
     try {
       const r = await fetch('/api/session', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
       ok = r.ok;
+      testing = ok && (await r.json()).updateTesting === true;
     } catch (e) { /* down, or not answering yet */ }
     if (!ok && st.up) st.downs++;
     st.up = ok;
-    if ((ok && st.downs >= 2) || Date.now() - st.start > UPD_LIMIT) st.done = true;
+    if ((ok && st.downs >= (st.once ? 1 : 2) && !testing) || Date.now() - st.start > UPD_LIMIT) st.done = true;
     save();
     if (st.done) { init().catch(() => location.reload()); return; }
     render();
@@ -134,10 +154,16 @@ function waitForUpdate(version) {
 }
 
 // Once logged in again: say how the update ended, then forget it.
-function showUpdateResult(sys) {
+function showUpdateResult(sys, fw) {
   const st = updateState();
   if (!st || !st.done) return;
   sessionStorage.removeItem(UPD_KEY);
+  if (st.program) {
+    $('fw-msg').textContent = fw.lastStart?.event === 'start_program_replaced'
+      ? 'The start program was replaced. You can unplug the KVM again.'
+      : 'The start program was not replaced; the KVM still uses the previous one. "Last start program" above says why.';
+    return;
+  }
   $('fw-msg').textContent = sys.version === st.version
     ? `Update installed: SecureKVM ${st.version} is running.`
     : `SecureKVM ${st.version} was not installed; the device is running ${sys.version}. "Last update" above says why.`;
@@ -154,6 +180,9 @@ $('fw-discard').addEventListener('click', async () => {
 $('fw-install').addEventListener('click', () => {
   if (!fwBundle) return;
   $('fw-dlg-version').textContent = fwBundle.version;
+  $('fw-dlg-title').textContent = fwBundle.start ? 'Replace the start program' : 'Install update';
+  $('fw-dlg-start').hidden = !fwBundle.start;
+  $('fw-dlg-form').querySelectorAll('.fw-dlg-update').forEach((p) => { p.hidden = !!fwBundle.start; });
   $('fw-dlg-pw').value = '';
   $('fw-dlg-code').value = '';
   $('fw-dlg-code').required = !!(current && current.security.totp);
@@ -177,10 +206,11 @@ $('fw-dlg-form').addEventListener('submit', async (e) => {
   $('fw-dlg-code').value = '';
   if (!res) {
     // A refused bundle is gone from the device; a wrong password is not.
-    if (!/password|code|attempts|clock/i.test($('fw-dlg-msg').textContent)) fwReady(null);
+    if (!/password|code|attempts|clock|confirmed in time|cancelled|few minutes/i.test($('fw-dlg-msg').textContent)) fwReady(null);
     return;
   }
   $('fw-dlg').close();
+  const start = !!fwBundle?.start;
   fwReady(null);
-  waitForUpdate(res.version);
+  waitForUpdate(res.version, current?.system.board === 'rmq1', start);
 });

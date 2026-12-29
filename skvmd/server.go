@@ -26,11 +26,13 @@ import (
 	"skvmd/certs"
 	"skvmd/enroll"
 	"skvmd/hid"
+	"skvmd/imgstream"
 	"skvmd/pinlock"
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
 	"skvmd/vmedia"
+	"skvmd/wifi"
 )
 
 //go:embed web
@@ -50,10 +52,15 @@ type server struct {
 	redirect *redirect.Redirector
 	enroll   *enroll.Store
 	media    *vmedia.Store
+	stream   *imgstream.Manager // images that stay in the browser; nil: not on this device
+	// streamOnly: this model has no room for images, so never offer or take uploads
+	streamOnly bool
 	// inputMode describes the HDMI input ("1920×1080 at 60 Hz"), "" if unknown.
 	inputMode func() string
-	legal     *about.Legal
-	typer     *hid.Typer // nil without a USB keyboard
+	// updateTesting: a new version runs that skvm-update has not accepted yet; nil: not on this device
+	updateTesting func() bool
+	legal         *about.Legal
+	typer         *hid.Typer // nil without a USB keyboard
 	// firmwareMu: one firmware upload or install at a time
 	firmwareMu sync.Mutex
 }
@@ -96,6 +103,8 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
 	mux.HandleFunc("GET /api/status", s.requireAuth(s.handleStatus))
+	mux.HandleFunc("POST /api/activity", s.requireAuth(s.handleActivity))
+	mux.HandleFunc("POST /api/settings/session", s.requireAuth(s.handleSetSession))
 	mux.HandleFunc("POST /api/webrtc", s.requireAuth(s.handleWebRTC))
 
 	// Virtual media
@@ -107,6 +116,7 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("PUT /api/media/files/{name}", s.requireAuth(s.handleMediaUpload))
 	mux.HandleFunc("DELETE /api/media/files/{name}", s.requireAuth(s.handleMediaDelete))
 	mux.HandleFunc("POST /api/media/attach", s.requireAuth(s.handleMediaAttach))
+	mux.HandleFunc("GET /api/media/stream", s.handleMediaStream) // checks the login itself
 	mux.HandleFunc("POST /api/media/detach", s.requireAuth(s.handleMediaDetach))
 
 	// Port switch (RM4PE)
@@ -118,6 +128,11 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/network", s.requireAuth(s.handleSetNetwork))
 	mux.HandleFunc("POST /api/settings/network/confirm", s.requireAuth(s.handleNetworkConfirm))
 	mux.HandleFunc("POST /api/settings/network/revert", s.requireAuth(s.handleNetworkRevert))
+	mux.HandleFunc("GET /api/settings/wifi", s.requireAuth(s.handleWifi))
+	mux.HandleFunc("POST /api/settings/wifi", s.requireAuth(s.handleWifiJoin))
+	mux.HandleFunc("POST /api/settings/wifi/scan", s.requireAuth(s.handleWifiScan))
+	mux.HandleFunc("POST /api/settings/wifi/confirm", s.requireAuth(s.handleWifiConfirm))
+	mux.HandleFunc("POST /api/settings/wifi/revert", s.requireAuth(s.handleWifiRevert))
 	mux.HandleFunc("POST /api/settings/ntp", s.requireAuth(s.handleSetNTP))
 	mux.HandleFunc("POST /api/settings/password", s.requireAuth(s.handlePassword))
 	mux.HandleFunc("POST /api/settings/totp/begin", s.requireAuth(s.handleTOTPBegin))
@@ -216,13 +231,30 @@ func (s *server) token(r *http.Request) string {
 }
 
 func (s *server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.auth.Valid(s.token(r)) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
-			return
-		}
-		h(w, r)
+	return authed(s.auth, s.token, h, func(w http.ResponseWriter) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+	})
+}
+
+// handleActivity is asked for while somebody uses the page.
+func (s *server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleSetSession sets after how long without activity a session ends.
+func (s *server) handleSetSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Minutes int `json:"minutes"`
 	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.auth.SetIdleMinutes(req.Minutes); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("settings_session", clientAddr(r), fmt.Sprintf("logged out after %d minutes without activity", req.Minutes))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func clientAddr(r *http.Request) string {
@@ -281,14 +313,24 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"passwordSet":   s.auth.PasswordSet(),
 		"totp":          s.auth.TOTPEnabled(),
 	}
+	if left := s.auth.Remaining(s.token(r)); left > 0 {
+		resp["idleSeconds"] = int(left.Seconds())
+	}
 	if left := s.auth.SetupRemaining(); left > 0 {
 		resp["setupSeconds"] = int(left.Seconds())
+	}
+	// While a new version is still being tested after its restart, the page
+	// that installed it waits, logged out.
+	if s.updateTesting != nil && s.updateTesting() {
+		resp["updateTesting"] = true
 	}
 	// A pending network change must be visible right after logging in at
 	// the new address, so it can be confirmed there.
 	if resp["authenticated"] == true {
 		if p, dl := s.priv.NetPending(); p != nil {
 			resp["networkPending"] = map[string]any{"deadline": dl}
+		} else if w := s.priv.Wifi(); w.Trial != "" {
+			resp["networkPending"] = map[string]any{"deadline": w.Deadline}
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -307,6 +349,14 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		s.audit.Record("login_ok", addr, "")
+		// The same browser again, after its session idled out: an image it
+		// still provides belongs to the new session, and the old one is over.
+		if old := s.token(r); s.auth.Attached(old) {
+			if s.stream != nil {
+				s.stream.Adopt(old, tok)
+			}
+			s.auth.Logout(old)
+		}
 	case errors.Is(err, auth.ErrThrottled):
 		s.audit.Record("login_throttled", addr, "")
 		writeErr(w, http.StatusTooManyRequests, err.Error())
@@ -372,6 +422,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.enroll.Drop(s.token(r))
 	s.audit.Record("logout", clientAddr(r), "")
 	s.hub.CheckSessions() // this session's video and keyboard end too
+	s.endStreams()
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -398,7 +449,7 @@ func (s *server) handleWebRTC(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	// The stream lives only as long as this login session (stream.Hub).
 	tok := s.token(r)
-	answer, err := s.hub.Answer(ctx, offer, clientAddr(r), func() bool { return s.auth.Alive(tok) })
+	answer, err := s.hub.Answer(ctx, offer, clientAddr(r), func() bool { return s.auth.Valid(tok) })
 	if err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, stream.ErrBusy) {
@@ -425,6 +476,7 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	ci := s.certs.Info()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"network": netw,
+		"wifi":    s.priv.Wifi(),
 		"time": map[string]any{
 			"ntp":      map[string]any{"custom": custom, "servers": servers, "defaults": defaults},
 			"sync":     s.priv.TimeSync(),
@@ -436,6 +488,8 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"certificate":  ci,
 			"uncovered":    s.certs.Missing(certs.DefaultNames()),
 			"httpRedirect": s.redirect.Enabled(),
+			"idleMinutes":  s.auth.IdleMinutes(),
+			"idleChoices":  auth.IdleChoices,
 			"ssh":          s.priv.SSH(),
 		},
 		"video": map[string]any{
@@ -505,6 +559,53 @@ func (s *server) handleNetworkRevert(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// ---- Wi-Fi (RMQ1) ----
+
+func (s *server) handleWifi(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.priv.Wifi())
+}
+
+func (s *server) handleWifiScan(w http.ResponseWriter, r *http.Request) {
+	l, err := s.priv.WifiScan()
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"networks": l})
+}
+
+// handleWifiJoin starts joining a network; it has to be confirmed over the
+// new network, like an address change.
+func (s *server) handleWifiJoin(w http.ResponseWriter, r *http.Request) {
+	var c wifi.Config
+	if !readJSON(w, r, 4<<10, &c) {
+		return
+	}
+	if err := s.priv.WifiJoin(c); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Record("settings_wifi", clientAddr(r), wifi.Name(c.SSID)+" ("+string(c.Security)+") (trial)")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleWifiConfirm(w http.ResponseWriter, r *http.Request) {
+	if err := s.priv.WifiConfirm(); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.audit.Record("wifi_confirmed", clientAddr(r), "")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleWifiRevert(w http.ResponseWriter, r *http.Request) {
+	if err := s.priv.WifiRevert(); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 // ---- time ----
 
 func (s *server) handleSetNTP(w http.ResponseWriter, r *http.Request) {
@@ -551,6 +652,7 @@ func (s *server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit.Record("password_changed", clientAddr(r), "via web; other sessions ended")
 	s.hub.CheckSessions() // and their video and keyboard
+	s.endStreams()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -826,21 +928,21 @@ func (s *server) handleLockNow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// reportViewers tells the root helper whether someone watches, at once when
+// reportViewers tells the root helper how many watch, at once when
 // that changes and well within pinlock.Lease while it lasts.
 func (s *server) reportViewers() {
-	var last bool
+	var last int
 	var sent time.Time
 	for range time.Tick(200 * time.Millisecond) {
-		on := s.hub.Viewers() > 0
-		if on == last && (!on || time.Since(sent) < pinlock.Lease/4) {
+		n := s.hub.Viewers()
+		if n == last && (n == 0 || time.Since(sent) < pinlock.Lease/4) {
 			continue
 		}
-		if err := s.priv.ReportViewers(on); err != nil {
+		if err := s.priv.ReportViewers(n); err != nil {
 			time.Sleep(time.Second) // privd is restarting
 			continue
 		}
-		last, sent = on, time.Now()
+		last, sent = n, time.Now()
 	}
 }
 
@@ -999,8 +1101,8 @@ func (s *server) handleSetScreen(w http.ResponseWriter, r *http.Request) {
 	for i, p := range c.Dim {
 		periods[i] = fmt.Sprintf("%s-%s %d%%", p.From, p.To, p.Level)
 	}
-	s.audit.Record("settings_screen", clientAddr(r), fmt.Sprintf("time %s, date %s, brightness %d%%, dim [%s]",
-		c.TimeFormat, c.DateFormat, c.Brightness, strings.Join(periods, ", ")))
+	s.audit.Record("settings_screen", clientAddr(r), fmt.Sprintf("time %s, date %s, brightness %d%%, rotation %d°, off after: %s, dim [%s]",
+		c.TimeFormat, c.DateFormat, c.Brightness, c.Rotation, settings.TimeoutText(c.OffAfter), strings.Join(periods, ", ")))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -1110,6 +1212,11 @@ func (s *server) handleSSHAuth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.priv.SetSSHAuth(req.PasswordLogin, req.KeyLogin); err != nil {
+		if !req.Enabled { // SSH is off all the same: record it and say so
+			s.audit.Record("settings_ssh_auth", clientAddr(r), "SSH off; login methods not changed: "+err.Error())
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": "The login methods were not changed: " + err.Error() + "."})
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1209,6 +1316,13 @@ func (s *server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	if sp, err := s.media.Space(); err == nil {
 		resp["space"] = sp
 	}
+	resp["streaming"] = s.streamOnly
+	if s.streamOnly {
+		resp["available"] = s.stream != nil
+	}
+	if s.stream != nil {
+		resp["stream"] = s.stream.Status(s.token(r))
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -1227,6 +1341,10 @@ func mediaErrCode(err error) int {
 }
 
 func (s *server) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
+	if s.streamOnly {
+		writeErr(w, http.StatusNotFound, "this device does not store images")
+		return
+	}
 	name := r.PathValue("name")
 	if err := vmedia.ValidName(name); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1371,6 +1489,18 @@ func (s *server) handleMediaAttach(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleMediaDetach(w http.ResponseWriter, r *http.Request) {
+	if s.stream != nil {
+		name, err := s.stream.Eject()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if name != "" {
+			s.audit.Record("media_detached", clientAddr(r), name)
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+	}
 	name := s.media.Attached()
 	if err := s.media.Detach(); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

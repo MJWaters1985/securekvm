@@ -1,0 +1,75 @@
+# SecureKVM — GL-RMQ1 (Comet Q): the common system, 32-bit (the bootloader starts
+# the processor in 32-bit mode), with Wi-Fi and without Rockchip's encoder library.
+BR2_arm=y
+BR2_cortex_a53=y
+BR2_ARM_FPU_NEON_FP_ARMV8=y
+BR2_ARM_INSTRUCTIONS_THUMB2=y
+# Toolchain built by Buildroot, so glibc gets the LTS branch's security
+# fixes (a prebuilt toolchain's glibc stays at its release).
+BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
+# Kernel headers match the kernel the image runs (6.18): glibc must not
+# use interfaces newer than the running kernel. GCC and binutils: the
+# newest this Buildroot offers.
+BR2_KERNEL_HEADERS_6_18=y
+BR2_GCC_VERSION_16_X=y
+BR2_BINUTILS_VERSION_2_47_X=y
+BR2_REPRODUCIBLE=y
+BR2_DL_DIR="/src/dl/buildroot"
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_SECUREKVM_PATH)/patches"
+
+# Hostname comes from the network settings at run time (S40network);
+# /etc/hostname in the overlay is only the early-boot default.
+BR2_TARGET_GENERIC_HOSTNAME=""
+BR2_TARGET_GENERIC_ISSUE="SecureKVM"
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
+BR2_TARGET_GENERIC_GETTY_BAUDRATE_KEEP=y
+# Root password comes from a local, git-ignored hash file (post-build.sh)
+BR2_TARGET_ENABLE_ROOT_LOGIN=y
+# BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW is not set
+# Time zones: /etc/localtime links to the setting in /data (post-build.sh)
+BR2_TARGET_TZ_INFO=y
+BR2_TARGET_TZ_ZONELIST="default"
+BR2_TARGET_LOCALTIME=""
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/rootfs-overlay"
+BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/post-fakeroot.sh"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/post-build.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS="rmq1"
+
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/busybox.fragment $(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/busybox-release.fragment"
+BR2_PACKAGE_DROPBEAR=y
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_NFTABLES=y
+BR2_PACKAGE_CHRONY=y
+
+# Kernel is built separately (scripts/kernel-build.sh) and packed into the FIT
+# BR2_LINUX_KERNEL is not set
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_TARGET_ROOTFS_SQUASHFS=y
+BR2_TARGET_ROOTFS_SQUASHFS4_ZSTD=y
+
+# NTS-authenticated time (chrony builds NTS support when gnutls is enabled)
+BR2_PACKAGE_GNUTLS=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+
+# Audio: PCM capture (tinyalsa) and Opus encoding for WebRTC
+BR2_PACKAGE_TINYALSA=y
+BR2_PACKAGE_OPUS=y
+# Unprivileged user for the web service (privilege split, see skvmd/priv)
+BR2_ROOTFS_USERS_TABLES="$(BR2_EXTERNAL_SECUREKVM_PATH)/board/common/users.table"
+
+# Wi-Fi, set up on the touch screen or in the web settings (skvmd/wifi)
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
+BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
+BR2_PACKAGE_WPA_SUPPLICANT_CTRL_IFACE=y
+# S39wifi starts it with -s; without this option it refuses to start
+BR2_PACKAGE_WPA_SUPPLICANT_DEBUG_SYSLOG=y
+# BR2_PACKAGE_WPA_SUPPLICANT_AP_SUPPORT is not set
+# BR2_PACKAGE_WPA_SUPPLICANT_AUTOSCAN is not set
+BR2_PACKAGE_WIRELESS_REGDB=y
+# The Wi-Fi chip's firmware
+BR2_PACKAGE_AIC8800_FIRMWARE=y

@@ -23,6 +23,7 @@ import (
 	"skvmd/audit"
 	"skvmd/priv"
 	"skvmd/sandbox"
+	"skvmd/slots"
 	"skvmd/update"
 )
 
@@ -60,15 +61,19 @@ func updateCmd(args []string) {
 		if err != nil {
 			fatal(err)
 		}
+		if m.Start {
+			fmt.Printf("valid: start program number %d (%s) for %s, signed by %q\n", m.Rollback, m.Version, m.Board, m.Signer)
+			return
+		}
 		fmt.Printf("valid: SecureKVM %s for %s (rollback index %d), signed by %q\n", m.Version, m.Board, m.Rollback, m.Signer)
 		return
 	}
-	v, err := installBundle(path, pol, audit.Open(*data, nil), "", "via ssh")
+	v, err := installBundle(path, pol, audit.Open(*data, nil), "", "via ssh", func(string, int) {})
 	chownAudit(*data)
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("version %s written to slot B; the device restarts into it, checks it, and installs it or returns to the installed version\n", v)
+	fmt.Printf("version %s written to the spare slot; the device restarts into it, checks it, and installs it or returns to the installed version\n", v)
 }
 
 func chownAudit(dir string) {
@@ -147,6 +152,7 @@ type bundleInfo struct {
 	Created  string `json:"created"`
 	Signer   string `json:"signer"`
 	Digest   string `json:"digest"`
+	Start    bool   `json:"start,omitempty"` // it replaces the start program (startcmd.go)
 }
 
 // maxBundle bounds an uploaded bundle (both kernels and the root
@@ -169,6 +175,9 @@ func openBundleFile(path string) (*os.File, error) {
 }
 
 func verifyBundle(path string, p update.Policy) (bundleInfo, error) {
+	if isStartFile(path) {
+		return verifyStart(path, p)
+	}
 	f, err := openBundleFile(path)
 	if err != nil {
 		return bundleInfo{}, err
@@ -236,10 +245,87 @@ func runningRoot() string {
 	return root
 }
 
+// openForInstall opens a bundle and checks its manifest and, if given, that
+// it is the one with this digest.
+func openForInstall(path string, p update.Policy, log *audit.Log, digest, via string) (*os.File, *update.Bundle, error) {
+	f, err := openBundleFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := update.Open(bufio.NewReaderSize(f, 1<<20), p)
+	if err != nil {
+		f.Close()
+		log.Record("update_refused", "", err.Error()+" ("+via+")")
+		return nil, nil, err
+	}
+	if digest != "" && b.Digest != digest {
+		f.Close()
+		err := &update.Error{Msg: "the uploaded bundle changed after it was checked; upload it again"}
+		log.Record("update_refused", "", err.Msg)
+		return nil, nil, err
+	}
+	return f, b, nil
+}
+
+// installSlot is installBundle on the GL-RMQ1: two equal slots and a start
+// program that goes back to the old one by itself (package slots). The slot
+// that isn't running gets the update and becomes the next to start. show is
+// told how far it is.
+func installSlot(path string, p update.Policy, log *audit.Log, digest, via string, show func(status string, percent int)) (string, error) {
+	run := slots.Running()
+	if run < 0 {
+		return "", errors.New("can't tell which slot is running")
+	}
+	st, err := slots.Load()
+	if err != nil {
+		return "", fmt.Errorf("reading the slot state: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(updateDir, "state")); err == nil {
+		return "", errors.New("an update is already in progress (skvm-update status)")
+	}
+	show("Checking the firmware", 2)
+	f, b, err := openForInstall(path, p, log, digest, via)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	show("Writing the new version", 5)
+	spare, m := 1-run, b.Manifest
+	name := strings.ToUpper(slots.Name(spare))
+	log.Record("update_verified", "", fmt.Sprintf("version %s, signed by %s (%s); writing it to slot %s", m.Version, signerName(b.Signer), via, name))
+	store := update.Counted(slots.Volumes(spare), b, slots.Name(spare), func(done float64) { show("Writing the new version", 5+int(done*90)) })
+	if err := update.InstallSlot(b, store, slots.Name(spare), p); err != nil {
+		log.Record("update_failed", "", fmt.Sprintf("writing version %s to slot %s: %v", m.Version, name, err))
+		return "", err
+	}
+	cmd := exec.Command("/usr/sbin/skvm-update", "stage", m.Version)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		os.RemoveAll(updateDir)
+		return "", fmt.Errorf("staging the update: %w", err)
+	}
+	unlock := lockSlots()
+	defer unlock()
+	if st, err = slots.Load(); err != nil { // the rotation may have changed
+		os.RemoveAll(updateDir)
+		return "", fmt.Errorf("reading the slot state: %w", err)
+	}
+	st.Try(spare)
+	if err := st.Save(); err != nil {
+		os.RemoveAll(updateDir)
+		return "", fmt.Errorf("choosing the new slot: %w", err)
+	}
+	show("Restarting…", 100)
+	// Return first, so whoever started it sees the answer.
+	restart := exec.Command("/bin/sh", "-c", "sleep 2; sync; reboot")
+	restart.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return m.Version, restart.Start()
+}
+
 // installBundle verifies the bundle, writes it to slot B and hands over to
 // skvm-update, which restarts into slot B to check it. A non-empty digest
 // must match the bundle's (the one the owner was shown and confirmed).
-func installBundle(path string, p update.Policy, log *audit.Log, digest, via string) (string, error) {
+func installBundle(path string, p update.Policy, log *audit.Log, digest, via string, show func(status string, percent int)) (string, error) {
 	lock, err := os.OpenFile(updateLock, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return "", err
@@ -247,6 +333,9 @@ func installBundle(path string, p update.Policy, log *audit.Log, digest, via str
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return "", errors.New("another update is being installed")
+	}
+	if p.Board == "rmq1" {
+		return installSlot(path, p, log, digest, via, show)
 	}
 	rootfs, err := partition("rootfs")
 	if err != nil {
@@ -270,21 +359,11 @@ func installBundle(path string, p update.Policy, log *audit.Log, digest, via str
 		return "", errors.New("an update is already in progress (skvm-update status)")
 	}
 
-	f, err := openBundleFile(path)
+	f, b, err := openForInstall(path, p, log, digest, via)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	b, err := update.Open(bufio.NewReaderSize(f, 1<<20), p)
-	if err != nil {
-		log.Record("update_refused", "", err.Error()+" ("+via+")")
-		return "", err
-	}
-	if digest != "" && b.Digest != digest {
-		err := &update.Error{Msg: "the uploaded bundle changed after it was checked; upload it again"}
-		log.Record("update_refused", "", err.Msg)
-		return "", err
-	}
 	m := b.Manifest
 	log.Record("update_verified", "", fmt.Sprintf("version %s, signed by %s (%s); writing it to slot B", m.Version, signerName(b.Signer), via))
 	if err := os.RemoveAll(updateDir); err != nil {

@@ -1,0 +1,75 @@
+--- a/sound/soc/axera/ax630c-hdmi.c
++++ b/sound/soc/axera/ax630c-hdmi.c
+@@ -39,6 +39,7 @@
+ 	struct clk *pclk;
+ 	struct reset_control *bus_reset, *core_reset;
+ 	int irq;
++	u32 lane; /* the receive channel the bridge's data line goes to */
+ };
+ 
+ /* ASoC owns dev->driver_data once the card has been registered. */
+@@ -50,7 +51,7 @@
+ static void ax_stop(struct ax_hdmi *hdmi)
+ {
+ 	writel(0, hdmi->base + DMACR);
+-	writel(0x33, hdmi->base + IMR(1));
++	writel(0x33, hdmi->base + IMR(hdmi->lane));
+ 	writel(0, hdmi->base + IRER);
+ 	writel(0, hdmi->base + CER);
+ 	writel(0, hdmi->base + IER);
+@@ -103,10 +104,10 @@
+ 		writel(0, hdmi->base + RER(i));
+ 		writel(0x33, hdmi->base + IMR(i));
+ 	}
+-	/* AX630C's external codec route uses RX1 only. */
+-	writel(2, hdmi->base + RCR(1));
+-	writel(7, hdmi->base + RFCR(1));
+-	writel(1, hdmi->base + RER(1));
++	/* One lane only: with more, the FIFO hands out their samples in turn. */
++	writel(2, hdmi->base + RCR(hdmi->lane));
++	writel(7, hdmi->base + RFCR(hdmi->lane));
++	writel(1, hdmi->base + RER(hdmi->lane));
+ 	writel(0x10, hdmi->base + CCR);
+ 	return 0;
+ }
+@@ -117,7 +118,7 @@
+ 
+ 	writel(1, hdmi->base + RXFFR);
+ 	writel(1, hdmi->base + RXDMA_RESET);
+-	readl(hdmi->base + ROR(1));
++	readl(hdmi->base + ROR(hdmi->lane));
+ 	return 0;
+ }
+ 
+@@ -129,7 +130,7 @@
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
+ 		writel(1, hdmi->base + IER);
+-		writel(0x31, hdmi->base + IMR(1)); /* RX overflow interrupt only */
++		writel(0x31, hdmi->base + IMR(hdmi->lane)); /* RX overflow interrupt only */
+ 		writel(1, hdmi->base + IRER);
+ 		writel(RX_DMA_ENABLE, hdmi->base + DMACR);
+ 		writel(1, hdmi->base + CER);
+@@ -147,7 +148,7 @@
+ 	struct ax_hdmi *hdmi = data;
+ 	struct snd_pcm_substream *substream;
+ 
+-	if (!(readl(hdmi->base + ROR(1)) & 1))
++	if (!(readl(hdmi->base + ROR(hdmi->lane)) & 1))
+ 		return IRQ_NONE;
+ 	substream = READ_ONCE(hdmi->substream);
+ 	if (substream)
+@@ -246,7 +247,12 @@
+ 	u32 route = (3 << 9) | BIT(5);
+ 
+ 	device_property_read_u32(dev, "axera,slave-routing", &route);
+-	if (route & ~GENMASK(10, 5))
++	/* Bit 17: the external codec supplies the clocks. */
++	if (route & ~(BIT(17) | GENMASK(10, 5)))
++		return -EINVAL;
++	hdmi->lane = 1;
++	device_property_read_u32(dev, "axera,rx-lane", &hdmi->lane);
++	if (hdmi->lane > 3)
+ 		return -EINVAL;
+ 	/* Modify only the slave/external-codec route, preserve master/TDM. */
+ 	ret = regmap_update_bits(syscon, 0x3c,

@@ -1,0 +1,33 @@
+From: SecureKVM
+Subject: [PATCH] usb: dwc3: gadget: don't start requests on a stalled endpoint
+
+A virtual CD drive stalls its endpoint to refuse a command, then queues the
+command's status. When the late completion of the transfer before it was
+handled after that, the driver started the status although the endpoint was
+stalled, and threw it away when the computer cleared the stall. The computer
+then waited until it reset USB, which also cut off keyboard and mouse.
+
+Found and measured on the GL-RMQ1 (Linux 6.18, the same change as
+kernel/rmq1/patches/0008); this driver has the same code.
+
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -3879,6 +3879,18 @@
+ 		return no_started_trb;
+ 
+ 	/*
++	 * The endpoint was stalled after this transfer ended but before its
++	 * event was handled. A request queued since then must wait until the
++	 * host clears the stall: ClearFeature(ENDPOINT_HALT) gives back all
++	 * that was started, and e.g. mass storage's status would be lost.
++	 */
++	if (dep->flags & (DWC3_EP_STALL | DWC3_EP_WEDGE)) {
++		if (!list_empty(&dep->pending_list))
++			dep->flags |= DWC3_EP_DELAY_START;
++		goto out;
++	}
++
++	/*
+ 	 * If MISS ISOC happens, we need to do the following three steps
+ 	 * to restart the reqs in the cancelled_list and pending_list
+ 	 * in order.

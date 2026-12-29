@@ -1,0 +1,34 @@
+#!/bin/sh
+# GL-RMQ1: the Wi-Fi client (wpa_supplicant), with the network saved by skvmd
+# (/data/wifi.json) or none; skvmd then controls it over its socket in /run,
+# which only root can open. It runs as user wifi, not as root ("skvmd
+# wifi-run"). Does nothing on devices with Ethernet.
+IF=wlan0
+grep -qx SECUREKVM_BOARD=rmq1 /etc/securekvm-release || exit 0
+
+start() {
+    # Fail closed: no firewall, no network (S30firewall).
+    if [ -e /run/securekvm-firewall-failed ]; then
+        echo "S39wifi: the firewall did not load; Wi-Fi stays off" >&2
+        return 1
+    fi
+    # The driver finds the chip and loads its firmware in the background.
+    n=0
+    until [ -d /sys/class/net/$IF ]; do
+        n=$((n + 1))
+        [ $n -le 20 ] || { echo "S39wifi: no $IF" >&2; return 1; }
+        sleep 1
+    done
+    skvmd wifi-run
+}
+
+stop() {
+    killall wpa_supplicant 2>/dev/null
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+*) echo "usage: $0 start|stop|restart" >&2; exit 1 ;;
+esac

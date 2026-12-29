@@ -8,13 +8,15 @@ import (
 	"image"
 	"os"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
 // A minimal DRM/KMS client: one dumb (CPU-drawn) XRGB8888 buffer shown on
-// the DSI connector. Until it sets the CRTC, the display keeps the boot
+// the DSI connector (RM4PE), or on the display the boot loader left running
+// (RMQ1: the kernel's simpledrm, whose connector has no type). Until it sets the CRTC, the display keeps the boot
 // logo U-Boot drew.
 
 const (
@@ -25,9 +27,12 @@ const (
 	ioctlAddFB        = 0xC01C64AE
 	ioctlCreateDumb   = 0xC02064B2
 	ioctlMapDumb      = 0xC01064B3
+	ioctlDirtyFB      = 0xC01864B1
+	ioctlCloseFB      = 0xC00864D0
+	ioctlSetMaster    = 0x641E
 
-	connectorDSI = 16
-	connected    = 1
+	connectorUnknown = 0
+	connectorDSI     = 16
 )
 
 type modeInfo struct {
@@ -75,6 +80,12 @@ type setCrtc struct {
 	Mode                                                      modeInfo
 }
 
+// dirtyFB (no rectangles): the whole framebuffer changed.
+type dirtyFB struct {
+	FbID, Flags, Color, NumClips uint32
+	ClipsPtr                     uint64
+}
+
 func ioctl(fd uintptr, req uintptr, arg unsafe.Pointer) error {
 	for {
 		_, _, e := unix.Syscall(unix.SYS_IOCTL, fd, req, uintptr(arg))
@@ -106,6 +117,9 @@ type Display struct {
 	conn  uint32
 	mode  modeInfo
 	shown bool
+	flush bool // simpledrm shows a copy, made when it is told to
+	wait  bool // for another program that is showing something
+	kept  bool // see Keep
 }
 
 // Open finds the DSI connector on /dev/dri/card* and makes a framebuffer
@@ -153,7 +167,7 @@ func setup(f *os.File) (*Display, error) {
 		if err := ioctl(fd, ioctlGetConnector, unsafe.Pointer(&c)); err != nil {
 			continue
 		}
-		if c.ConnectorType != connectorDSI || c.CountModes == 0 {
+		if c.ConnectorType != connectorDSI && c.ConnectorType != connectorUnknown || c.CountModes == 0 {
 			continue
 		}
 		modes := make([]modeInfo, c.CountModes)
@@ -189,7 +203,11 @@ func setup(f *os.File) (*Display, error) {
 		if crtc == 0 {
 			return nil, errors.New("drm: no CRTC for the DSI connector")
 		}
-		return newFB(f, id, crtc, modes[0])
+		d, err := newFB(f, id, crtc, modes[0])
+		if err == nil {
+			d.flush = c.ConnectorType == connectorUnknown
+		}
+		return d, err
 	}
 	return nil, errors.New("no DSI display")
 }
@@ -232,17 +250,54 @@ func (d *Display) Show(img *image.RGBA) error {
 		}
 	}
 	if d.shown {
+		if d.flush {
+			if err := ioctl(d.f.Fd(), ioctlDirtyFB, unsafe.Pointer(&dirtyFB{FbID: d.fb})); err != nil {
+				return fmt.Errorf("drm update: %w", err)
+			}
+		}
 		return nil
 	}
 	conns := []uint32{d.conn}
 	sc := setCrtc{SetConnectorsPtr: ptr(conns), CountConnectors: 1, CrtcID: d.crtc, FbID: d.fb, ModeValid: 1, Mode: d.mode}
 	err := ioctl(d.f.Fd(), ioctlSetCrtc, unsafe.Pointer(&sc))
+	// Another program was just showing something (ShowOnce) when this one
+	// opened the display: take over once it is done.
+	for i := 0; errors.Is(err, unix.EACCES) && i < 20; i++ {
+		if ioctl(d.f.Fd(), ioctlSetMaster, nil) == nil {
+			err = ioctl(d.f.Fd(), ioctlSetCrtc, unsafe.Pointer(&sc))
+			break
+		}
+		if !d.wait {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	runtime.KeepAlive(conns)
 	if err != nil {
 		return fmt.Errorf("drm set crtc: %w", err)
 	}
 	d.shown = true
 	return nil
+}
+
+// Keep leaves what is on the screen there when this program ends; otherwise
+// the kernel turns the display off (black) then.
+func (d *Display) Keep() error {
+	if !d.shown || d.kept {
+		return nil
+	}
+	if err := ioctl(d.f.Fd(), ioctlCloseFB, unsafe.Pointer(&[2]uint32{d.fb, 0})); err != nil {
+		return fmt.Errorf("drm close framebuffer: %w", err)
+	}
+	d.kept = true
+	return nil
+}
+
+// Close gives the display back.
+func (d *Display) Close() error {
+	_ = unix.Munmap(d.buf)
+	d.buf = nil
+	return d.f.Close()
 }
 
 // Restart turns the display pipeline off and on again (CRTC off, then the

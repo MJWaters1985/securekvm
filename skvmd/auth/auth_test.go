@@ -130,35 +130,128 @@ func TestChangePassword(t *testing.T) {
 	}
 }
 
-func TestAliveDoesNotRefresh(t *testing.T) {
+func TestIdle(t *testing.T) {
 	a, now := newAuth(t, "correct horse battery")
-	tok, err := a.Login("1.2.3.4", "correct horse battery", "")
-	if err != nil {
-		t.Fatal(err)
+	login := func() string {
+		t.Helper()
+		tok, err := a.Login("1.2.3.4", "correct horse battery", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
 	}
-	if !a.Alive(tok) || a.Alive("") || a.Alive(tok[:63]+"x") {
-		t.Fatal("Alive wrong for live, empty or altered token")
+	tok := login()
+	if !a.Valid(tok) || a.Valid("") || a.Valid(tok[:63]+"x") {
+		t.Fatal("Valid wrong for live, empty or altered token")
 	}
-	// Checking an open stream every few seconds must not keep the session
-	// from idling out.
+	// What a page asks every few seconds must not keep the session alive.
 	for i := 0; i < 31; i++ {
+		if left := a.Remaining(tok); left != time.Duration(30-i)*time.Minute {
+			t.Fatalf("%v left after %d minutes", left, i)
+		}
 		*now = now.Add(time.Minute)
-		a.Alive(tok)
-	}
-	if a.Alive(tok) {
-		t.Fatal("Alive kept the session from idling out")
-	}
-	tok, _ = a.Login("1.2.3.4", "correct horse battery", "")
-	a.Logout(tok)
-	if a.Alive(tok) {
-		t.Fatal("alive after logout")
-	}
-	tok, _ = a.Login("1.2.3.4", "correct horse battery", "")
-	for i := 0; i < 13; i++ { // active use, past the absolute limit
-		*now = now.Add(time.Hour - time.Minute)
 		a.Valid(tok)
 	}
-	if a.Alive(tok) {
-		t.Fatal("alive past the absolute timeout")
+	if a.Valid(tok) || a.Remaining(tok) != 0 {
+		t.Fatal("asking kept the session from idling out")
+	}
+	// It stays out, but an image it attached goes on.
+	a.Touch(tok)
+	if a.Valid(tok) {
+		t.Fatal("activity brought an idled session back")
+	}
+	if err := a.SetIdleMinutes(720); err != nil || a.Valid(tok) {
+		t.Fatal("a longer idle time brought an idled session back", err)
+	}
+	if !a.Attached(tok) {
+		t.Fatal("an attached image ended with the idle time")
+	}
+	*now = now.Add(12 * time.Hour)
+	if a.Attached(tok) {
+		t.Fatal("an attached image outlived the longest session")
+	}
+	tok = login()
+	a.Logout(tok)
+	if a.Valid(tok) || a.Attached(tok) {
+		t.Fatal("alive after logout")
+	}
+	tok = login()
+	if err := a.ChangePassword("1.2.3.4", "correct horse battery", "", "another long password", ""); err != nil {
+		t.Fatal(err)
+	}
+	if a.Valid(tok) || a.Attached(tok) {
+		t.Fatal("alive after a password change")
+	}
+}
+
+func TestLongestSession(t *testing.T) {
+	a, now := newAuth(t, "correct horse battery")
+	tok, _ := a.Login("1.2.3.4", "correct horse battery", "")
+	for i := 0; i < 25; i++ { // active use, past the longest time
+		*now = now.Add(29 * time.Minute)
+		a.Touch(tok)
+		if live := a.Valid(tok); live != (i < 24) {
+			t.Fatalf("after %d minutes: %v", (i+1)*29, live)
+		}
+	}
+}
+
+func TestIdleSetting(t *testing.T) {
+	a, now := newAuth(t, "correct horse battery")
+	if a.IdleMinutes() != 30 {
+		t.Fatalf("default %d", a.IdleMinutes())
+	}
+	for _, n := range []int{-1, 0, 1, 31, 721, 1 << 30} {
+		if a.SetIdleMinutes(n) == nil {
+			t.Errorf("%d accepted", n)
+		}
+	}
+	tok, _ := a.Login("1.2.3.4", "correct horse battery", "")
+	*now = now.Add(6 * time.Minute)
+	if err := a.SetIdleMinutes(5); err != nil {
+		t.Fatal(err)
+	}
+	if a.Valid(tok) {
+		t.Error("a shorter time doesn't hold for an open session")
+	}
+	b, err := Load(a.path)
+	if err != nil || b.IdleMinutes() != 5 {
+		t.Fatalf("not saved: %d, %v", b.IdleMinutes(), err)
+	}
+	for _, bad := range []string{"", "x", "0", "7", "-30"} {
+		if err := os.WriteFile(a.idlePath(), []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := Load(a.path); b.IdleMinutes() != 30 {
+			t.Errorf("%q: %d minutes", bad, b.IdleMinutes())
+		}
+	}
+}
+
+func TestDropOldest(t *testing.T) {
+	a, now := newAuth(t, "correct horse battery")
+	login := func() string {
+		t.Helper()
+		tok, err := a.Login("1.2.3.4", "correct horse battery", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		*now = now.Add(time.Second)
+		return tok
+	}
+	used := login() // the oldest, but in use
+	var idle []string
+	for len(idle) < maxSessions-1 {
+		idle = append(idle, login())
+	}
+	*now = now.Add(29 * time.Minute)
+	a.Touch(used)
+	*now = now.Add(29 * time.Minute)
+	last := login()
+	if !a.Valid(used) || !a.Valid(last) {
+		t.Fatal("a session in use was dropped before one that idled out")
+	}
+	if a.Attached(idle[0]) || !a.Attached(idle[1]) {
+		t.Fatal("not the oldest idle session was dropped")
 	}
 }

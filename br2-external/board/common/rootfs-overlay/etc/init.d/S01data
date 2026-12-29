@@ -1,6 +1,6 @@
 #!/bin/sh
-# Mount the persistent data area. Phase 1 test layout: a securekvm/ directory on
-# the stock 'userdata' partition, so the stock system's files stay untouched.
+# Mount the persistent data area: a securekvm/ directory on the stock
+# 'userdata' partition (GL-RMQ1: a flash volume of its own), so the stock system's files stay untouched.
 part_by_name() {
     for u in /sys/class/block/*/uevent; do
         grep -qx "PARTNAME=$1" "$u" && { echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"; return 0; }
@@ -9,13 +9,18 @@ part_by_name() {
 }
 case "$1" in
 start)
-    dev=$(part_by_name userdata) || { echo "S01data: no userdata partition"; exit 1; }
-    mkdir -p /run/userdata
-    mount -t ext4 -o nosuid,nodev,noexec "$dev" /run/userdata || exit 1
-    mkdir -p /run/userdata/securekvm
-    chmod 700 /run/userdata/securekvm
-    mount --bind /run/userdata/securekvm /data
-    mount -o remount,bind,nosuid,nodev,noexec /data
+    if grep -qx SECUREKVM_BOARD=rmq1 /etc/securekvm-release; then
+        # Raw flash: a volume of our own, made by the installer.
+        mount -t ubifs -o nosuid,nodev,noexec ubi0:skvm_data /data || exit 1
+    else
+        dev=$(part_by_name userdata) || { echo "S01data: no userdata partition"; exit 1; }
+        mkdir -p /run/userdata
+        mount -t ext4 -o nosuid,nodev,noexec "$dev" /run/userdata || exit 1
+        mkdir -p /run/userdata/securekvm
+        chmod 700 /run/userdata/securekvm
+        mount --bind /run/userdata/securekvm /data
+        mount -o remount,bind,nosuid,nodev,noexec /data
+    fi
     mkdir -p /data/dropbear
     # /data is traversable but not listable; each service gets its own
     # private directory (chrony runs unprivileged as user chrony).
@@ -29,7 +34,8 @@ start)
     chmod 700 /data/skvmd
     # Virtual-media images: the 'media' partition (exFAT on GL's layout,
     # shared with the stock firmware's images). Owned by the web service
-    # (uploads), nothing executable; privd presents them over USB.
+    # (uploads), nothing executable; privd presents them over USB. The
+    # GL-RMQ1 has none: its virtual media streams from the browser.
     if mdev=$(part_by_name media); then
         mkdir -p /run/vmedia
         o="nosuid,nodev,noexec,noatime,uid=$(id -u skvm),gid=$(id -g skvm),fmask=0177,dmask=0077"

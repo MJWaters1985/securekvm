@@ -1,5 +1,6 @@
 'use strict';
-// Virtual media: upload (with progress), list, delete, attach and detach.
+// Virtual media: upload (with progress), list, delete, attach and detach;
+// or, on devices without storage, images that stay on this computer.
 // Uses $, api, call, show, stopViewer from app.js and settings.js.
 
 let vmXHR = null;
@@ -13,11 +14,27 @@ function fmtBytes(n) {
 }
 
 async function loadMedia() {
-  const r = await api('/api/media');
-  if (r.status === 401) { stopViewer(); show('login'); return; }
-  if (!r.ok) return;
-  const m = await r.json();
+  clearTimeout(vmPoll);
+  let m;
+  try {
+    const r = await api('/api/media');
+    if (r.status === 401) { stopViewer(); show('login'); return; }
+    if (!r.ok) throw new Error('status ' + r.status);
+    m = await r.json();
+  } catch (e) {
+    // Which of the two forms belongs here is not known until the KVM answers.
+    $('vm-loading').textContent = 'The KVM is not answering. Trying again…';
+    $('vm-loading').hidden = false;
+    clearTimeout(vmPoll);
+    if (location.hash === '#settings/media' || vmWorker) vmPoll = setTimeout(loadMedia, 3000);
+    return;
+  }
+  $('vm-loading').hidden = true;
+  $('vm-stream').hidden = !m.streaming;
+  $('vm-stored').hidden = m.streaming;
   $('vm-unavailable').hidden = m.available;
+  $('vm-stream-file').disabled = !m.available;
+  if (m.streaming) { showStream(m.stream, m.available); return; }
   const sp = m.space;
   kv($('vm-status'), [
     ['Attached', m.attached ? m.attached + (m.attached.toLowerCase().endsWith('.iso') ? ' (CD/DVD, read-only)' : ' (USB disk, read-only)') : 'nothing'],
@@ -121,9 +138,63 @@ function uploadMedia() {
   xhr.send(f); // streamed from disk, not read into memory
 }
 
+// ---- images that stay on this computer (devices without storage) ----
+
+let vmWorker = null; // set while this page provides an image
+let vmPoll = null;
+let vmSeen = null; // { bytes, time } at the last poll, for the speed
+
+function showStream(st, available) {
+  const now = Date.now();
+  let speed = '';
+  if (st && vmSeen && now > vmSeen.time && st.fetched >= vmSeen.bytes) {
+    speed = fmtBytes((st.fetched - vmSeen.bytes) * 1000 / (now - vmSeen.time)) + '/s';
+  }
+  vmSeen = st ? { bytes: st.fetched, time: now } : null;
+  kv($('vm-status'), [
+    ['Attached', st ? st.name + (st.cdrom ? ' (CD/DVD, read-only)' : ' (USB disk, read-only)') : 'nothing'],
+    ['Size', st ? fmtBytes(st.size) : ''],
+    ['Read so far', st ? fmtBytes(st.fetched) + (speed ? ' · ' + speed : '') : ''],
+    ['Provided by', !st ? '' : !st.connected ? 'a browser that is not answering' : vmWorker ? 'this page' : 'another page'],
+  ]);
+  $('vm-detach').hidden = !st;
+  $('vm-stream-start').disabled = !available || !!st || !!vmWorker;
+  clearTimeout(vmPoll);
+  if (st) vmPoll = setTimeout(loadMedia, 2000);
+}
+
+function endStream(msg) {
+  if (vmWorker) vmWorker.terminate();
+  vmWorker = null;
+  $('vm-stream-msg').textContent = msg;
+  loadMedia();
+}
+
+function streamMedia() {
+  const f = $('vm-stream-file').files[0];
+  if (!f) { $('vm-stream-msg').textContent = 'Choose a file first.'; return; }
+  const w = new Worker('/media-worker.js');
+  vmWorker = w;
+  $('vm-stream-start').disabled = true;
+  $('vm-stream-msg').textContent = 'Attaching…';
+  w.onmessage = (e) => {
+    if (vmWorker !== w) return;
+    const m = e.data;
+    if (m.state === 'attached') { $('vm-stream-msg').textContent = 'Attached. Keep this page open.'; loadMedia(); }
+    if (m.state === 'reconnecting') $('vm-stream-msg').textContent = 'Connection lost, reconnecting…';
+    if (m.state === 'ended') endStream(m.error || 'Detached.');
+  };
+  w.onerror = () => { if (vmWorker === w) endStream('The page could not read the file.'); };
+  // Names on the KVM are plain ASCII; the file itself keeps its name.
+  const name = f.name.replace(/[^A-Za-z0-9 ._+()[\]-]/g, '_').replace(/\.{2,}/g, '.').replace(/^[ .]+/, '_').slice(-200);
+  w.postMessage({ file: f, name });
+}
+
+$('vm-stream-start').addEventListener('click', streamMedia);
+
 $('vm-upload').addEventListener('click', uploadMedia);
 $('vm-cancel').addEventListener('click', () => { if (vmXHR) vmXHR.abort(); });
 $('vm-detach').addEventListener('click', detachMedia);
 window.addEventListener('beforeunload', (e) => {
-  if (vmXHR) { e.preventDefault(); e.returnValue = ''; }
+  if (vmXHR || vmWorker) { e.preventDefault(); e.returnValue = ''; }
 });

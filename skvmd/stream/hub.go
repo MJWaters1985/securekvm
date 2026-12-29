@@ -58,8 +58,8 @@ const AudioFrame = 20 * time.Millisecond
 
 const opusFmtp = "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1"
 
-// H.264 Constrained Baseline, level 4.2, as produced by the encoder.
-const h264Fmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e02a"
+// H.264 as produced by the encoder (profile_*.go).
+const h264Fmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=" + h264Profile
 
 // MaxViewers bounds concurrent WebRTC sessions.
 const MaxViewers = 4

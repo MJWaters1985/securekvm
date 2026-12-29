@@ -1,0 +1,41 @@
+diff --git a/drivers/mmc/host/sdhci-cadence.c b/drivers/mmc/host/sdhci-cadence.c
+index b0dca4fda..4c87a4a03 100644
+--- a/drivers/mmc/host/sdhci-cadence.c
++++ b/drivers/mmc/host/sdhci-cadence.c
+@@ -541,6 +541,26 @@ static int sdhci_axera_deassert(struct device *dev, const char *name)
+ 	return 0;
+ }
+ 
++/*
++ * The pads' receivers must match their supply. A board can wire it to 1.8 V
++ * for good (an SDIO Wi-Fi chip), whatever the core calls the signal voltage:
++ * go by the detector, as the vendor's bootloader does. The wait covers a
++ * supply on its way back up to 3.3 V.
++ */
++static void sdhci_axera_sd_pad_idle(struct sdhci_cdns_priv *priv)
++{
++	u32 val;
++
++	if (readl_poll_timeout(priv->axera_sd_pad + SDHCI_AXERA_SD_PAD_VDET,
++			       val, val & SDHCI_AXERA_SD_PAD_VDET_330,
++			       100, 20000))
++		writel(SDHCI_AXERA_SD_PAD_180,
++		       priv->axera_sd_pad + SDHCI_AXERA_SD_PAD_SET);
++	else
++		writel(SDHCI_AXERA_SD_PAD_180,
++		       priv->axera_sd_pad + SDHCI_AXERA_SD_PAD_CLR);
++}
++
+ static int sdhci_axera_sd_voltage_switch(struct mmc_host *mmc,
+ 					struct mmc_ios *ios)
+ {
+@@ -559,8 +579,7 @@ static int sdhci_axera_sd_voltage_switch(struct mmc_host *mmc,
+ 
+ 	/* Also restore the pads on initial power-up and failed CMD11 recovery. */
+ 	if (ios->signal_voltage == MMC_SIGNAL_VOLTAGE_330) {
+-		writel(SDHCI_AXERA_SD_PAD_180,
+-		       priv->axera_sd_pad + SDHCI_AXERA_SD_PAD_CLR);
++		sdhci_axera_sd_pad_idle(priv);
+ 		return 0;
+ 	}
+ 

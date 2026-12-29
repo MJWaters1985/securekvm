@@ -194,8 +194,21 @@ func TestSSHAuthLockout(t *testing.T) {
 	if len(st.Keys) != 1 || st.Keys[0].Comment != "b" {
 		t.Fatalf("after removing a key: %+v", st)
 	}
+	if err := SetSSHEnabled(true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := RemoveSSHKey(st.Keys[0].Fingerprint); err == nil {
-		t.Fatal("removed the last key while key-only")
+		t.Fatal("removed the last key while SSH is on and key-only")
+	}
+	// With SSH off it can go, and then SSH can't be turned on.
+	if err := SetSSHEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveSSHKey(st.Keys[0].Fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSSHEnabled(true); err == nil {
+		t.Fatal("SSH turned on without a key")
 	}
 }
 
@@ -239,5 +252,40 @@ func TestSSHOnOff(t *testing.T) {
 	os.Remove(sshServiceFile)
 	if !SSH().Enabled {
 		t.Fatal("dev image default ignored")
+	}
+}
+
+// TestCheckSSHAuth: what can't work is refused before anyone is asked to
+// confirm it on the device, and nothing is changed by asking.
+func TestCheckSSHAuth(t *testing.T) {
+	old := []string{rootPasswordFile, sshPasswordFlag, customKeysFile, imageKeysFile}
+	defer func() {
+		rootPasswordFile, sshPasswordFlag, customKeysFile, imageKeysFile = old[0], old[1], old[2], old[3]
+	}()
+	dir := t.TempDir()
+	rootPasswordFile, sshPasswordFlag = filepath.Join(dir, "pw"), filepath.Join(dir, "flag")
+	customKeysFile, imageKeysFile = filepath.Join(dir, "keys"), filepath.Join(dir, "image-keys")
+	check := func(password, pubkey, ok bool) {
+		t.Helper()
+		if err := CheckSSHAuth(password, pubkey); (err == nil) != ok {
+			t.Errorf("password %v, keys %v: %v", password, pubkey, err)
+		}
+	}
+	check(false, false, false)
+	check(false, true, false) // no key yet
+	check(true, true, false)  // no root password yet
+	if err := os.WriteFile(rootPasswordFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(true, true, true)
+	check(true, false, true)
+	check(false, true, false)
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test\n"
+	if err := os.WriteFile(customKeysFile, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true, true)
+	if exists(sshPasswordFlag) {
+		t.Error("checking changed a setting")
 	}
 }

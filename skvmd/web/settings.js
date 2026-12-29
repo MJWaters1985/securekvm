@@ -35,7 +35,9 @@ function waitConfirm(st, msgEl) {
   const dlg = $('confirm-dlg');
   $('confirm-dlg-summary').textContent = st.summary;
   const hold = !!current?.button?.present; // the RM4PE's front button
-  $('confirm-dlg-press').hidden = hold || !!st.pin;
+  const touch = !!current?.wifi?.touch; // the RMQ1's screen
+  $('confirm-dlg-press').hidden = hold || touch || !!st.pin;
+  $('confirm-dlg-touch').hidden = !touch || !!st.pin;
   $('confirm-dlg-hold').hidden = !hold || !!st.pin;
   $('confirm-dlg-pin').hidden = !st.pin;
   $('confirm-dlg-why').hidden = !!st.pin;
@@ -116,9 +118,9 @@ async function openSettings() {
   for (const a of document.querySelectorAll('.settings-nav a')) a.classList.toggle('active', a.dataset.sec === sec);
   for (const p of document.querySelectorAll('[data-panel]')) p.hidden = p.dataset.panel !== (SECTIONS.includes(sec) ? sec : 'network');
   $('setup-banner').hidden = !(sessionStorage.getItem('skvm-setup') && sec === 'network');
+  if (sec === 'media') loadMedia(); // needs nothing from the other settings
   await loadSettings();
   if (sec === 'audit') await loadAudit();
-  if (sec === 'media') await loadMedia();
   if (sec === 'about') await loadAbout();
 }
 
@@ -129,19 +131,30 @@ async function loadSettings() {
   current = await r.json();
   deviceTZ = current.time.timezone || 'UTC';
   setComputerNames(current.names); // switch.js
-  renderNetwork(current.network);
-  renderTime(current.time);
-  renderSecurity(current.security);
-  renderSystem(current.system);
-  renderFirmware(current.system, current.firmware);
-  renderVideo(current.video);
-  $('led-row').hidden = !current.led.present;
-  $('led-enabled').checked = current.led.enabled;
-  renderNames();
-  $('button-row').hidden = !current.button.present;
-  $('button-switch').checked = current.button.switch;
-  renderLock();
-  renderScreen(current.screen);
+  // One section that fails must not leave the others (such as updates) empty.
+  for (const render of [
+    () => renderNetwork(current.network),
+    () => renderWifi(current.wifi),
+    () => renderTime(current.time),
+    () => renderSecurity(current.security),
+    () => renderIdle(),
+    () => renderSystem(current.system),
+    () => renderFirmware(current.system, current.firmware),
+    () => renderVideo(current.video),
+    () => {
+      $('led-row').hidden = !current.led.present;
+      $('led-enabled').checked = current.led.enabled;
+    },
+    renderNames,
+    () => {
+      $('button-row').hidden = !current.button.present;
+      $('button-switch').checked = current.button.switch;
+    },
+    renderLock,
+    () => renderScreen(current.screen),
+  ]) {
+    try { render(); } catch (e) { console.error(e); }
+  }
 }
 
 $('reset-form').addEventListener('submit', async (e) => {
@@ -205,6 +218,29 @@ $('button-switch').addEventListener('change', async (e) => {
     $('button-msg').textContent = on ? 'On.' : 'Off.';
   } else {
     e.target.checked = !on;
+  }
+});
+
+// ---- automatic logout ----
+
+function renderIdle() {
+  const { idleMinutes, idleChoices } = current.security;
+  $('idle-minutes').replaceChildren(...(idleChoices || []).map((m) => {
+    const o = document.createElement('option');
+    o.value = m;
+    o.textContent = m < 60 ? `After ${m} minutes` : m === 60 ? 'After 1 hour' : `After ${m / 60} hours`;
+    return o;
+  }));
+  $('idle-minutes').value = idleMinutes;
+}
+
+$('idle-minutes').addEventListener('change', async (e) => {
+  const minutes = Number(e.target.value);
+  if (await call('/api/settings/session', { minutes }, $('idle-msg'))) {
+    current.security.idleMinutes = minutes;
+    $('idle-msg').textContent = 'Saved.';
+  } else {
+    e.target.value = current.security.idleMinutes;
   }
 });
 
@@ -327,6 +363,9 @@ function renderScreen(s) {
   fillSelect($('screen-date'), s.date_formats, c.date_format);
   $('screen-brightness').value = c.brightness;
   $('screen-brightness-out').textContent = brightnessText(c.brightness);
+  $('screen-rotation').value = String(c.rotation || 0);
+  $('screen-off').value = String(c.off_after || 0);
+  for (const id of ['rotation', 'rotation-label', 'off', 'off-label', 'off-hint']) $(`screen-${id}`).hidden = !s.round;
   $('screen-dim').tBodies[0].replaceChildren(...(c.dim || []).map(dimRow));
   updateDimAdd();
   renderScreenController(s.controller);
@@ -353,6 +392,22 @@ $('screen-add').addEventListener('click', () => {
   $('screen-dim').tBodies[0].append(dimRow({ from: '22:00', to: '07:00', level: 10 }));
   updateDimAdd();
 });
+// The round screen's rotation and timeout apply as soon as they are chosen, as
+// on the device. The other fields wait for Save, so everything else is sent
+// as it is saved now, not as it is on the page.
+for (const [id, field] of [['screen-rotation', 'rotation'], ['screen-off', 'off_after']]) {
+  $(id).addEventListener('change', async () => {
+    const value = Number($(id).value);
+    const msg = $('screen-now-msg');
+    const r = await api('/api/settings');
+    const saved = r.ok ? (await r.json()).screen.config : current.screen.config;
+    if (await call('/api/settings/screen', { ...saved, [field]: value }, msg)) {
+      msg.textContent = 'Saved.';
+    } else {
+      $(id).value = String(saved[field] || 0);
+    }
+  });
+}
 $('screen-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const dim = [...$('screen-dim').tBodies[0].rows].map((tr) => ({
@@ -364,6 +419,8 @@ $('screen-form').addEventListener('submit', async (e) => {
     time_format: $('screen-time').value,
     date_format: $('screen-date').value,
     brightness: Number($('screen-brightness').value),
+    rotation: Number($('screen-rotation').value),
+    off_after: Number($('screen-off').value),
     dim,
   };
   if (await call('/api/settings/screen', body, $('screen-msg'))) {
@@ -495,6 +552,137 @@ function netModeChanged() {
     ? 'Required for a static address.'
     : 'Optional: replaces the DNS servers the DHCP server hands out.';
 }
+
+// ---- Wi-Fi (RMQ1) ----
+
+const HIDDEN_NET = 'hidden';
+let wifiNets = null; // the last scan
+let wifiTimer = null;
+let wifiPoll = null;
+
+function wifiChoice() {
+  const v = $('wifi-net').value;
+  if (v === HIDDEN_NET) return { hidden: true, security: $('wifi-security').value };
+  return v === '' ? null : wifiNets[Number(v)];
+}
+
+function wifiChoiceChanged() {
+  const c = wifiChoice();
+  for (const el of document.querySelectorAll('.wifi-hidden-only')) el.hidden = !c?.hidden;
+  $('wifi-name').required = !!c?.hidden;
+  const pw = c?.security === 'wpa2' || c?.security === 'wpa3';
+  for (const el of document.querySelectorAll('.wifi-pw-only')) el.hidden = !pw;
+  $('wifi-pw').required = pw;
+}
+
+function renderWifiList() {
+  const opt = (value, text, disabled) => {
+    const o = document.createElement('option');
+    o.value = value;
+    o.textContent = text;
+    o.disabled = !!disabled;
+    return o;
+  };
+  const kinds = { open: 'open', owe: 'open, encrypted', wpa3: 'WPA3', wpa2: 'WPA2', unsupported: 'not supported' };
+  $('wifi-net').replaceChildren(
+    opt('', wifiNets ? (wifiNets.length ? 'Choose a network' : 'No networks found') : 'Scan to list networks'),
+    ...(wifiNets || []).map((n, i) => opt(String(i), `${n.name} (${kinds[n.security]}, signal ${n.bars} of 4)`,
+      n.security === 'unsupported')),
+    opt(HIDDEN_NET, 'Hidden network…'));
+  wifiChoiceChanged();
+}
+
+function renderWifi(w) {
+  $('wifi-section').hidden = !w.present;
+  if (!w.present) return;
+  if (!$('wifi-net').options.length) renderWifiList();
+  let text = w.connected ? `Connected to ${w.name}` + (w.bars ? `, signal ${w.bars} of 4.` : '.') : 'Not connected.';
+  if (w.joining) text = `Joining ${w.joining}…`;
+  else if (w.saved && w.saved !== w.name && !w.trial) text += ` Saved network: ${w.saved}.`;
+  if (w.error) text += ` Last problem: ${w.error}.`;
+  $('wifi-state').textContent = text;
+  if (document.activeElement !== $('wifi-country') && !$('wifi-form').dataset.dirty) $('wifi-country').value = w.country || '';
+  clearInterval(wifiTimer);
+  $('wifi-banner').hidden = !w.trial;
+  if (w.trial) {
+    const deadline = new Date(w.deadline);
+    const tick = () => {
+      const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+      $('wifi-banner-text').textContent = `The KVM is trying the Wi-Fi network ${w.trial}. Keep it within ${left} s, or the previous network comes back.`;
+      if (left === 0) { clearInterval(wifiTimer); setTimeout(loadSettings, 3000); }
+    };
+    tick();
+    wifiTimer = setInterval(tick, 1000);
+  }
+  // While it joins, follow it as far as this browser can still reach it.
+  clearTimeout(wifiPoll);
+  if (w.joining) wifiPoll = setTimeout(pollWifi, 2000);
+}
+
+async function pollWifi() {
+  if (!current?.wifi?.joining) return;
+  try {
+    const r = await api('/api/settings/wifi', { signal: AbortSignal.timeout(4000) });
+    if (r.status === 401) { stopViewer(); show('login'); return; }
+    if (r.ok) {
+      current.wifi = await r.json();
+      if (!current.wifi.joining) $('wifi-msg').textContent = current.wifi.trial ? '' : 'Not joined; nothing was changed.';
+      renderWifi(current.wifi);
+      return;
+    }
+  } catch { /* the device is changing networks */ }
+  wifiPoll = setTimeout(pollWifi, 2000);
+}
+
+$('wifi-net').addEventListener('change', wifiChoiceChanged);
+$('wifi-security').addEventListener('change', wifiChoiceChanged);
+$('wifi-form').addEventListener('input', () => { $('wifi-form').dataset.dirty = '1'; });
+
+$('wifi-scan').addEventListener('click', async () => {
+  $('wifi-scan').disabled = true;
+  try {
+    const res = await call('/api/settings/wifi/scan', {}, $('wifi-msg'));
+    if (res) { wifiNets = res.networks || []; renderWifiList(); }
+  } finally {
+    $('wifi-scan').disabled = false;
+  }
+});
+
+$('wifi-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const c = wifiChoice();
+  if (!c) { $('wifi-msg').textContent = 'Choose a network first.'; return; }
+  const pw = c.security === 'wpa2' || c.security === 'wpa3';
+  const name = c.hidden ? $('wifi-name').value : c.name;
+  const body = {
+    ssid: c.hidden ? btoa(String.fromCharCode(...new TextEncoder().encode(name))) : c.ssid,
+    security: c.security,
+    hidden: !!c.hidden,
+    country: $('wifi-country').value.trim().toUpperCase(),
+  };
+  if (pw) body.password = $('wifi-pw').value;
+  if (c.security === 'open' &&
+      !window.confirm(`${name} has no password: others nearby can see which devices the KVM talks to. Join it?`)) return;
+  if (!await call('/api/settings/wifi', body, $('wifi-msg'))) return;
+  $('wifi-pw').value = '';
+  delete $('wifi-form').dataset.dirty;
+  $('wifi-msg').textContent = 'If the KVM gets a new address, its screen shows it: open it there, log in and keep the network.';
+  current.wifi = { ...current.wifi, joining: name, trial: '', error: '' };
+  renderWifi(current.wifi);
+});
+
+$('wifi-confirm').addEventListener('click', async () => {
+  if (await call('/api/settings/wifi/confirm', {}, $('wifi-msg'))) {
+    await loadSettings();
+    $('wifi-msg').textContent = 'Network saved.';
+  }
+});
+$('wifi-revert').addEventListener('click', async () => {
+  if (await call('/api/settings/wifi/revert', {}, $('wifi-msg'))) {
+    $('wifi-msg').textContent = 'Going back to the previous network…';
+    setTimeout(loadSettings, 5000);
+  }
+});
 
 function renderNetBanner(deadline) {
   if (netTimer) { clearInterval(netTimer); netTimer = null; }
@@ -664,7 +852,7 @@ function renderSecurity(s) {
   for (const el of document.querySelectorAll('.totp-only')) el.hidden = !s.totp;
   for (const id of ['pw-code', 'ssh-auth-code', 'root-code', 'reset-code']) $(id).required = s.totp;
 
-  const ssh = s.ssh;
+  const ssh = { ...s.ssh, keys: s.ssh.keys || [] };
   kv($('ssh-info'), [
     ['SSH', ssh.enabled ? 'on (port 22 open)' : 'off'],
     ['Public key login', ssh.pubkeyAuth ? `on (${ssh.keys.length} key${ssh.keys.length === 1 ? '' : 's'})` : 'off'],
@@ -820,7 +1008,7 @@ $('ssh-auth-form').addEventListener('submit', async (e) => {
   $('ssh-auth-code').value = '';
   if (!res) return;
   delete $('ssh-auth-form').dataset.dirty;
-  $('ssh-auth-msg').textContent = !body.enabled ? 'SSH is off.' : 'SSH is on and accepts: ' +
+  $('ssh-auth-msg').textContent = !body.enabled ? ['SSH is off.', res.note].filter(Boolean).join(' ') : 'SSH is on and accepts: ' +
     [body.keyLogin && 'public keys', body.passwordLogin && 'the root password'].filter(Boolean).join(' and ') + '.';
   loadSettings();
 });

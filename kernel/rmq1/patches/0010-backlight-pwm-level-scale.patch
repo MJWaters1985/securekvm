@@ -1,0 +1,26 @@
+diff --git a/drivers/video/backlight/pwm_bl.c b/drivers/video/backlight/pwm_bl.c
+index 237d3d3f3..7d9e20c4b 100644
+--- a/drivers/video/backlight/pwm_bl.c
++++ b/drivers/video/backlight/pwm_bl.c
+@@ -446,6 +446,7 @@ static int pwm_backlight_probe(struct platform_device *pdev)
+ 	struct pwm_bl_data *pb;
+ 	struct pwm_state state;
+ 	unsigned int i;
++	u32 scale;
+ 	int ret;
+ 
+ 	if (!data) {
+@@ -579,6 +580,13 @@ static int pwm_backlight_probe(struct platform_device *pdev)
+ 		pb->scale = data->max_brightness;
+ 	}
+ 
++	/*
++	 * A scale above the highest level: full brightness is then less than
++	 * the whole period, for a light that must not be driven harder.
++	 */
++	if (!device_property_read_u32(&pdev->dev, "securekvm,level-scale", &scale))
++		pb->scale = max(pb->scale, scale);
++
+ 	pb->lth_brightness = data->lth_brightness * (div_u64(state.period,
+ 				pb->scale));
+ 

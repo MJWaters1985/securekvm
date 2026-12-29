@@ -1,0 +1,4 @@
+# Number of the GL-RMQ1's start program (skvmd/cmd/starter). A device refuses a
+# start program with a lower number than its own (see keys/README.md). Raise it
+# in every release whose start program should replace the installed ones.
+2

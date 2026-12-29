@@ -15,6 +15,7 @@ ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 TZ=UTC
 # that is the cross-compiler's package; on ARM64 the kernel compiler is the
 # native one (the same GCC 14.2.0-19 source), whose headers are
 # gcc-14-plugin-dev.
+# The arm-linux-gnueabihf compiler builds the GL-RMQ1's 32-bit kernel.
 # Debian 13, not 12: bookworm's cross-compilers never got the fix for
 # CVE-2023-4039 (AArch64 -fstack-protector), which trixie's GCC 14 has.
 # Packages come from snapshot.debian.org (still checked against Debian's
@@ -26,8 +27,8 @@ RUN sed -i -e "s|^URIs: http://deb.debian.org/debian-security|URIs: http://snaps
     && grep -q "snapshot.debian.org/archive/debian-security/${SNAPSHOT}" /etc/apt/sources.list.d/debian.sources \
     && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/10snapshot \
     && case "$(dpkg --print-architecture)" in \
-         amd64) plugin=gcc-14-plugin-dev-aarch64-linux-gnu ;; \
-         arm64) plugin=gcc-14-plugin-dev ;; \
+         amd64) plugin="gcc-14-plugin-dev-aarch64-linux-gnu gcc-14-plugin-dev-arm-linux-gnueabihf" ;; \
+         arm64) plugin="gcc-14-plugin-dev gcc-14-plugin-dev-arm-linux-gnueabihf" ;; \
          *) echo "unsupported build host: $(dpkg --print-architecture)" >&2; exit 1 ;; \
        esac \
     && apt-get update && apt-get install -y --no-install-recommends \
@@ -35,7 +36,8 @@ RUN sed -i -e "s|^URIs: http://deb.debian.org/debian-security|URIs: http://snaps
         file flex gcc-aarch64-linux-gnu git kmod libelf-dev libncurses-dev \
         libssl-dev patch perl python3 rsync u-boot-tools unzip wget xz-utils \
         binutils-aarch64-linux-gnu \
-        "$plugin" libgmp-dev \
+        gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
+        $plugin libgmp-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Go toolchain for skvmd (built outside Buildroot's older host-go, with

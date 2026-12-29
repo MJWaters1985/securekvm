@@ -51,7 +51,31 @@ func TestScreenConfig(t *testing.T) {
 			t.Errorf("date %s: %q, example %q", f.ID, s, f.Example)
 		}
 	}
+	if err := SetScreenRotation(270); err != nil {
+		t.Fatal(err)
+	}
+	if r := Screen(); r.Rotation != 270 || r.TimeFormat != "12h" || r.Brightness != 60 || len(r.Dim) != 2 {
+		t.Errorf("after turning: %+v", r)
+	}
+	if SetScreenRotation(45) == nil || Screen().Rotation != 270 {
+		t.Error("45 degrees accepted")
+	}
+	if err := SetScreenOffAfter(300); err != nil {
+		t.Fatal(err)
+	}
+	if r := Screen(); r.OffAfter != 300 || r.Rotation != 270 {
+		t.Errorf("after setting the timeout: %+v", r)
+	}
+	for s, want := range map[int]string{0: "Never", 30: "30 seconds", 60: "1 minute", 1800: "30 minutes"} {
+		if got := TimeoutText(s); got != want {
+			t.Errorf("%d: %q, want %q", s, got, want)
+		}
+	}
 	bad := []ScreenConfig{
+		{TimeFormat: "24h", DateFormat: "iso", Brightness: 50, OffAfter: 1},
+		{TimeFormat: "24h", DateFormat: "iso", Brightness: 50, OffAfter: -30},
+		{TimeFormat: "24h", DateFormat: "iso", Brightness: 50, Rotation: 360},
+		{TimeFormat: "24h", DateFormat: "iso", Brightness: 50, Rotation: -90},
 		{TimeFormat: "x", DateFormat: "iso", Brightness: 50},
 		{TimeFormat: "24h", DateFormat: "x", Brightness: 50},
 		{TimeFormat: "24h", DateFormat: "iso", Brightness: 101},

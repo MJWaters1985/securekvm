@@ -1,8 +1,14 @@
 # SecureKVM — architecture
 
-Working name. A hardened, auditable replacement userland and kernel for
-Rockchip RV1126B-based KVM-over-IP devices, starting with the GL.iNet Comet
-PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE). Not affiliated with GL.iNet.
+A hardened, auditable replacement userland and kernel for KVM-over-IP
+devices: the GL.iNet Comet PoE (GL-RM1PE) and Comet PoE 4-port (GL-RM4PE),
+both with a Rockchip RV1126B, and the Comet Q (GL-RMQ1) with an Axera
+AX620Q. Not affiliated with GL.iNet.
+
+Where this document says nothing about the model, it describes all three.
+"HDMI" stands for the video input; on the GL-RMQ1 the video arrives as
+DisplayPort over USB-C. What is different there is in
+[its own section](#gl-rmq1-comet-q).
 
 ## Goals
 
@@ -37,13 +43,13 @@ blocks outbound traffic except DNS and time sync.
 +-------------------------------------------------------------+
 | Web UI, auth (password + TOTP), sessions, audit log          |  shared
 | KVM server: HID, mass storage, ATX/GPIO, streaming           |  shared
-| Encoder interface ----> backend: rkmpp | v4l2-m2m (future)   |  shared + backend
+| Encoder interface ----> backend: rkmpp | V4L2 (RMQ1)         |  shared + backend
 | Update agent (signed A/B), firewall, hardening, provisioning |  shared
 +-------------------------------------------------------------+
 | Board layer: kernel tree + config, DTS/DTB, capture driver,  |  per board
 |   board data (GPIO lines, LED, button, display, switch)      |
 +-------------------------------------------------------------+
-| Vendor boot chain (idbloader / TF-A / U-Boot) — left as is   |  untouched
+| Vendor boot chain (up to and including U-Boot) — left as is  |  untouched
 +-------------------------------------------------------------+
 ```
 
@@ -51,9 +57,9 @@ The shared code talks to hardware only through standard Linux interfaces:
 
 | Function | Interface |
 | --- | --- |
-| Video capture | V4L2 (`rkcif` capture node; the bridge appears as a V4L2 subdev, queried for the input timings) |
-| Audio capture | ALSA (`hdmiin_sound`: bridge I2S → SAI), tinyalsa (BSD-3-Clause) + Opus (BSD-3-Clause) |
-| Video encode | `Encoder` interface; first backend Rockchip MPP userspace (Apache-2.0) over `/dev/mpp_service`, future backend V4L2 M2M |
+| Video capture | V4L2 (capture node; the bridge appears as a V4L2 subdev, queried for the input timings) |
+| Audio capture | ALSA (bridge I2S), tinyalsa (BSD-3-Clause) + Opus (BSD-3-Clause) |
+| Video encode | RM1PE, RM4PE: Rockchip MPP userspace (Apache-2.0) over `/dev/mpp_service` (`media/media.c`); RMQ1: a V4L2 encoder (`media/media_v4l2.c`) |
 | Keyboard / mouse / touch | USB gadget configfs, `/dev/hidgN` |
 | Virtual media | configfs `mass_storage` |
 | LEDs, buttons | GPIO character device, lines per board in `skvmd/settings/board.go` (ATX power control: not implemented) |
@@ -61,15 +67,20 @@ The shared code talks to hardware only through standard Linux interfaces:
 
 ## Board support
 
-| | RM1PE | RM4PE |
-| --- | --- | --- |
-| SoC | RV1126B-P | RV1126B-P |
-| HDMI front end | LT6911C → MIPI CSI-2 → rkcif | GSV2705 (4-port HDMI switch) → GSV1127x → MIPI CSI-2 → rkcif |
-| USB to the managed computer | direct | RS2274 multiplexer and per-port switches, moved with the HDMI port |
-| Kernel source | `rockchip-linux/kernel` develop-6.1 + GL's board DTS (see below) | the same kernel; SecureKVM's own GSV1127x and GSV2705 drivers and a DTS derived from the RM1PE's (see RM4PE below) |
-| Status | phase 1 | phase 1 (installed and tested on a device) |
+| | RM1PE | RM4PE | RMQ1 |
+| --- | --- | --- | --- |
+| SoC | RV1126B-P, 64-bit | RV1126B-P, 64-bit | AX620Q, started in 32-bit mode by its bootloader |
+| Video input | HDMI: LT6911C → MIPI CSI-2 → rkcif | HDMI: GSV2705 (4-port switch) → GSV1127x → MIPI CSI-2 → rkcif | DisplayPort over USB-C: GSV1127x → MIPI CSI-2 → AX630C capture driver |
+| USB to the managed computer | direct | RS2274 multiplexer and per-port switches, moved with the HDMI port | direct, on the same USB-C cable |
+| Network | Ethernet | Ethernet | Wi-Fi |
+| Virtual media | images uploaded to the KVM | images uploaded to the KVM | images streamed from the browser |
+| Confirming on the device | button | button; PIN | touch screen, or button |
+| Kernel source | `rockchip-linux/kernel` develop-6.1 + GL's board DTS (see below) | the same kernel; SecureKVM's own GSV1127x and GSV2705 drivers and a DTS derived from the RM1PE's (see RM4PE below) | Linux 6.18 from kernel.org + open drivers and SecureKVM's own DTS (`kernel/rmq1/`) |
 
 ### Kernel
+
+This and the next two sections are about the RM1PE and RM4PE.
+
 
 - Base: Rockchip's `rockchip-linux/kernel` develop-6.1 (GPL-2.0), pinned in
   `sources.lock` (6.1.172), brought to the latest 6.1 stable release
@@ -312,7 +323,8 @@ the in-tree driver and `kmpp` must not be used together.
   `read()` access returns one period over and over once the ring has more
   than two periods. RTP timestamps of both tracks follow real time across
   gaps (no signal, resolution change, no sound), or audio/video sync drifts.
-- Virtual media: images are uploaded through the web page (with progress)
+- Virtual media (RM1PE, RM4PE; the RMQ1 streams images from the browser
+  instead, see its section): images are uploaded through the web page (with progress)
   to the `media` partition, listed, deleted, and attached read-only: `.iso`
   as a CD/DVD drive, other images as a USB disk. The mass-storage function
   joins the USB gadget only while an image is attached. Uploads always leave
@@ -332,14 +344,14 @@ Sections:
 
 | Section | Settings |
 | --- | --- |
-| Video & audio | Current HDMI input mode and stream state; display mode (EDID) per computer; HDMI audio on/off (on by default; viewers unmute with the Sound button) |
-| Virtual media | Upload, list, attach (read-only), detach and delete images |
-| Network | Hostname; IPv4 DHCP or static (address/prefix, gateway); DNS servers (override DHCP). Address changes are applied on trial and revert after 120 s unless confirmed from the new address. |
+| Video & audio | Current HDMI input mode and stream state; display mode (EDID) per computer; Sound on/off (on by default; viewers unmute with the Sound button) |
+| Virtual media | Upload, list, attach (read-only), detach and delete images; RMQ1: attach an image from the computer with the browser, and eject it |
+| Network | RMQ1: Wi-Fi network and country (a new network is tried for two minutes and must be kept from the new address, like an address change). Hostname; IPv4 DHCP or static (address/prefix, gateway); DNS servers (override DHCP). Address changes are applied on trial and revert after 120 s unless confirmed from the new address. |
 | Time | Time zone; NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
-| Security | HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
+| Security | Automatic logout (after 5 minutes to 12 hours without activity; 30 minutes by default); HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
 | About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, Go and the vendored Go modules) |
-| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); names of the computers, front button, PIN lock and front display (RM4PE; the display's time and date formats, brightness, dimming periods); firmware update (signed bundle upload); reset all settings |
+| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); names of the computers, front button and PIN lock (RM4PE); front display (RM4PE, RMQ1: time and date formats, brightness, dimming periods; RMQ1 also rotation and screen timeout); firmware update (signed bundle upload; RMQ1 also its start program); reset all settings |
 
 Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.
@@ -359,7 +371,7 @@ follows in the next section.
 | Remote terminal over the cloud (`rtty`) | A root shell reachable through a third party | SSH, key-only and off by default |
 | Built-in tunnel and mesh-VPN clients (Tailscale, ZeroTier, NetBird, Cloudflare Tunnel) | Each holds long-lived credentials on the device and an always-on outbound connection that bypasses the owner's firewall; a compromise of the provider or the account reaches the KVM | Run the VPN on a router or another machine you control |
 | Web terminal (`ttyd`) | A root shell in the browser: anyone with the web session has root | SSH, key-only and off by default |
-| Bluetooth, and Bluetooth "Fingerbot" power-button robots | A radio stack running as root that wakes up for any USB dongle, for a feature that can be done without radios | Wake-on-LAN (planned, see below); ATX power control where the hardware has it |
+| Bluetooth, and Bluetooth "Fingerbot" power-button robots (the RMQ1's Wi-Fi chip has Bluetooth too: its driver here has none) | A radio stack running as root that wakes up for any USB dongle, for a feature that can be done without radios | Wake-on-LAN (planned, see below); ATX power control where the hardware has it |
 | USB network, audio, webcam and MTP functions towards the managed computer | Each is a protocol the managed computer can speak to the KVM's kernel | Keyboard, mouse and read-only virtual media only |
 | VNC, IPMI and Redfish servers | Extra network protocols with weaker or separate authentication | The HTTPS web page only |
 | User scripts run as root at boot, scheduled reboots and cron jobs | Ready-made places for malware to persist and run | None; the root filesystem is read-only |
@@ -388,8 +400,9 @@ Features that are kept, with limits chosen for security:
 
 ## Stock components excluded
 
-Found on stock V1.10.3 (RM1PE and RM4PE). Every row is left out of the image
-or replaced.
+Found on stock V1.10.3 of the RM1PE and RM4PE. Every row is left out of the
+image or replaced. The RMQ1's stock system wasn't listed in the same way;
+SecureKVM takes nothing from it.
 
 | Stock component | Why it goes | Replacement |
 | --- | --- | --- |
@@ -417,6 +430,10 @@ or replaced.
 | kvmd extras (VNC, IPMI, Redfish, web terminal, shell-command GPIO) | Extra protocols and command execution | Not shipped; skvmd has none of them |
 
 ## Security model
+
+What follows holds for the RMQ1 too, except where it names partitions,
+slots A and B of the eMMC, or the reset button; its section has the
+differences.
 
 - **Root filesystem:** read-only squashfs, checked by dm-verity on every
   read. The hash tree follows the squashfs on the same partition
@@ -468,20 +485,19 @@ or replaced.
   device. The trade-off: anyone on the network during those 15 minutes
   could claim the device first, so set it up on a network you trust. No
   proof of physical presence is asked for: the RM1PE has no screen, and its
-  only button is the reset.
+  only button is the reset. The RMQ1 joins no network until someone sets up
+  Wi-Fi on its screen.
 - **Settings reset:** holding the reset button for 10 seconds (on the
-  RM1PE the LED blinks blue and white from two seconds in; letting go
-  cancels), or Settings → System with the password and code and then a
+  RM1PE the LED blinks blue and white from two seconds in, and the screens
+  of the others say what happens; letting go cancels), or Settings → System with the password and code and then a
   press of the reset button (see below), deletes every
   setting in `/data` (passwords, two-factor, SSH and host keys, root
   password, network, time, display mode, LED, audio, front display, names of
-  the computers, front button, PIN lock, TLS certificate) and restarts into first-run setup. The audit log, with an
+  the computers, front button, PIN lock, Wi-Fi network, TLS certificate) and restarts into first-run setup. The audit log, with an
   entry for the reset, and virtual-media images are kept. The RM1PE's
   LT6911C keeps the last EDID written to its flash until the display mode
   is set again. The
-  root helper reads the button's GPIO line (GPIO5 line 28, low while
-  pressed) directly, since GL's device tree wires it as an interrupt-only
-  key. Someone with physical access can therefore reset the device and
+  root helper reads the button's GPIO line (`settings/board.go`) directly. Someone with physical access can therefore reset the device and
   claim it during the setup window; physical access already allows that
   through the serial console or the eMMC.
 - **Web service sandbox:** skvmd's web service (`skvmd serve`) runs as the
@@ -497,7 +513,7 @@ or replaced.
   on; seccomp, which can cover all threads at once (`TSYNC`), is applied
   after that and blocks `execve` from then on. Privileged work goes to the
   root helper (`skvmd privd`) over a socket.
-- **Root-level changes need the reset button:** turning SSH on, allowing
+- **Root-level changes are confirmed on the device:** turning SSH on, allowing
   SSH password login, adding an SSH key, setting the root password and a
   settings reset from the web page give (or can give) root access, so the
   web service, which runs unprivileged, can only ask for them. The root
@@ -505,20 +521,25 @@ or replaced.
   out only when the button is used: on the GL-RM1PE a press under 3
   seconds; on the GL-RM4PE, where a tap changes computers, a hold of 3 to 8
   seconds, so that a taken-over web service can't have its request confirmed
-  by someone who only wants the next computer. 10 seconds is the settings
-  reset on both. A press counts only for the change that waited when it
-  began. The helper builds the description
-  itself from the checked request; the GL-RM4PE's front screen shows it,
-  and the LED (RM1PE) is blue while it waits. Requests, confirmations,
-  expiry and cancelling are in the audit log. Taking access away (SSH off,
+  by someone who only wants the next computer; on the GL-RMQ1 a touch on
+  **Confirm** on its screen, or a press like the GL-RM1PE's. 10 seconds is
+  the settings reset on all. A press or touch counts only for the change that
+  waited when it began, and touches in the first second after the page
+  appears are ignored. The helper builds the description
+  itself from the checked request; the screens of the GL-RM4PE and GL-RMQ1
+  show it, and the LED (RM1PE) is blue while it waits. Requests,
+  confirmations (and how they were given), expiry and cancelling are in the
+  audit log. Replacing the GL-RMQ1's start program needs the same
+  confirmation. Taking access away (SSH off,
   removing a key, key-only login) needs no press. So code running as the
   web service cannot give itself root. What it still could do: on the
   GL-RM1PE, which has no screen, swap the change the owner is confirming
-  for another just before the owner presses the button for their own; on the
-  GL-RM4PE the screen shows what is being confirmed.
+  for another just before the owner presses the button for their own; the
+  other models' screens show what is being confirmed.
 - **Web sessions and streams:** a video, audio and keyboard/mouse stream
   belongs to the login session that opened it and ends with it: logout,
-  expiry (30 minutes idle, 12 hours at most) or a password change
+  expiry (a set time without activity, 30 minutes by default, and 12 hours
+  at most) or a password change
   disconnects it within 5 seconds and releases any held keys.
 - **Access:**
   - Web: password + TOTP, rate limiting, and an audit log.
@@ -540,7 +561,9 @@ or replaced.
   (WebRTC media), 80 only answered when the redirect is enabled, and 22 when
   SSH is enabled. Outbound allows only DNS, NTP, NTS key exchange (TCP 4460),
   DHCP and WebRTC replies. The rules load before the network starts; if
-  they fail to load, the network stays down (fail closed).
+  they fail to load, the network stays down (fail closed). ICMP redirects
+  are refused, and SYN cookies keep connections possible during a flood of
+  half-open ones.
 - **Certificates:** a self-signed certificate is generated on the device on
   first boot. Owners can have their own CA sign a request made on the device
   (the key never leaves it) or install a certificate and key. A broken
@@ -554,31 +577,171 @@ or replaced.
 
 ## GL-RMQ1 (Comet Q)
 
-A different platform from the RM1PE and RM4PE.
+A different platform from the RM1PE and RM4PE, with the same service, web
+page, firewall and update format on top. First release: 0.2.1.
 
 | | RMQ1 |
 | --- | --- |
-| SoC | Axera AX620Q (AX620E family), dual-core Cortex-A53 running **32-bit** (armv7l) |
-| RAM / storage | 416 MiB usable / 512 MiB SPI NAND (MTD + UBI: squashfs root on ubiblock, ubifs data) |
-| Kernel | Axera BSP **4.19.125** (upstream 4.19 is end of life) |
-| Video | GSV1127 front end into Axera's proprietary media stack (`ax_*` out-of-tree modules + `libax_*` userspace). **No V4L2 capture or encode nodes.** |
-| Network | Wi-Fi only (AIC8800, out-of-tree driver); no Ethernet |
-| Recovery | Axera USB download protocol (AXDL); GL publishes a fork of `axdl-rs` (Apache-2.0) |
-| Kernel source | None published by GL that we have found (`gl-inet/kernel-4.19` has no Axera support). Others have published kernels for the AX620E family since: `sipeed/maix_ax620e_sdk_kernel` (Axera's 4.19 BSP), `onekvm/linux-6.18-ax620e` with the video drivers in `onekvm/osdrv-ax620e`, and `cocoa-xu/linux-ax620e` (7.3, open drivers). None has the RMQ1's board files; not reviewed or tried yet. |
+| SoC | Axera AX620Q, dual-core Cortex-A53. GL's bootloader starts it in **32-bit** mode, so the whole system is 32-bit ARM. SecureKVM uses one of the two cores. |
+| RAM / storage | 512 MiB / 512 MiB SPI NAND flash |
+| Kernel | Linux 6.18 (long-term support) from kernel.org, with the patches, driver and device trees in [`kernel/rmq1/`](../kernel/rmq1/README.md) |
+| Video in | DisplayPort over the managed computer's USB-C cable → GSV1127x → MIPI CSI-2 → V4L2 |
+| Encoder | the chip's H.264 encoder, through a V4L2 driver |
+| Sound | the bridge's I2S, 48 kHz |
+| Network | Wi-Fi only (AIC8800D80) |
+| Screen | round, 360×360, touch |
+| Buttons, lights | a RESET button in a pinhole; no status light |
 
-Implications:
-- The shared userland (policy, hardening, firewall, time, auth, update agent)
-  applies as-is, rebuilt for 32-bit ARM with a tighter memory budget.
-- On the stock kernel, capture and encode need an **Axera backend** behind
-  the encoder interface, using the vendor `libax_*` libraries and modules
-  copied from the owner's device (not redistributed). The published open
-  drivers may make that unnecessary; the RM1PE and RM4PE need no vendor
-  modules.
-- Kernel: to be decided after reviewing the published AX620E kernels: one of
-  them with a board file for the RMQ1, or the stock kernel first.
-- Storage: needs an MTD/UBI flavour of the installer, backup and restore.
+Only the device with hardware version 0xb was tried. The installer refuses
+others, such as the GL-RMQ1SE, which has another processor.
+
+### Drivers
+
+- No vendor modules or libraries, and no vendor kernel. The drivers for the
+  SoC, capture, encoder and sound are onekvm's published ones (GPL-2.0); the
+  Wi-Fi driver is the one its maker AICSemi sent to the Linux wireless list,
+  in station mode only and without Bluetooth. It isn't in Linux yet, and its
+  code wasn't read line by line in full; nor were the SoC, capture and
+  encoder patches.
+- The Wi-Fi chip runs its maker's firmware, a closed file that
+  linux-firmware distributes. It is the only part of the image without
+  source.
+- The encoder driver's own device file, which hands out physical memory
+  addresses, is removed: skvmd uses the V4L2 interface.
+- Kernel hardening as on the other models (`kernel/rmq1/hardening.config`),
+  as far as 32-bit ARM has it: there is no kernel address randomisation, page-table
+  check or separate kernel page table.
+- Measured on a device: 1080p at 59.5 frames per second through capture and
+  encoder; 13 MB/s for a streamed image over Wi-Fi without a viewer, 5 MB/s
+  with one.
+
+### Wi-Fi
+
+`wpa_supplicant` runs as its own user (`wifi`), with only the two network
+capabilities it needs; only root can open its control socket. Networks are
+WPA2 or WPA3 with a password, open, or Enhanced Open (OWE); visible or
+hidden. The encryption must be AES (CCMP); WEP, WPA1 with TKIP and company
+networks with a user name (802.1X) aren't supported. A WPA3-only network is
+joined with WPA3 only, with protected management frames.
+
+A network chosen on the screen is saved at once. One chosen on the web page
+is tried first, like an address change: unless it is kept from the web page
+within two minutes, the previous network comes back. The password is in
+`/data/wifi.json`, readable by root only and not encrypted. If the firewall
+rules don't load, Wi-Fi stays off.
+
+### Touch screen
+
+The root helper draws it (`skvmd/roundui`, `skvmd/screen/round*.go`); the
+web service has no access to it.
+
+- The home page shows the time, the network and the device's address, and
+  an orange "Remote Session" while someone has the viewer open.
+- A touch opens the settings: Wi-Fi (list, on-screen keyboard, hidden
+  networks), rotation in quarter turns, screen timeout (off by default), and
+  About. Rotation and timeout can also be set on the web page.
+- A root-level change that was asked for on the web page appears with
+  **Confirm** and **Cancel**. It wakes a screen that is off.
+- There is no PIN lock yet, so anyone at the device can use these pages.
+  They can change the network and confirm a waiting change, but not ask for
+  one.
+
+### Virtual media: streamed from the browser
+
+The flash is too small for disk images, so this model stores none and
+refuses uploads. The image stays on the computer with the browser
+(`skvmd/imgstream`, `web/media-worker.js`): the managed computer reads a
+part, the KVM asks the page for it over the login's WebSocket, and the page
+reads it from the file. In between is Linux's network block device
+(`/dev/nbd0`), read-only, whose other end is a socket held by the web
+service; it never talks to the network by itself. The managed computer sees
+a CD drive (`.iso`) or a USB disk, as on the other models.
+
+If the browser goes away, reads wait up to 20 seconds for it to come back,
+then the drive reports an error. An automatic logout doesn't stop the
+stream; a logout, a password change, or 12 hours since the login do.
+
+### Flash, slots and starting
+
+GL's partitions before `recovery` stay as they are: loaders, U-Boot,
+`logo` (rewritten with SecureKVM's), `factory`, device tree and `kernel` (not
+used any more). U-Boot's settings get one change: `bootable=recovery`.
+
+| Area | Holds |
+| --- | --- |
+| `recovery` | SecureKVM's **start program**: a small Linux kernel with one program (`skvmd/cmd/starter`) |
+| the last 415 MiB (UBI) | seven volumes: the start program's state, a kernel for slot A and B, a root filesystem for slot A and B, the settings (`/data`), and room for a new start program |
+
+A start goes like this:
+
+1. U-Boot loads the start program. U-Boot can't fall back between systems by
+   itself, which is why this program exists.
+2. It picks the preferred slot, checks the signature of the slot's manifest
+   (each slot holds the manifest, signature and certificate of the bundle it
+   came from) and the kernel against it, and saves that it is trying this
+   slot. A slot that fails the check is passed over.
+3. It starts the slot's kernel (`kexec`). The hardware watchdog runs across
+   the handover, so a kernel that hangs leads back to step 1.
+4. The slot's kernel mounts only the root filesystem with the dm-verity hash
+   built into it, as on the other models.
+5. Once the system has passed its own check (`skvm-update boot`: root
+   filesystem verified, services and web page up within 3 minutes and still
+   there 30 seconds later), it clears the count.
+
+After three starts without step 5, the start program uses the other slot.
+It knows no clock, so it doesn't check the certificate's dates, and it
+doesn't check the rollback index: both are checked when an update is
+installed.
+
+- **Updates** go to the slot that isn't in use, are started once the write
+  has been read back, and stay in use if they pass the check, which here
+  includes the network. One restart; nothing is copied afterwards. The slot
+  with the previous version stays as it is until the next update.
+- **Tried on a device** with a version made to fail: one that hangs used its
+  three attempts and the previous version was back in about 3.5 minutes; one
+  without a web service failed its check and was back in 4 minutes 20 s.
+- **Replacing the start program** (Settings → System → Firmware update, with
+  its own signed file, see [keys/README.md](../keys/README.md)): updates
+  never do this. The file is checked, confirmed on the screen and put in the
+  spare volume. After a restart the old program checks it again and starts
+  the new one from memory, once. Only if that works, and it can load a slot,
+  does the new one write itself to `recovery` and read it back. A version
+  that hangs or fails is thrown away and the old one stays. A power cut
+  during the write (3 seconds in our test) leaves a device that needs USB
+  recovery.
+
+### Installing and going back
+
+`scripts/install-rmq1.sh` runs on a computer and works over SSH on GL's
+firmware. It checks the signed release folder and the signed bundle, then
+the device: model, hardware version, a stock version listed in
+`scripts/stock-firmware.txt`, the flash layout, and that U-Boot is GL's
+own. It copies the bundle to the `media` partition and the start program to
+`recovery`, reads both back, and restarts. The start program checks the
+bundle's signature again, erases the stock system, creates the volumes,
+installs both slots and reads them back. If power fails, it starts over; a
+bundle that fails its checks changes nothing and GL's firmware starts again.
+`factory`, the loaders and U-Boot are never written.
+
+Tried on a device from GL's 1.8.7 and 1.10.1, and in an emulator with bad
+flash blocks, damaged bundles and dozens of interruptions at different
+moments.
+
+There is no uninstaller: the stock system is gone. The way back is the
+processor's USB mode, which works whatever is in the flash
+([RECOVERY.md](RECOVERY.md#back-to-gls-firmware)).
+
+### Not tried or known to be missing
+
+- Display modes other than the usual 1080p at 60 Hz, changing the display
+  mode setting, and sound at rates other than 48 kHz.
+- Computers other than the one test computer.
+- A flash with bad blocks (only in the emulator).
 
 ## Install and recovery
+
+This section is about the RM1PE and RM4PE; the RMQ1's is
+[above](#flash-slots-and-starting).
 
 - **Slots (RM1PE, eMMC GPT, boot chain untouched):**
 
@@ -712,6 +875,8 @@ Implications:
 
 ## Phases
 
+How the project got here, and what is planned.
+
 1. **RM1PE base** (in progress): kernel from public source, minimal Buildroot
    image, skvmd (video, HID, virtual media, auth, settings), test install
    over SSH with one-shot boot and revert.
@@ -720,12 +885,15 @@ Implications:
      seccomp and Landlock, with a root helper), and the STACKLEAK GCC
      plugin is on.
 2. **Trustworthy installs and updates** (outline below).
-3. RMQ1 (being examined): a kernel from the published AX620E sources, or the
-   stock kernel with an Axera media backend (see GL-RMQ1 above).
-4. **RM4PE** (in progress): own GSV1127x and GSV2705 drivers, device tree
+3. **RMQ1** (first release: 0.2.1): Linux 6.18, its own start program,
+   installer and touch screen (see GL-RMQ1 above). Still to come: a PIN lock
+   for its screen.
+4. **RM4PE** (done): own GSV1127x and GSV2705 drivers, device tree
    and port switcher (see RM4PE above). Installed from stock with
    `install.sh` and updated there with a signed bundle.
-5. Mainline kernel board layer and V4L2 M2M encoder backend.
+5. Planned next: Wake-on-LAN, and streaming images from the browser on the
+   RM1PE and RM4PE as well, beside uploads.
+6. A newer kernel for the RM1PE and RM4PE.
 
 ### Phase 2 outline
 
@@ -761,7 +929,7 @@ SSH, and can never be bricked by an update.
    writes over stock only after SecureKVM has come up; every write is read
    back. Backup is optional (`--full-backup`). The uninstaller restores
    stock from GL's firmware image or that backup. Installs from stock are
-   tested on both boards, and an uninstall back to stock followed by a
+   tested on the RM1PE and RM4PE, and an uninstall back to stock followed by a
    reinstall on the GL-RM1PE (2026-12-04). The installer refuses stock versions it
    doesn't know and a `uboot` partition that isn't GL's image of the running
    version (`scripts/stock-firmware.txt`); the factory loader can't be checked

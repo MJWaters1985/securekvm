@@ -9,6 +9,7 @@ private keys never come near the repository or a networked build machine.
 | `update-roots/*.pem` | Root certificates devices trust (public). Release images take these. |
 | `update-revoked` | Optional: SHA-256 fingerprints (hex, one per line) of signing certificates devices refuse, even though a root issued them. |
 | `rollback-index` | The rollback index of the next release (see below). |
+| `start-index` | The number of the GL-RMQ1's start program (see below). |
 
 Development images (`VARIANT=dev`) also trust the certificates in the
 git-ignored `device/update-roots/`, so a developer can sign test bundles
@@ -80,6 +81,25 @@ attacker cannot install an older, signed release that has a known hole.
 Raise `rollback-index` in the release that fixes such a hole. The owner can
 still go back deliberately (`skvmd update install -allow-downgrade`, over
 SSH).
+
+## The GL-RMQ1's start program
+
+A firmware update never touches the small program that checks the signatures
+and starts one of the two slots. It carries its own copy of the update roots
+and of `update-revoked`, so a release that changes either should also replace
+it. So should one that fixes a fault in it. Raise `start-index` then, and sign
+a second file after the build:
+
+```sh
+scripts/make-bundle.sh <signer-dir>/signer.key <signer-dir>/signer.pem rmq1 start
+```
+
+This writes `out/release/securekvm-rmq1-start-<number>-<version>.skvm`. The
+owner uploads it on the same page as an update and confirms it on the device's
+screen. A device refuses a number lower than that of its own start program.
+Test the file on a real GL-RMQ1 before publishing it: the new program is first
+started from memory, which shows that it works, but not that the bootloader
+starts it from the flash.
 
 ## If a key is lost or exposed
 

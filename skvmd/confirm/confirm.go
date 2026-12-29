@@ -54,6 +54,7 @@ type Status struct {
 type confirmOp struct {
 	id, op, summary string
 	pin             bool // confirmed with the PIN on the front screen (skvmd/pinlock)
+	screen          bool // confirmed on the touch screen (or, once confirmed, with the button)
 	run             func() (any, error)
 	expires         time.Time
 	state           string
@@ -65,6 +66,10 @@ type confirmOp struct {
 // with the summary when a change starts waiting and with "" when none
 // waits (the front display and LED show it); record writes the audit log.
 type Confirmer struct {
+	// OnScreen: the device's touch screen asks for the confirmation (the
+	// GL-RMQ1), though its button works too. Set it before the first Request.
+	OnScreen bool
+
 	mu     sync.Mutex
 	cur    *confirmOp
 	now    func() time.Time
@@ -99,6 +104,9 @@ func (o *confirmOp) with() string {
 	if o.pin {
 		return "the PIN"
 	}
+	if o.screen {
+		return "the touch screen"
+	}
 	return "the reset button"
 }
 
@@ -112,7 +120,7 @@ func (c *Confirmer) request(op, summary, from string, pin bool, run func() (any,
 		c.cur.state = StateReplaced
 		c.record("confirm_replaced", c.cur.summary)
 	}
-	c.cur = &confirmOp{id: hex.EncodeToString(b), op: op, summary: summary, pin: pin, run: run,
+	c.cur = &confirmOp{id: hex.EncodeToString(b), op: op, summary: summary, pin: pin, screen: c.OnScreen, run: run,
 		expires: c.now().Add(Window), state: StatePending}
 	detail := summary + " (waiting for " + c.cur.with() + " on the device)"
 	if from != "" {
@@ -131,12 +139,15 @@ func (c *Confirmer) request(op, summary, from string, pin bool, run func() (any,
 // Current, when the press began): it carries out that change if it still
 // waits, and reports whether it did. A change that replaced it meanwhile is
 // not what the owner agreed to.
-func (c *Confirmer) Press(id string) bool { return c.confirm(id, false) }
+func (c *Confirmer) Press(id string) bool { return c.confirm(id, false, false) }
+
+// Touch is Press on the touch screen.
+func (c *Confirmer) Touch(id string) bool { return c.confirm(id, false, true) }
 
 // Approve is Press for a change that waits for the PIN.
-func (c *Confirmer) Approve(id string) bool { return c.confirm(id, true) }
+func (c *Confirmer) Approve(id string) bool { return c.confirm(id, true, false) }
 
-func (c *Confirmer) confirm(id string, pin bool) bool {
+func (c *Confirmer) confirm(id string, pin, screen bool) bool {
 	c.mu.Lock()
 	c.expireLocked()
 	op := c.cur
@@ -144,6 +155,7 @@ func (c *Confirmer) confirm(id string, pin bool) bool {
 		c.mu.Unlock()
 		return false
 	}
+	op.screen = screen      // what the audit log will say
 	op.state = stateRunning // a second press does nothing
 	c.mu.Unlock()
 	c.notify("")

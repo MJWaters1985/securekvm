@@ -1,0 +1,33 @@
+diff --git a/drivers/usb/gadget/function/storage_common.c b/drivers/usb/gadget/function/storage_common.c
+index 51a70f2ab..84461fb78 100644
+--- a/drivers/usb/gadget/function/storage_common.c
++++ b/drivers/usb/gadget/function/storage_common.c
+@@ -242,15 +242,8 @@ int fsg_lun_open(struct fsg_lun *curlun, const char *filename)
+ 
+ 	num_sectors = size >> blkbits; /* File size in logic-block-size blocks */
+ 	min_sectors = 1;
+-	if (curlun->cdrom) {
++	if (curlun->cdrom)
+ 		min_sectors = 300;	/* Smallest track is 300 frames */
+-		if (num_sectors >= 256*60*75) {
+-			num_sectors = 256*60*75 - 1;
+-			LINFO(curlun, "file too big: %s\n", filename);
+-			LINFO(curlun, "using only first %d blocks\n",
+-					(int) num_sectors);
+-		}
+-	}
+ 	if (num_sectors < min_sectors) {
+ 		LINFO(curlun, "file too small: %s\n", filename);
+ 		rc = -ETOOSMALL;
+@@ -300,6 +293,11 @@ void store_cdrom_address(u8 *dest, int msf, u32 addr)
+ 		 * Sector size is already set to 2048 bytes.
+ 		 */
+ 		addr += 2*75;		/* Lead-in occupies 2 seconds */
++		/*
++		 * Minutes are one byte. DVD-sized images are larger, and are
++		 * read by sector number: report the last address that fits.
++		 */
++		addr = min_t(u32, addr, 256*60*75 - 1);
+ 		dest[3] = addr % 75;	/* Frames */
+ 		addr /= 75;
+ 		dest[2] = addr % 60;	/* Seconds */

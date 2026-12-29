@@ -27,7 +27,7 @@ const firmwareReserve = 48 << 20
 // update from the audit log.
 func (s *server) firmwareInfo() map[string]any {
 	roots, _ := filepath.Glob(filepath.Join(updateRootsDir, "*.pem"))
-	info := map[string]any{"acceptsUpdates": len(roots) > 0}
+	info := map[string]any{"acceptsUpdates": len(roots) > 0, "start": s.priv.Start()}
 	if b, err := os.ReadFile(releaseFile); err == nil {
 		for _, l := range strings.Split(string(b), "\n") {
 			if v, ok := strings.CutPrefix(l, "SECUREKVM_ROLLBACK="); ok {
@@ -36,9 +36,15 @@ func (s *server) firmwareInfo() map[string]any {
 		}
 	}
 	for _, e := range s.audit.Recent(500) {
-		if e.Event == "update_installed" || e.Event == "update_failed" {
-			info["last"] = e
-			break
+		switch e.Event {
+		case "update_installed", "update_failed":
+			if info["last"] == nil {
+				info["last"] = e
+			}
+		case "start_program_replaced", "start_program_failed":
+			if info["lastStart"] == nil {
+				info["lastStart"] = e
+			}
 		}
 	}
 	return info
@@ -90,7 +96,11 @@ func (s *server) handleFirmwareUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.audit.Record("firmware_uploaded", addr, fmt.Sprintf("version %s, signed by %s", info.Version, info.Signer))
+	what := "version"
+	if info.Start {
+		what = fmt.Sprintf("start program number %d, version", info.Rollback)
+	}
+	s.audit.Record("firmware_uploaded", addr, fmt.Sprintf("%s %s, signed by %s", what, info.Version, info.Signer))
 	writeJSON(w, http.StatusOK, info)
 }
 
@@ -136,6 +146,12 @@ func (s *server) handleFirmwareInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := os.Stat(firmwareUpload); err != nil {
 		writeErr(w, http.StatusBadRequest, "no update has been uploaded (or it was discarded); upload it again")
+		return
+	}
+	if info, err := s.priv.VerifyUpdate(); err == nil && info.Start {
+		// privd replaces the start program only once it is confirmed on the
+		// device's screen, and removes the upload itself.
+		s.requestConfirm(w, r, confirmArgs{Op: "start.replace", Digest: req.Digest})
 		return
 	}
 	s.audit.Record("firmware_install", clientAddr(r), "installing the uploaded update")

@@ -1,0 +1,1122 @@
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/Kconfig b/drivers/net/wireless/aic/aic8800_fdrv/Kconfig
+index 603cc89fe..84e9f45b3 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/Kconfig
++++ b/drivers/net/wireless/aic/aic8800_fdrv/Kconfig
+@@ -4,7 +4,6 @@ menuconfig AIC8800_WLAN_SUPPORT
+ 	tristate "AIC8800D80 U02 / AIC8800D80N SDIO station support"
+ 	depends on MMC
+ 	depends on CFG80211
+-	select CRYPTO_LIB_MD5
+ 	help
+ 	  Enable the AIC8800D80 U02 and AIC8800D80N (D80N, D80LN, D40N,
+ 	  D40LN) FullMAC Wi-Fi driver for the first upstreaming baseline.
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_cmds.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_cmds.c
+index 9b06bcda2..5d3d01ad7 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_cmds.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_cmds.c
+@@ -345,7 +345,7 @@ static int cmd_mgr_llind(struct aicwf_cmd_mgr *cmd_mgr, struct aicwf_cmd *cmd)
+ 		if (AICWF_CMD_WAIT_COMPLETE(cmd->flags))
+ 			cmd_complete(cmd_mgr, cmd, 0);
+ 	}
+-	spin_unlock(&cmd_mgr->lock);
++	spin_unlock_bh(&cmd_mgr->lock);
+ 
+ 	return 0;
+ }
+@@ -477,8 +477,11 @@ static int cmd_mgr_msgind(struct aicwf_cmd_mgr *cmd_mgr,
+ 			if (!cmd_mgr_run_callback(aicwf_hw, cmd, msg, cb)) {
+ 				found = true;
+ 				cmd->flags &= ~AICWF_CMD_FLAG_WAIT_CFM;
+-				if (cmd->e2a_msg && msg->param_len)
++				if (cmd->e2a_msg) {
++					/* A short answer must not leave the rest unset. */
++					memset(cmd->e2a_msg, 0, cmd->e2a_msg_len);
+ 					memcpy(cmd->e2a_msg, &msg->param, msg->param_len);
++				}
+ 
+ 				if (AICWF_CMD_WAIT_COMPLETE(cmd->flags))
+ 					cmd_complete(cmd_mgr, cmd, 0);
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_defs.h b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_defs.h
+index 80a558430..9e9914bca 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_defs.h
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_defs.h
+@@ -254,18 +254,6 @@ struct aicwf_phy_info {
+ 	struct phy_cfg_tag cfg;
+ };
+ 
+-struct defrag_ctrl_info {
+-	struct list_head list;
+-	u8 sta_idx;
+-	u8 tid;
+-	u16 sn;
+-	u8 next_fn;
+-	u16 frm_len;
+-	struct sk_buff *skb;
+-	struct timer_list defrag_timer;
+-	struct aicwf_hw *aicwf_hw;
+-};
+-
+ enum aicwf_drv_connect_status {
+ 	AICWF_DRV_STATUS_DISCONNECTED = 0,
+ 	AICWF_DRV_STATUS_DISCONNECTING,
+@@ -351,11 +339,7 @@ struct aicwf_hw {
+ 	struct userconfig_info_t userconfig;
+ 	struct nvram_info_t nvram;
+ 
+-	struct list_head defrag_list;
+-	struct list_head defrag_expired_list;
+-	/* Protects both lists, their objects and defrag_stopping. */
+-	spinlock_t defrag_lock;
+-	bool defrag_stopping;
++	u64 last_cookie;
+ 
+ 	struct wakeup_source *ws_rx;
+ 	struct wakeup_source *ws_irqrx;
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c
+index dd1d061c5..e4663d296 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_main.c
+@@ -977,13 +977,12 @@ static int aicwf_cfg80211_scan(struct wiphy *wiphy,
+  * @add_key: add a key with the given parameters. @mac_addr will be %NULL
+  *	when adding a group key.
+  */
+-static int aicwf_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int aicwf_cfg80211_add_key(struct wiphy *wiphy, struct net_device *netdev,
+ 				  int link_id,
+-				  u8 key_index, enum nl80211_key_type key_type,
++				  u8 key_index, bool pairwise,
+ 				  const u8 *mac_addr, struct key_params *params)
+ {
+ 	struct aicwf_hw *aicwf_hw = wiphy_priv(wiphy);
+-	struct net_device *netdev = wdev->netdev;
+ 	struct aicwf_vif *vif = netdev_priv(netdev);
+ 	int i, error = 0;
+ 	struct mm_key_add_cfm key_add_cfm;
+@@ -991,10 +990,6 @@ static int aicwf_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev
+ 	struct aicwf_sta *sta = NULL;
+ 	struct aicwf_key *aicwf_key;
+ 
+-	if (key_type != NL80211_KEYTYPE_GROUP &&
+-	    key_type != NL80211_KEYTYPE_PAIRWISE)
+-		return -EOPNOTSUPP;
+-
+ 	if (mac_addr) {
+ 		sta = aicwf_get_sta(aicwf_hw, mac_addr);
+ 		if (!sta)
+@@ -1048,7 +1043,7 @@ static int aicwf_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev
+ 	vif->key_flag = false;
+ 	error = aicwf_send_key_add(aicwf_hw, vif->vif_index,
+ 				   (sta ? sta->sta_idx : 0xFF),
+-				   key_type == NL80211_KEYTYPE_PAIRWISE,
++				   pairwise,
+ 				   (u8 *)params->key, params->key_len,
+ 				   key_index, cipher, &key_add_cfm);
+ 	if (error)
+@@ -1073,9 +1068,9 @@ static int aicwf_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev
+  *	not possible to retrieve the key, -ENOENT if it doesn't exist.
+  *
+  */
+-static int aicwf_cfg80211_get_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int aicwf_cfg80211_get_key(struct wiphy *wiphy, struct net_device *netdev,
+ 				  int link_id,
+-				  u8 key_index, enum nl80211_key_type key_type,
++				  u8 key_index, bool pairwise,
+ 				  const u8 *mac_addr, void *cookie,
+ 				  void (*callback)(void *cookie, struct key_params *))
+ {
+@@ -1086,13 +1081,12 @@ static int aicwf_cfg80211_get_key(struct wiphy *wiphy, struct wireless_dev *wdev
+  * @del_key: remove a key given the @mac_addr (%NULL for a group key)
+  *	and @key_index, return -ENOENT if the key doesn't exist.
+  */
+-static int aicwf_cfg80211_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int aicwf_cfg80211_del_key(struct wiphy *wiphy, struct net_device *netdev,
+ 				  int link_id,
+-				  u8 key_index, enum nl80211_key_type key_type,
++				  u8 key_index, bool pairwise,
+ 				  const u8 *mac_addr)
+ {
+ 	struct aicwf_hw *aicwf_hw = wiphy_priv(wiphy);
+-	struct net_device *netdev = wdev->netdev;
+ 	struct aicwf_vif *vif = netdev_priv(netdev);
+ 	int error;
+ 	struct aicwf_sta *sta = NULL;
+@@ -1135,7 +1129,7 @@ static int aicwf_cfg80211_set_default_key(struct wiphy *wiphy,
+  * @set_default_mgmt_key: set the default management frame key on an interface
+  */
+ static int aicwf_cfg80211_set_default_mgmt_key(struct wiphy *wiphy,
+-					       struct wireless_dev *wdev,
++					       struct net_device *netdev,
+ 					       int link_id,
+ 					       u8 key_index)
+ {
+@@ -1227,8 +1221,8 @@ static int aicwf_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
+ 			.cipher = sme->crypto.cipher_group,
+ 		};
+ 
+-		error = aicwf_cfg80211_add_key(wiphy, &aicwf_vif->wdev, 0,
+-					       sme->key_idx, NL80211_KEYTYPE_GROUP,
++		error = aicwf_cfg80211_add_key(wiphy, dev, 0,
++					       sme->key_idx, false,
+ 					       NULL, &key_params);
+ 		if (error)
+ 			goto rollback;
+@@ -1372,7 +1366,7 @@ aicwf_cfg80211_external_auth(struct wiphy *wiphy, struct net_device *dev,
+  *	cfg80211_check_station_change() to validate the information.
+  */
+ static int __maybe_unused aicwf_cfg80211_change_station(struct wiphy *wiphy,
+-							struct wireless_dev *wdev,
++							struct net_device *netdev,
+ 							const u8 *mac,
+ 							struct station_parameters *params)
+ {
+@@ -1554,11 +1548,14 @@ static int aicwf_cfg80211_remain_on_channel_(struct wiphy *wiphy,
+ static int aicwf_cfg80211_remain_on_channel(struct wiphy *wiphy,
+ 					    struct wireless_dev *wdev,
+ 					    struct ieee80211_channel *chan,
+-					    unsigned int duration, u64 cookie,
+-					    const u8 *rx_addr)
++					    unsigned int duration, u64 *cookie)
+ {
++	struct aicwf_hw *aicwf_hw = wiphy_priv(wiphy);
++
++	/* Before Linux 7.x the driver picks the cookie; the wiphy lock is held. */
++	*cookie = ++aicwf_hw->last_cookie;
+ 	return aicwf_cfg80211_remain_on_channel_(wiphy, wdev, chan,
+-						duration, cookie, false);
++						duration, *cookie, false);
+ }
+ 
+ /*
+@@ -1682,7 +1679,7 @@ static int aicwf_cfg80211_get_channel(struct wiphy *wiphy,
+ 
+ static int aicwf_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				  struct cfg80211_mgmt_tx_params *params,
+-				  u64 cookie)
++				  u64 *cookie)
+ {
+ 	struct aicwf_hw *aicwf_hw = wiphy_priv(wiphy);
+ 	struct aicwf_vif *aicwf_vif =
+@@ -1693,6 +1690,9 @@ static int aicwf_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev
+ 	struct ieee80211_mgmt *mgmt = (void *)buf;
+ 	bool offchan = false;
+ 
++	/* Before Linux 7.x the driver picks the cookie; the wiphy lock is held. */
++	*cookie = ++aicwf_hw->last_cookie;
++
+ 	/* Get STA on which management frame has to be sent */
+ 	aicwf_sta = aicwf_vif->sta.ap;
+ 
+@@ -1732,7 +1732,7 @@ static int aicwf_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev
+ 
+ 		/* Start a ROC procedure for 30ms */
+ 		error = aicwf_cfg80211_remain_on_channel_(wiphy, wdev, channel, 30,
+-							  cookie, true);
++							  *cookie, true);
+ 		if (error) {
+ 			dev_dbg(&wiphy->dev, "mgmt rx chan err\n");
+ 			return error;
+@@ -1741,7 +1741,7 @@ static int aicwf_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev
+ 	offchan = true;
+ 
+ send_frame:
+-	return aicwf_start_mgmt_xmit(aicwf_vif, aicwf_sta, params, offchan, cookie);
++	return aicwf_start_mgmt_xmit(aicwf_vif, aicwf_sta, params, offchan, *cookie);
+ }
+ 
+ /*
+@@ -1955,11 +1955,10 @@ static int aicwf_fill_station_info(struct aicwf_sta *sta, struct aicwf_vif *vif,
+  * @get_station: get station information for the station identified by @mac
+  */
+ static int aicwf_cfg80211_get_station(struct wiphy *wiphy,
+-				      struct wireless_dev *wdev,
++				      struct net_device *dev,
+ 				      const u8 *mac,
+ 				      struct station_info *sinfo)
+ {
+-	struct net_device *dev = wdev->netdev;
+ 	struct aicwf_vif *vif = netdev_priv(dev);
+ 	struct aicwf_sta *sta = NULL;
+ 
+@@ -1979,10 +1978,9 @@ static int aicwf_cfg80211_get_station(struct wiphy *wiphy,
+  * @dump_station: dump station callback -- resume dump at index @idx
+  */
+ static int aicwf_cfg80211_dump_station(struct wiphy *wiphy,
+-				       struct wireless_dev *wdev, int idx, u8 *mac,
++				       struct net_device *dev, int idx, u8 *mac,
+ 				       struct station_info *sinfo)
+ {
+-	struct net_device *dev = wdev->netdev;
+ 	struct aicwf_vif *aicwf_vif = netdev_priv(dev);
+ 	struct cfg80211_bss *bss = NULL;
+ 	const struct cfg80211_bss_ies *ies;
+@@ -2008,7 +2006,7 @@ static int aicwf_cfg80211_dump_station(struct wiphy *wiphy,
+ 			cfg80211_put_bss(wiphy, bss);
+ 		}
+ 		memcpy(mac, aicwf_vif->sta.bssid, ETH_ALEN);
+-		return aicwf_cfg80211_get_station(wiphy, wdev, mac, sinfo);
++		return aicwf_cfg80211_get_station(wiphy, dev, mac, sinfo);
+ 	}
+ 	return -ENOENT;
+ }
+@@ -2208,7 +2206,6 @@ int aicwf_cfg80211_init(struct aicwf_plat *aicwf_plat, void **platform_data)
+ 	aicwf_hw->dev = aicwf_platform_get_dev(aicwf_plat);
+ 	aicwf_hw->sdiodev = aicwf_plat->sdiodev;
+ 	aicwf_hw->chip_ops = aic_chip_ops_select(aicwf_hw->sdiodev->chipid);
+-	aicwf_defrag_init(aicwf_hw);
+ 	aicwf_plat->sdiodev->aicwf_hw = aicwf_hw;
+ 	aicwf_hw->cmd_mgr = &aicwf_plat->sdiodev->cmd_mgr;
+ 	aicwf_hw->mod_params = &aicwf_mod_params;
+@@ -2426,7 +2423,6 @@ int aicwf_cfg80211_init(struct aicwf_plat *aicwf_plat, void **platform_data)
+ 	aicwf_sdio_quiesce(aicwf_hw->sdiodev);
+ 	aicwf_platform_off(aicwf_hw);
+ 	aicwf_cmd_mgr_deinit(aicwf_hw->cmd_mgr);
+-	aicwf_defrag_deinit(aicwf_hw);
+ 	kmem_cache_destroy(aicwf_hw->sw_txhdr_cache);
+ 	aicwf_wakeup_sources_deinit(aicwf_hw);
+ 	aicwf_plat->sdiodev->aicwf_hw = NULL;
+@@ -2446,7 +2442,6 @@ void aicwf_cfg80211_deinit(struct aicwf_hw *aicwf_hw)
+ 
+ 	aicwf_wdev_unregister(aicwf_hw);
+ 	wiphy_unregister(aicwf_hw->wiphy);
+-	aicwf_defrag_deinit(aicwf_hw);
+ 	kmem_cache_destroy(aicwf_hw->sw_txhdr_cache);
+ 	aicwf_wakeup_sources_deinit(aicwf_hw);
+ 	aicwf_hw->sdiodev->aicwf_hw = NULL;
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_rx.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_rx.c
+index 4517da63c..7867de881 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_rx.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_rx.c
+@@ -890,6 +890,135 @@ static const struct {
+ 	[TASK_MESH] = { mesh_hdlrs, ARRAY_SIZE(mesh_hdlrs) },
+ };
+ 
++/* Room for everything up to and including the last field a handler reads */
++#define MSG_HAS(msg, type, last) \
++	((msg)->param_len >= offsetofend(struct type, last))
++
++static bool aicwf_vif_present(struct aicwf_hw *aicwf_hw, u8 idx)
++{
++	return idx < ARRAY_SIZE(aicwf_hw->vif_table) && aicwf_hw->vif_table[idx];
++}
++
++static bool aicwf_sta_present(struct aicwf_hw *aicwf_hw, u8 idx)
++{
++	return idx < ARRAY_SIZE(aicwf_hw->sta_table) &&
++	       aicwf_vif_present(aicwf_hw, aicwf_hw->sta_table[idx].vif_idx);
++}
++
++/*
++ * The one place that decides whether an indication may reach its handler.
++ * Every length, table index and count that a handler takes from the firmware
++ * is checked here against the message and the driver's own tables.
++ */
++static bool aicwf_ind_valid(struct aicwf_hw *aicwf_hw, const struct ipc_e2a_msg *msg)
++{
++	const void *param = msg->param;
++
++	switch (msg->id) {
++	case MM_CHANNEL_PRE_SWITCH_IND: {
++		const struct mm_channel_pre_switch_ind *ind = param;
++
++		return MSG_HAS(msg, mm_channel_pre_switch_ind, chan_index) &&
++		       ind->chan_index < NX_CHAN_CTXT_CNT;
++	}
++	case MM_CHANNEL_SWITCH_IND: {
++		const struct mm_channel_switch_ind *ind = param;
++
++		return MSG_HAS(msg, mm_channel_switch_ind, roc_tdls) &&
++		       ind->chan_index < NX_CHAN_CTXT_CNT;
++	}
++	case MM_RSSI_STATUS_IND: {
++		const struct mm_rssi_status_ind *ind = param;
++
++		return MSG_HAS(msg, mm_rssi_status_ind, rssi) &&
++		       aicwf_vif_present(aicwf_hw, ind->vif_index);
++	}
++	case MM_PKTLOSS_IND: {
++		const struct mm_pktloss_ind *ind = param;
++
++		return MSG_HAS(msg, mm_pktloss_ind, num_packets) &&
++		       aicwf_vif_present(aicwf_hw, ind->vif_index);
++	}
++	case MM_ARP_ANNOUNCEMENT_IND: {
++		const struct rxu_arp_announcement_ind *ind = param;
++
++		return msg->param_len > sizeof(*ind) && ind->length &&
++		       ind->length <= msg->param_len - sizeof(*ind) &&
++		       aicwf_vif_present(aicwf_hw, ind->vif_index);
++	}
++	case MM_CSA_FINISH_IND: {
++		const struct mm_csa_finish_ind *ind = param;
++
++		return MSG_HAS(msg, mm_csa_finish_ind, chan_idx) &&
++		       (ind->status || ind->chan_idx < NX_CHAN_CTXT_CNT);
++	}
++	case MM_CSA_TRAFFIC_IND:
++		return MSG_HAS(msg, mm_csa_traffic_ind, enable);
++	case MM_PS_CHANGE_IND: {
++		const struct mm_ps_change_ind *ind = param;
++
++		return MSG_HAS(msg, mm_ps_change_ind, ps_state) &&
++		       aicwf_sta_present(aicwf_hw, ind->sta_idx);
++	}
++	case MM_TRAFFIC_REQ_IND: {
++		const struct mm_traffic_req_ind *ind = param;
++
++		return MSG_HAS(msg, mm_traffic_req_ind, uapsd) &&
++		       aicwf_sta_present(aicwf_hw, ind->sta_idx) &&
++		       aicwf_hw->sta_table[ind->sta_idx].valid;
++	}
++	case SCANU_RESULT_IND: {
++		const struct scanu_result_ind *ind = param;
++		const struct ieee80211_mgmt *mgmt = (const void *)ind->payload;
++
++		/* The frame comes from the air: anyone nearby can shape it. */
++		return msg->param_len >= sizeof(*ind) &&
++		       ind->length <= msg->param_len - sizeof(*ind) &&
++		       ind->length >= offsetof(struct ieee80211_mgmt,
++					       u.probe_resp.variable) &&
++		       (ieee80211_is_beacon(mgmt->frame_control) ||
++			ieee80211_is_probe_resp(mgmt->frame_control));
++	}
++	case ME_TKIP_MIC_FAILURE_IND: {
++		const struct me_tkip_mic_failure_ind *ind = param;
++
++		return MSG_HAS(msg, me_tkip_mic_failure_ind, vif_idx) &&
++		       aicwf_vif_present(aicwf_hw, ind->vif_idx);
++	}
++	case SM_CONNECT_IND: {
++		const struct sm_connect_ind *ind = param;
++
++		if (!MSG_HAS(msg, sm_connect_ind, ac_param) ||
++		    !aicwf_vif_present(aicwf_hw, ind->vif_idx) ||
++		    (u32)ind->assoc_req_ie_len + ind->assoc_rsp_ie_len >
++		    sizeof(ind->assoc_ie_buf))
++			return false;
++		/* A failed attempt carries no peer or channel. */
++		return ind->status_code ||
++		       (ind->ap_idx < NX_REMOTE_STA_MAX &&
++			ind->ch_idx < NX_CHAN_CTXT_CNT &&
++			ind->width < PHY_CHNL_BW_OTHER &&
++			ieee80211_get_channel(aicwf_hw->wiphy, ind->center_freq));
++	}
++	case SM_DISCONNECT_IND: {
++		const struct sm_disconnect_ind *ind = param;
++
++		return MSG_HAS(msg, sm_disconnect_ind, reassoc) &&
++		       ind->vif_idx < ARRAY_SIZE(aicwf_hw->vif_table);
++	}
++	case SM_EXTERNAL_AUTH_REQUIRED_IND: {
++		const struct sm_external_auth_required_ind *ind = param;
++
++		return MSG_HAS(msg, sm_external_auth_required_ind, akm) &&
++		       ind->ssid.length <= IEEE80211_MAX_SSID_LEN &&
++		       aicwf_vif_present(aicwf_hw, ind->vif_idx);
++	}
++	default:
++		/* Confirmations are sized in cmd_mgr_msgind(); others have no handler. */
++		return true;
++	}
++}
++
+ /*
+  *
+  */
+@@ -905,6 +1034,12 @@ void aicwf_rx_handle_msg(struct aicwf_hw *aicwf_hw, struct ipc_e2a_msg *msg)
+ 				     msg->id, task, index);
+ 		return;
+ 	}
++	if (!aicwf_ind_valid(aicwf_hw, msg)) {
++		dev_warn_ratelimited(aicwf_hw->dev,
++				     "Malformed firmware message 0x%04x (%u bytes) dropped\n",
++				     msg->id, msg->param_len);
++		return;
++	}
+ 
+ 	aicwf_hw->cmd_mgr->msgind(aicwf_hw->cmd_mgr, msg,
+ 			       msg_hdlrs[task].handlers[index]);
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.c
+index 9944a2217..70856d172 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.c
+@@ -471,33 +471,6 @@ int aicwf_send_set_edca(struct aicwf_hw *aicwf_hw, u8 hw_queue, u32 param,
+ 	return aicwf_send_msg(aicwf_hw, set_edca_req, 1, MM_SET_EDCA_CFM, NULL, 0);
+ }
+ 
+-int aicwf_send_arpoffload_en_req(struct aicwf_hw *aicwf_hw,
+-				 struct aicwf_vif *aicwf_vif, u32 ipaddr,
+-				 u8 enable)
+-{
+-	struct mm_set_arpoffload_en_req *arp_offload_req;
+-	int error;
+-
+-	/* Build the MM_SET_P2P_NOA_REQ message */
+-	arp_offload_req =
+-		aicwf_msg_zalloc(aicwf_hw, MM_SET_ARPOFFLOAD_REQ, TASK_MM, DRV_TASK_ID,
+-				 sizeof(struct mm_set_arpoffload_en_req));
+-
+-	if (!arp_offload_req)
+-		return -ENOMEM;
+-
+-	/* Fill the message parameters */
+-	arp_offload_req->enable = enable;
+-	arp_offload_req->vif_idx = aicwf_vif->vif_index;
+-	arp_offload_req->ipaddr = ipaddr;
+-
+-	/* Send the MM_ARPOFFLOAD_EN_REQ message to UMAC FW */
+-	error =
+-		aicwf_send_msg(aicwf_hw, arp_offload_req, 1, MM_SET_ARPOFFLOAD_CFM, NULL, 0);
+-
+-	return error;
+-}
+-
+ int aicwf_send_rf_calib_req(struct aicwf_hw *aicwf_hw,
+ 			    struct mm_set_rf_calib_cfm *cfm)
+ {
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.h b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.h
+index c405e062f..bcdb7fd5b 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.h
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_msg_tx.h
+@@ -36,9 +36,6 @@ int aicwf_send_cancel_roc(struct aicwf_hw *aicwf_hw);
+ int aicwf_send_set_edca(struct aicwf_hw *aicwf_hw, u8 hw_queue, u32 param,
+ 			bool uapsd, u8 inst_nbr);
+ 
+-int aicwf_send_arpoffload_en_req(struct aicwf_hw *aicwf_hw,
+-				 struct aicwf_vif *aicwf_vif, u32 ipaddr,
+-				 u8 enable);
+ 
+ int aicwf_send_rf_calib_req(struct aicwf_hw *aicwf_hw,
+ 			    struct mm_set_rf_calib_cfm *cfm);
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_platform.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_platform.c
+index 9db4623e0..fb5d6a4fa 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_platform.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_platform.c
+@@ -8,7 +8,6 @@
+  */
+ 
+ #include <linux/delay.h>
+-#include <crypto/md5.h>
+ #include <linux/firmware.h>
+ #include <linux/kstrtox.h>
+ #include <linux/module.h>
+@@ -190,17 +189,12 @@ int aicwf_request_firmware(const struct firmware **fw, const char *name,
+ 	return ret;
+ }
+ 
+-#define MD5PINRT                                                               \
+-	"file "                                                                    \
+-	"md5:%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n"
+-
+ static int aicwf_load_firmware(u32 **fw_buf, const char *name,
+ 			       struct device *device)
+ {
+ 	const struct firmware *fw = NULL;
+ 	u32 *dst = NULL;
+ 	void *buffer = NULL;
+-	u8 digest[MD5_DIGEST_SIZE];
+ 	int size = 0;
+ 	int ret = 0;
+ 
+@@ -232,11 +226,6 @@ static int aicwf_load_firmware(u32 **fw_buf, const char *name,
+ 
+ 	*fw_buf = buffer;
+ 
+-	md5(buffer, size, digest);
+-	dev_dbg(device, MD5PINRT, digest[0], digest[1], digest[2], digest[3],
+-		digest[4], digest[5], digest[6], digest[7], digest[8], digest[9],
+-		digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]);
+-
+ 	release_firmware(fw);
+ 
+ 	return size;
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.c
+index aff5f7d37..2a29f5432 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.c
+@@ -278,8 +278,6 @@ bool aicwf_rx_data_skb(struct aicwf_hw *aicwf_hw, struct aicwf_vif *aicwf_vif,
+ 		aicwf_vif->net_stats.rx_bytes += rx_skb->len;
+ 
+ 		rx_skb->protocol = eth_type_trans(rx_skb, aicwf_vif->ndev);
+-		if (AICWF_VIF_TYPE(aicwf_vif) == NL80211_IFTYPE_STATION)
+-			arpoffload_proc(rx_skb, aicwf_vif);
+ 		memset(rx_skb->cb, 0, sizeof(rx_skb->cb));
+ 
+ 		local_bh_disable();
+@@ -378,91 +376,6 @@ static void aicwf_rx_mgmt_any(struct aicwf_hw *aicwf_hw, struct sk_buff *skb,
+ 	dev_kfree_skb(skb);
+ }
+ 
+-static void handle_dhcp_ack(u8 *option, u16 offset, struct dhcpinfo *dhcph,
+-			    struct aicwf_vif *aicwf_vif)
+-{
+-	if (option[offset] == DHCP_OPTION_MESSAGE_TYPE &&
+-	    option[offset + 2] == DHCP_ACK) {
+-		struct aicwf_hw *aicwf_hw = aicwf_vif->aicwf_hw;
+-
+-		if (aicwf_hw)
+-			dev_dbg(aicwf_hw->dev, "paired=%x, should=%x\n",
+-				aicwf_vif->sta.paired_cipher_type,
+-				WLAN_CIPHER_SUITE_CCMP);
+-
+-		if (aicwf_vif->sta.paired_cipher_type == WLAN_CIPHER_SUITE_CCMP ||
+-		    aicwf_vif->sta.paired_cipher_type == WLAN_CIPHER_SUITE_AES_CMAC ||
+-		    (aicwf_vif->sta.group_cipher_type == 0xff &&
+-		     aicwf_vif->sta.paired_cipher_type == 0xff)) {
+-			aicwf_send_arpoffload_en_req(aicwf_vif->aicwf_hw, aicwf_vif,
+-						     dhcph->yiaddr, 1);
+-		} else {
+-			aicwf_send_arpoffload_en_req(aicwf_vif->aicwf_hw, aicwf_vif,
+-						     dhcph->yiaddr, 0);
+-		}
+-	}
+-}
+-
+-void arpoffload_proc(struct sk_buff *skb, struct aicwf_vif *aicwf_vif)
+-{
+-	struct iphdr *iphead;
+-	struct udphdr *udph;
+-	struct dhcpinfo *dhcph;
+-	unsigned int ip_len, ip_hdr_len, udp_len, length, offset = 0;
+-	u8 *option;
+-
+-	if (skb->protocol != htons(ETH_P_IP) ||
+-	    !pskb_may_pull(skb, sizeof(*iphead)))
+-		return;
+-
+-	iphead = (struct iphdr *)skb->data;
+-	if (iphead->version != 4 || iphead->ihl < 5 ||
+-	    iphead->protocol != IPPROTO_UDP || ip_is_fragment(iphead))
+-		return;
+-
+-	ip_hdr_len = iphead->ihl * 4;
+-	ip_len = ntohs(iphead->tot_len);
+-	if (ip_len > skb->len || ip_len < ip_hdr_len + sizeof(*udph) ||
+-	    !pskb_may_pull(skb, ip_hdr_len + sizeof(*udph)))
+-		return;
+-
+-	udph = (struct udphdr *)(skb->data + ip_hdr_len);
+-	udp_len = ntohs(udph->len);
+-	if (udph->source != htons(SERVER_PORT) ||
+-	    udph->dest != htons(CLIENT_PORT) ||
+-	    udp_len > ip_len - ip_hdr_len ||
+-	    udp_len < sizeof(*udph) + offsetof(struct dhcpinfo, options) ||
+-	    !pskb_may_pull(skb, ip_hdr_len + udp_len))
+-		return;
+-
+-	dhcph = (struct dhcpinfo *)(skb->data + ip_hdr_len + sizeof(*udph));
+-	if (dhcph->cookie != htonl(DHCP_MAGIC) || dhcph->op != 2 ||
+-	    memcmp(dhcph->chaddr, aicwf_vif->ndev->dev_addr, ETH_ALEN))
+-		return;
+-
+-	length = udp_len - sizeof(*udph) - offsetof(struct dhcpinfo, options);
+-	option = (u8 *)dhcph + offsetof(struct dhcpinfo, options);
+-	while (offset < length) {
+-		u8 code = option[offset];
+-		u8 option_len;
+-
+-		if (code == DHCP_OPTION_END)
+-			break;
+-		if (!code) { /* DHCP padding is a single byte. */
+-			offset++;
+-			continue;
+-		}
+-		if (length - offset < 2)
+-			break;
+-		option_len = option[offset + 1];
+-		if (option_len > length - offset - 2)
+-			break;
+-		if (code == DHCP_OPTION_MESSAGE_TYPE && option_len == 1)
+-			handle_dhcp_ack(option, offset, dhcph, aicwf_vif);
+-		offset += 2 + option_len;
+-	}
+-}
+-
+ void reord_rxframe_free(spinlock_t *lock, struct list_head *q,
+ 			struct list_head *list)
+ {
+@@ -662,8 +575,6 @@ int reord_single_frame_ind(struct aicwf_rx_priv *rx_priv,
+ 		rx_skb->dev = aicwf_vif->ndev;
+ 		rx_skb->protocol = eth_type_trans(rx_skb, aicwf_vif->ndev);
+ 
+-		if (AICWF_VIF_TYPE(aicwf_vif) == NL80211_IFTYPE_STATION)
+-			arpoffload_proc(rx_skb, aicwf_vif);
+ 		memset(rx_skb->cb, 0, sizeof(rx_skb->cb));
+ 
+ 		local_bh_disable();
+@@ -959,61 +870,6 @@ void remove_sec_hdr_mgmt_frame(struct hw_rxhdr *hw_rxhdr, struct sk_buff *skb)
+ 	}
+ }
+ 
+-void aicwf_defrag_init(struct aicwf_hw *aicwf_hw)
+-{
+-	INIT_LIST_HEAD(&aicwf_hw->defrag_list);
+-	INIT_LIST_HEAD(&aicwf_hw->defrag_expired_list);
+-	spin_lock_init(&aicwf_hw->defrag_lock);
+-	aicwf_hw->defrag_stopping = false;
+-}
+-
+-void defrag_timeout_cb(struct timer_list *t)
+-{
+-	struct defrag_ctrl_info *defrag_ctrl =
+-		timer_container_of(defrag_ctrl, t, defrag_timer);
+-	struct aicwf_hw *aicwf_hw = defrag_ctrl->aicwf_hw;
+-
+-	spin_lock_bh(&aicwf_hw->defrag_lock);
+-	if (!list_empty(&defrag_ctrl->list)) {
+-		dev_kfree_skb(defrag_ctrl->skb);
+-		defrag_ctrl->skb = NULL;
+-		/* Keep the timer reachable until another context can join it. */
+-		list_move_tail(&defrag_ctrl->list, &aicwf_hw->defrag_expired_list);
+-	}
+-	spin_unlock_bh(&aicwf_hw->defrag_lock);
+-}
+-
+-static void aicwf_defrag_drain(struct aicwf_hw *aicwf_hw, struct list_head *head)
+-{
+-	struct defrag_ctrl_info *defrag_ctrl;
+-
+-	spin_lock_bh(&aicwf_hw->defrag_lock);
+-	while (!list_empty(head)) {
+-		defrag_ctrl = list_first_entry(head, struct defrag_ctrl_info, list);
+-		/* An empty node transfers ownership away from the timer callback. */
+-		list_del_init(&defrag_ctrl->list);
+-		spin_unlock_bh(&aicwf_hw->defrag_lock);
+-
+-		timer_shutdown_sync(&defrag_ctrl->defrag_timer);
+-		dev_kfree_skb(defrag_ctrl->skb);
+-		kfree(defrag_ctrl);
+-
+-		spin_lock_bh(&aicwf_hw->defrag_lock);
+-	}
+-	spin_unlock_bh(&aicwf_hw->defrag_lock);
+-}
+-
+-void aicwf_defrag_deinit(struct aicwf_hw *aicwf_hw)
+-{
+-	/* The caller must join RX before releasing aicwf_hw. */
+-	spin_lock_bh(&aicwf_hw->defrag_lock);
+-	aicwf_hw->defrag_stopping = true;
+-	spin_unlock_bh(&aicwf_hw->defrag_lock);
+-
+-	aicwf_defrag_drain(aicwf_hw, &aicwf_hw->defrag_list);
+-	aicwf_defrag_drain(aicwf_hw, &aicwf_hw->defrag_expired_list);
+-}
+-
+ void aicwf_rxdata_process_amsdu(struct aicwf_hw *aicwf_hw, struct sk_buff *skb,
+ 				u8 vif_idx, struct sk_buff_head *list)
+ {
+@@ -1026,6 +882,10 @@ void aicwf_rxdata_process_amsdu(struct aicwf_hw *aicwf_hw, struct sk_buff *skb,
+ 	len_alligned = 0;
+ 	sublen = 0;
+ 	sub_skb = NULL;
++	/* An ordinary frame passed off as an A-MSDU (CVE-2020-24588). */
++	if (skb->len >= ETH_ALEN && ether_addr_equal(skb->data, rfc1042_header))
++		goto free;
++
+ 	while (skb->len >= ETH_HLEN) {
+ 		sublen = (skb->data[12] << 8) | (skb->data[13]);
+ 		/* The existing conversion removes six LLC bytes. */
+@@ -1059,144 +919,10 @@ void aicwf_rxdata_process_amsdu(struct aicwf_hw *aicwf_hw, struct sk_buff *skb,
+ 		/* The final subframe need not include alignment padding. */
+ 		skb_pull(skb, min_t(unsigned int, len_alligned, skb->len));
+ 	}
++free:
+ 	dev_kfree_skb(skb);
+ }
+ 
+-static void find_defrag_info(struct aicwf_hw *aicwf_hw, u16 seq_num,
+-			     u8 tid, u8 sta_idx,
+-			     struct defrag_ctrl_info **defrag_info,
+-			     struct defrag_ctrl_info **defrag_info_tmp)
+-{
+-	struct defrag_ctrl_info *iter;
+-
+-	if (!list_empty(&aicwf_hw->defrag_list)) {
+-		list_for_each_entry(iter, &aicwf_hw->defrag_list, list) {
+-			if (iter->sn == seq_num &&
+-			    iter->tid == tid &&
+-			    iter->sta_idx == sta_idx) {
+-				*defrag_info_tmp = iter;
+-				*defrag_info = *defrag_info_tmp;
+-				break;
+-			}
+-		}
+-	}
+-}
+-
+-static int process_fragment_reassembly(struct defrag_ctrl_info *defrag_info,
+-				       u16 frag_num, struct sk_buff *skb,
+-				       u8 pull_len, struct aicwf_hw *aicwf_hw,
+-				       u8 *is_frag)
+-{
+-	if (!defrag_info)
+-		return 1;
+-
+-	*is_frag = 1;
+-	if (defrag_info->next_fn != frag_num) {
+-		dev_dbg(aicwf_hw->dev, "discard:%d:%d\n",
+-			defrag_info->next_fn, frag_num);
+-		dev_kfree_skb(skb);
+-		spin_unlock_bh(&aicwf_hw->defrag_lock);
+-		return 0;
+-	}
+-
+-	if (pull_len < 8 || skb->len < pull_len - 8 ||
+-	    skb->len - (pull_len - 8) > skb_tailroom(defrag_info->skb)) {
+-		dev_kfree_skb(skb);
+-		spin_unlock_bh(&aicwf_hw->defrag_lock);
+-		return 0;
+-	}
+-
+-	skb_put_data(defrag_info->skb, skb->data + pull_len - 8,
+-		     skb->len - (pull_len - 8));
+-
+-	defrag_info->frm_len += skb->len - (pull_len - 8);
+-	defrag_info->next_fn++;
+-
+-	dev_kfree_skb(skb);
+-	spin_unlock_bh(&aicwf_hw->defrag_lock);
+-
+-	return 0;
+-}
+-
+-static void find_matching_defrag_info(struct aicwf_hw *aicwf_hw,
+-				      u16 seq_num, u8 tid, u8 sta_idx,
+-				      struct defrag_ctrl_info **defrag_info,
+-				      struct defrag_ctrl_info **defrag_info_tmp)
+-{
+-	struct defrag_ctrl_info *iter;
+-
+-	list_for_each_entry(iter, &aicwf_hw->defrag_list, list) {
+-		if (iter->sn == seq_num &&
+-		    iter->tid == tid &&
+-		    iter->sta_idx == sta_idx) {
+-			*defrag_info_tmp = iter;
+-			*defrag_info = *defrag_info_tmp;
+-			break;
+-		}
+-	}
+-}
+-
+-static int process_defrag_reassembly(struct aicwf_hw *aicwf_hw,
+-				     struct defrag_ctrl_info *defrag_info,
+-				     u16 frag_num,
+-				     struct sk_buff *skb,
+-				     u8 pull_len,
+-				     struct hw_rxhdr *hw_rxhdr,
+-				     u8 *is_frag,
+-				     struct aicwf_vif **aicwf_vif,
+-				     struct sk_buff **skb_tmp)
+-{
+-	struct hw_rxhdr hw_rxhdr_copy;
+-
+-	if (!defrag_info) {
+-		spin_unlock_bh(&aicwf_hw->defrag_lock);
+-		return 1;
+-	}
+-
+-	if (defrag_info->next_fn != frag_num) {
+-		dev_dbg(aicwf_hw->dev, "discard:%d:%d\n",
+-			defrag_info->next_fn, frag_num);
+-		dev_kfree_skb(skb);
+-		spin_unlock_bh(&aicwf_hw->defrag_lock);
+-		return 0;
+-	}
+-
+-	if (pull_len < 8 || skb->len < pull_len - 8 ||
+-	    skb->len - (pull_len - 8) > skb_tailroom(defrag_info->skb)) {
+-		dev_kfree_skb(skb);
+-		spin_unlock_bh(&aicwf_hw->defrag_lock);
+-		return 0;
+-	}
+-
+-	skb_put_data(defrag_info->skb, skb->data + pull_len - 8,
+-		     skb->len - (pull_len - 8));
+-	defrag_info->frm_len += skb->len - (pull_len - 8);
+-	*is_frag = 1;
+-
+-	*aicwf_vif = aicwf_rx_get_vif(aicwf_hw, hw_rxhdr->flags_vif_idx);
+-	if (!*aicwf_vif) {
+-		dev_dbg(aicwf_hw->dev, "frame received but no active vif %d",
+-			hw_rxhdr->flags_vif_idx);
+-		dev_kfree_skb(skb);
+-		spin_unlock_bh(&aicwf_hw->defrag_lock);
+-		return 0;
+-	}
+-
+-	hw_rxhdr_copy = *hw_rxhdr;
+-	dev_kfree_skb(skb);
+-	*skb_tmp = defrag_info->skb;
+-	defrag_info->skb = NULL;
+-	list_del_init(&defrag_info->list);
+-	spin_unlock_bh(&aicwf_hw->defrag_lock);
+-	timer_shutdown_sync(&defrag_info->defrag_timer);
+-	kfree(defrag_info);
+-
+-	if (!aicwf_rx_data_skb(aicwf_hw, *aicwf_vif, *skb_tmp, &hw_rxhdr_copy))
+-		dev_kfree_skb(*skb_tmp);
+-
+-	return 0;
+-}
+-
+ u8 aicwf_rxdataind(struct aicwf_hw *aicwf_hw, void *hostid, void *rx_priv)
+ {
+ 	struct hw_rxhdr *hw_rxhdr;
+@@ -1215,11 +941,6 @@ u8 aicwf_rxdataind(struct aicwf_hw *aicwf_hw, void *hostid, void *rx_priv)
+ 	u8 frag_num = 0;
+ 	u8 tid = 0;
+ 	u8 is_qos = 0;
+-	u8 is_frag = 0;
+-	struct defrag_ctrl_info *defrag_info = NULL;
+-	struct defrag_ctrl_info *defrag_info_tmp = NULL;
+-	struct sk_buff *skb_tmp = NULL;
+-	u8 sta_idx = 0;
+ 	u16 frame_ctrl;
+ 	u8 is_amsdu = 0;
+ 
+@@ -1295,6 +1016,14 @@ u8 aicwf_rxdataind(struct aicwf_hw *aicwf_hw, void *hostid, void *rx_priv)
+ 		is_amsdu = 0;
+ 
+ 		if ((skb->data[0] & 0x0f) == 0x08) {
++			/*
++			 * Fragments are not reassembled: nothing here can prove that
++			 * all of them were protected with the same key, in order
++			 * (CVE-2020-24586, -24587, -26146 and -26147).
++			 */
++			if ((frame_ctrl & MAC_FCTRL_MOREFRAG) || frag_num)
++				goto drop;
++
+ 			if ((skb->data[0] & 0x80) == 0x80) { /* qos data */
+ 				hdr_len = 26;
+ 				if (skb->len < hdr_len)
+@@ -1337,8 +1066,7 @@ u8 aicwf_rxdataind(struct aicwf_hw *aicwf_hw, void *hostid, void *rx_priv)
+ 			}
+ 			if (skb->len < pull_len - 8)
+ 				goto drop;
+-			/* Only the first non-A-MSDU fragment carries an LLC header. */
+-			if (!frag_num && !is_amsdu) {
++			if (!is_amsdu) {
+ 				if (skb->len < pull_len)
+ 					goto drop;
+ 				memcpy(ether_type, skb->data + pull_len - 2, 2);
+@@ -1351,97 +1079,7 @@ u8 aicwf_rxdataind(struct aicwf_hw *aicwf_hw, void *hostid, void *rx_priv)
+ 			if (is_amsdu)
+ 				skb_pull(skb, pull_len - 8);
+ 
+-			if (hw_rxhdr->flags_dst_idx != AICWF_INVALID_STA)
+-				sta_idx = hw_rxhdr->flags_dst_idx;
+-
+-			if (!hw_rxhdr->flags_need_reord &&
+-			    ((frame_ctrl & MAC_FCTRL_MOREFRAG) || frag_num)) {
+-				aicwf_defrag_drain(aicwf_hw, &aicwf_hw->defrag_expired_list);
+-				dev_dbg(aicwf_hw->dev, "rxfrag:%d,%d,%d,sn=%d,%d\n",
+-					(frame_ctrl & MAC_FCTRL_MOREFRAG), frag_num, skb->len,
+-					seq_num, pull_len);
+-				if (frame_ctrl & MAC_FCTRL_MOREFRAG) {
+-					spin_lock_bh(&aicwf_hw->defrag_lock);
+-					if (aicwf_hw->defrag_stopping) {
+-						spin_unlock_bh(&aicwf_hw->defrag_lock);
+-						goto drop;
+-					}
+-					if (!list_empty(&aicwf_hw->defrag_list)) {
+-						find_defrag_info(aicwf_hw, seq_num, tid, sta_idx,
+-								 &defrag_info, &defrag_info_tmp);
+-					}
+-					if (process_fragment_reassembly(defrag_info, frag_num,
+-									skb, pull_len,
+-									aicwf_hw, &is_frag) == 0)
+-						return 0;
+-					if (frag_num) {
+-						spin_unlock_bh(&aicwf_hw->defrag_lock);
+-						goto drop;
+-					}
+-					defrag_info =
+-						kzalloc_obj(struct defrag_ctrl_info, GFP_ATOMIC);
+-					if (!defrag_info) {
+-						dev_dbg(aicwf_hw->dev, "no defrag_ctrl_info\n");
+-						dev_kfree_skb(skb);
+-						spin_unlock_bh(&aicwf_hw->defrag_lock);
+-						return 0;
+-					}
+-					defrag_info->skb = __dev_alloc_skb(2000, GFP_ATOMIC);
+-					if (!defrag_info->skb) {
+-						dev_kfree_skb(skb);
+-						kfree(defrag_info);
+-						spin_unlock_bh(&aicwf_hw->defrag_lock);
+-						return 0;
+-					}
+-					is_frag = 1;
+-					skb_pull(skb, pull_len);
+-					skb_push(skb, 14);
+-					memcpy(skb->data, ra, MAC_ADDR_LEN);
+-					memcpy(&skb->data[6], ta, MAC_ADDR_LEN);
+-					memcpy(&skb->data[12], ether_type, 2);
+-					defrag_info->sn = seq_num;
+-					defrag_info->next_fn = 1;
+-					defrag_info->tid = tid;
+-					defrag_info->sta_idx = sta_idx;
+-
+-					if (skb->len > skb_tailroom(defrag_info->skb)) {
+-						dev_kfree_skb(defrag_info->skb);
+-						kfree(defrag_info);
+-						spin_unlock_bh(&aicwf_hw->defrag_lock);
+-						goto drop;
+-					}
+-					skb_put_data(defrag_info->skb, skb->data, skb->len);
+-					defrag_info->frm_len = skb->len;
+-					defrag_info->aicwf_hw = aicwf_hw;
+-					INIT_LIST_HEAD(&defrag_info->list);
+-					timer_setup(&defrag_info->defrag_timer,
+-						    defrag_timeout_cb, 0);
+-					list_add_tail(&defrag_info->list,
+-						      &aicwf_hw->defrag_list);
+-					mod_timer(&defrag_info->defrag_timer,
+-						  jiffies + msecs_to_jiffies(DEFRAG_MAX_WAIT));
+-					spin_unlock_bh(&aicwf_hw->defrag_lock);
+-					dev_kfree_skb(skb);
+-					return 0;
+-				}
+-				spin_lock_bh(&aicwf_hw->defrag_lock);
+-				if (aicwf_hw->defrag_stopping) {
+-					spin_unlock_bh(&aicwf_hw->defrag_lock);
+-					goto drop;
+-				}
+-				find_matching_defrag_info(aicwf_hw, seq_num, tid, sta_idx,
+-							  &defrag_info, &defrag_info_tmp);
+-				if (process_defrag_reassembly(aicwf_hw, defrag_info, frag_num,
+-							      skb, pull_len, hw_rxhdr, &is_frag,
+-							      &aicwf_vif, &skb_tmp) == 0)
+-					return 0;
+-			}
+-
+-			/* A continuation without a matching reassembly cannot be decoded. */
+-			if (frag_num)
+-				goto drop;
+-
+-			if (!is_frag && !is_amsdu) {
++			if (!is_amsdu) {
+ 				skb_pull(skb, pull_len);
+ 				skb_push(skb, 14);
+ 				memcpy(skb->data, ra, MAC_ADDR_LEN);
+@@ -1469,6 +1107,19 @@ u8 aicwf_rxdataind(struct aicwf_hw *aicwf_hw, void *hostid, void *rx_priv)
+ 				goto end;
+ 			}
+ 
++			/*
++			 * Once a pairwise key is set, only the port control
++			 * protocol may still arrive in the clear (CVE-2020-26140).
++			 */
++			if (hw_rxhdr->hwvect.decr_status == AICWF_RX_HD_DECR_UNENC &&
++			    aicwf_vif->sta.paired_cipher_type != 0xff &&
++			    (is_amsdu || ether_type[0] != (ETH_P_PAE >> 8) ||
++			     ether_type[1] != (ETH_P_PAE & 0xff))) {
++				dev_dbg_ratelimited(aicwf_hw->dev,
++						    "unprotected frame dropped\n");
++				goto drop;
++			}
++
+ 			if ((hw_rxhdr->flags_sta_idx != AICWF_INVALID_STA &&
+ 			     hw_rxhdr->flags_sta_idx >= ARRAY_SIZE(aicwf_hw->sta_table)) ||
+ 			    (hw_rxhdr->flags_dst_idx != AICWF_INVALID_STA &&
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.h b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.h
+index cbc4f5f62..6bd1a07de 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.h
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_rx.h
+@@ -323,7 +323,6 @@ bool aicwf_rx_data_skb(struct aicwf_hw *aicwf_hw, struct aicwf_vif *aicwf_vif,
+ u8 aicwf_rxdataind(struct aicwf_hw *aicwf_hw, void *hostid, void *rx_priv);
+ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv);
+ 
+-void arpoffload_proc(struct sk_buff *skb, struct aicwf_vif *aicwf_vif);
+ struct recv_msdu *reord_rxframe_alloc(spinlock_t *lock, struct list_head *q);
+ void reord_rxframe_free(spinlock_t *lock, struct list_head *q,
+ 			struct list_head *list);
+@@ -350,8 +349,5 @@ int reord_process_unit(struct aicwf_rx_priv *rx_priv, struct sk_buff *skb,
+ 		       u16 seq_num, u8 tid, u8 forward, u8 is_amsdu);
+ void remove_sec_hdr_mgmt_frame(struct hw_rxhdr *hw_rxhdr, struct sk_buff *skb);
+ 
+-void defrag_timeout_cb(struct timer_list *t);
+-void aicwf_defrag_init(struct aicwf_hw *aicwf_hw);
+-void aicwf_defrag_deinit(struct aicwf_hw *aicwf_hw);
+ 
+ #endif /* _AICWF_RX_H_ */
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.c
+index 226170e28..3cd870f38 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.c
+@@ -1647,11 +1647,9 @@ int aicwf_sdio_func_init(struct aic_sdio_dev *sdiodev)
+ 
+ int aicwf_sdiov3_func_init(struct aic_sdio_dev *sdiodev)
+ {
+-	struct mmc_host *host;
+ 	u8 byte_mode_disable = 0x1; /* 1: no byte mode */
+ 	int ret = 0;
+ 	u8 val1 = 0;
+-	int val;
+ 
+ 	aicwf_sdio_reg_init(sdiodev);
+ 
+@@ -1660,8 +1658,6 @@ int aicwf_sdiov3_func_init(struct aic_sdio_dev *sdiodev)
+ 		return 0;
+ 	}
+ 
+-	host = sdiodev->func->card->host;
+-
+ 	sdio_claim_host(sdiodev->func);
+ 	sdiodev->func->card->quirks |= MMC_QUIRK_LENIENT_FN0;
+ 
+@@ -1684,29 +1680,6 @@ int aicwf_sdiov3_func_init(struct aic_sdio_dev *sdiodev)
+ 		sdio_release_host(sdiodev->func);
+ 		return ret;
+ 	}
+-	if (host->ios.timing == MMC_TIMING_UHS_DDR50)
+-		val = 0x20;
+-	else
+-		val = 0x00;
+-	val |= SDIOCLK_FREE_RUNNING_BIT;
+-	sdio_f0_writeb(sdiodev->func, val, 0xF0, &ret);
+-	if (ret) {
+-		dev_err(sdiodev->dev, "set iopad ctrl fail %d\n", ret);
+-		sdio_release_host(sdiodev->func);
+-		return ret;
+-	}
+-	sdio_f0_writeb(sdiodev->func, 0x0, 0xF8, &ret);
+-	if (ret) {
+-		dev_err(sdiodev->dev, "set iopad delay2 fail %d\n", ret);
+-		sdio_release_host(sdiodev->func);
+-		return ret;
+-	}
+-	sdio_f0_writeb(sdiodev->func, 0x00, 0xF1, &ret);
+-	if (ret) {
+-		dev_err(sdiodev->dev, "set iopad delay1 fail %d\n", ret);
+-		sdio_release_host(sdiodev->func);
+-		return ret;
+-	}
+ 	usleep_range(1000, 1500);
+ 	sdio_release_host(sdiodev->func);
+ 
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.h b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.h
+index 0387989fa..ff50ebe5c 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.h
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_sdio.h
+@@ -47,7 +47,6 @@
+ #define SDIOWIFI_RD_FIFO_ADDR_V3         0x0F
+ #define SDIOWIFI_WR_FIFO_ADDR_V3         0x10
+ 
+-#define SDIOCLK_FREE_RUNNING_BIT BIT(6)
+ 
+ #define SDIOWIFI_CLOCK_V3 150000000 /* target SDIO clock rate, SDIO v3 chips */
+ 
+diff --git a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_tx.c b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_tx.c
+index a754a357b..6a5712520 100644
+--- a/drivers/net/wireless/aic/aic8800_fdrv/aicwf_tx.c
++++ b/drivers/net/wireless/aic/aic8800_fdrv/aicwf_tx.c
+@@ -806,7 +806,8 @@ int aicwf_txdatacfm(void *pthis, void *host_id)
+ 			aicwf_txq_add_to_hw_list(txq);
+ 	}
+ 
+-	if (txhdr->hw_hdr.cfm.ampdu_size)
++	if (txhdr->hw_hdr.cfm.ampdu_size &&
++	    txhdr->hw_hdr.cfm.ampdu_size <= ARRAY_SIZE(aicwf_hw->stats.ampdus_tx))
+ 		aicwf_hw->stats.ampdus_tx[txhdr->hw_hdr.cfm.ampdu_size - 1]++;
+ 
+ 	/* Update statistics */

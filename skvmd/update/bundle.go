@@ -92,9 +92,15 @@ type Policy struct {
 type Bundle struct {
 	Manifest Manifest
 	Signer   *x509.Certificate
-	Digest   string // SHA-256 (hex) of the signed manifest: names this exact bundle
+	Digest   string         // SHA-256 (hex) of the signed manifest: names this exact bundle
+	signed   []signedMember // the first three members as read, for InstallSlot
 	tr       *tar.Reader
 	next     int
+}
+
+type signedMember struct {
+	name string
+	data []byte
 }
 
 // Error is a bundle that was refused; the message says why, for the owner.
@@ -106,7 +112,25 @@ func refuse(format string, a ...any) error { return &Error{fmt.Sprintf(format, a
 
 // Open reads and verifies a bundle's manifest, signature and signer. The
 // images are read afterwards with Next.
-func Open(r io.Reader, p Policy) (*Bundle, error) {
+func Open(r io.Reader, p Policy) (*Bundle, error) { return open(r, p, false) }
+
+func open(r io.Reader, p Policy, atStart bool) (*Bundle, error) {
+	return openKind(r, p, atStart, firmwareKind)
+}
+
+// kind is what a signed file is for; the manifest's product name says it.
+type kind struct {
+	product string
+	files   []string
+	what    string // for messages
+}
+
+var (
+	firmwareKind = kind{Product, Payloads, "a firmware update"}
+	startKind    = kind{StartProduct, []string{StartImage}, "a start program"}
+)
+
+func openKind(r io.Reader, p Policy, atStart bool, k kind) (*Bundle, error) {
 	tr := tar.NewReader(r)
 	manifest, err := member(tr, "manifest.json", maxManifest)
 	if err != nil {
@@ -120,6 +144,9 @@ func Open(r io.Reader, p Policy) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
+	if atStart {
+		p.atSigning(certPEM)
+	}
 	signer, err := verifySignature(manifest, sig, certPEM, p)
 	if err != nil {
 		return nil, err
@@ -130,11 +157,12 @@ func Open(r io.Reader, p Policy) (*Bundle, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, refuse("the manifest is not valid: %v", err)
 	}
-	if err := checkManifest(&m, p); err != nil {
+	if err := checkManifest(&m, p, k); err != nil {
 		return nil, err
 	}
 	d := sha256.Sum256(manifest)
-	return &Bundle{Manifest: m, Signer: signer, Digest: hex.EncodeToString(d[:]), tr: tr}, nil
+	return &Bundle{Manifest: m, Signer: signer, Digest: hex.EncodeToString(d[:]), tr: tr,
+		signed: []signedMember{{"manifest.json", manifest}, {"manifest.sig", sig}, {"signer.pem", certPEM}}}, nil
 }
 
 // header moves to the next tar member, which must be the regular file name
@@ -222,12 +250,12 @@ func verifySignature(manifest, sig, certPEM []byte, p Policy) (*x509.Certificate
 	return leaf, nil
 }
 
-func checkManifest(m *Manifest, p Policy) error {
+func checkManifest(m *Manifest, p Policy, k kind) error {
 	if m.Format != Format {
 		return refuse("bundle format %d is not supported (this version reads format %d)", m.Format, Format)
 	}
-	if m.Product != Product {
-		return refuse("not a %s bundle", Product)
+	if m.Product != k.product {
+		return refuse("this file is for %q; it is not %s", m.Product, k.what)
 	}
 	if m.Board != p.Board {
 		return refuse("this bundle is for %q, not this device (%q)", m.Board, p.Board)
@@ -245,15 +273,21 @@ func checkManifest(m *Manifest, p Policy) error {
 	if m.Rollback < 0 {
 		return refuse("the bundle's rollback index is not valid")
 	}
+	if k.product == StartProduct && m.Rollback < p.Rollback {
+		return refuse("this start program (number %d) is older than the one on this device (number %d)", m.Rollback, p.Rollback)
+	}
 	if m.Rollback < p.Rollback && !p.AllowDowngrade {
 		return refuse("version %s is older than the security level of the installed version (%d < %d); installing it needs the downgrade override (over SSH: skvmd update install -allow-downgrade)", m.Version, m.Rollback, p.Rollback)
 	}
-	if len(m.Files) != len(Payloads) {
-		return refuse("the bundle should hold %d images, not %d", len(Payloads), len(m.Files))
+	if len(m.Files) != len(k.files) {
+		return refuse("the bundle should hold %d images, not %d", len(k.files), len(m.Files))
 	}
 	for i, f := range m.Files {
-		if f.Name != Payloads[i] || f.Size <= 0 || !shaRE.MatchString(f.SHA256) {
+		if f.Name != k.files[i] || f.Size <= 0 || !shaRE.MatchString(f.SHA256) {
 			return refuse("the manifest's image list is not valid (entry %d)", i+1)
+		}
+		if f.Name == StartImage && f.Size > MaxStartImage {
+			return refuse("%s is too big", f.Name)
 		}
 	}
 	return nil

@@ -1,0 +1,102 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# skvm-update on the GL-RMQ1, which has two equal firmware slots and a start
+# program that counts attempts (skvmd/slots, skvmd/cmd/starter):
+#
+#   skvm-update stage <version>   the spare slot holds a new version, which is
+#                                 about to be started
+#   skvm-update boot              at every start (S99update), in the
+#                                 background: report that this slot works, or
+#                                 go back to the other one after an update
+#   skvm-update status            prints the slots and the update state
+#
+# A slot that never gets as far as reporting is started three times, then the
+# start program goes back to the other slot. An installed update is never
+# copied: its slot simply becomes the one in use.
+set -u
+DIR=/data/update
+STATE=$DIR/state
+AUDIT=/data/skvmd/audit.log
+
+log() { logger -t skvm-update "$*" 2>/dev/null; echo "skvm-update: $*" >&2; }
+
+audit() { # event detail
+	t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	up=$(cut -d' ' -f1 /proc/uptime)
+	case "$t" in 19*|200*|201*|202[0-5]*) extra=",\"uptime\":${up%.*}" ;; *) extra= ;; esac
+	d=$(printf '%s' "$2" | tr -d '"\\\000-\037')
+	printf '{"time":"%s","event":"%s","detail":"%s"%s}\n' "$t" "$1" "$d" "$extra" >> "$AUDIT"
+	chown skvm:skvm "$AUDIT" 2>/dev/null # the web service's log
+	log "$1: $d"
+}
+
+get() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -n1; }
+finish() { rm -rf "$DIR"; sync; }
+version() { sed -n 's/^SECUREKVM_VERSION=//p' /etc/securekvm-release; }
+
+# Up to 3 minutes for everything to come up, then the services must stay up
+# (same processes) for 30 s. The network counts only after an update, which
+# came over it: a missing Wi-Fi network must not look like broken firmware.
+healthy() { # network? (yes|no)
+	[ "$(cat /sys/class/block/dm-0/dm/name 2>/dev/null)" = vroot ] ||
+		{ why="its root filesystem is not mounted through dm-verity"; return 1; }
+	end=$(( $(cut -d. -f1 /proc/uptime) + 180 ))
+	while :; do
+		pids=$(pidof skvmd)
+		https=no net=no
+		grep -qiE '^ *[0-9]+: [0-9A-F]+:01BB [0-9A-F]+:0000 0A' /proc/net/tcp /proc/net/tcp6 2>/dev/null && https=yes
+		ip -4 addr show wlan0 2>/dev/null | grep -q 'inet ' && net=yes
+		[ "$1" = no ] && net=yes
+		[ "$(echo $pids | wc -w)" -ge 2 ] && [ $https = yes ] && [ $net = yes ] && break
+		if [ "$(cut -d. -f1 /proc/uptime)" -ge $end ]; then
+			why="not ready within 3 minutes (skvmd: $(echo $pids | wc -w) of 2, https: $https, network: $net)"
+			return 1
+		fi
+		sleep 5
+	done
+	sleep 30
+	[ "$(pidof skvmd)" = "$pids" ] || { why="skvmd restarted during the check"; return 1; }
+	return 0
+}
+
+case "${1:-}" in
+stage)
+	v=${2:?version}
+	umask 077
+	mkdir -p "$DIR"
+	printf 'STATE=trial\nVERSION=%s\nFROM=%s\n' "$v" "$(version)" > "$STATE"
+	sync
+	audit update_staged "version $v written to the spare slot; starting it to check it" ;;
+boot)
+	want=$(get VERSION)
+	if [ -z "$want" ]; then
+		finish
+		if healthy no; then
+			skvmd slot ok >/dev/null || log "could not record that this slot works"
+		else
+			# No update to go back from: say why, and leave the attempt counted.
+			audit start_check_failed "$why"
+		fi
+	elif [ "$(version)" != "$want" ]; then
+		audit update_failed "version $want did not start or did not finish its check; version $(version) is running"
+		finish
+		healthy no && skvmd slot ok >/dev/null
+	elif healthy yes; then
+		if skvmd slot ok >/dev/null; then
+			audit update_installed "version $want checked out and is now in use"
+		else
+			audit update_failed "version $want works, but that could not be recorded"
+		fi
+		finish
+	else
+		audit update_failed "version $want failed its check: $why; back to version $(get FROM)"
+		finish
+		skvmd slot leave >/dev/null && { sync; sleep 1; reboot; }
+	fi ;;
+status)
+	skvmd slot
+	[ -f "$STATE" ] && cat "$STATE" || echo "no update in progress" ;;
+*)
+	sed -n '4,16p' "$0" >&2; exit 2 ;;
+esac

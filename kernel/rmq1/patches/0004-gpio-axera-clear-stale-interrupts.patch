@@ -1,0 +1,41 @@
+diff --git a/drivers/gpio/gpio-axera.c b/drivers/gpio/gpio-axera.c
+index 313f9f5e7..87a334978 100644
+--- a/drivers/gpio/gpio-axera.c
++++ b/drivers/gpio/gpio-axera.c
+@@ -419,6 +419,28 @@ static void ax_gpio_clk(int ax_clk_id, bool on)
+ 	}
+ }
+ 
++/*
++ * The bootloader or an earlier kernel can leave pin interrupts enabled. Nothing
++ * here would acknowledge them, so one of them would repeat for ever. Pin
++ * directions and levels are kept.
++ */
++static void ax_gpio_quiet(struct ax_gpio *ax_gpio, unsigned int pins)
++{
++	unsigned int i;
++	u32 val;
++
++	for (i = 0; i < pins; i++) {
++		void __iomem *reg = ax_gpio_bank_base(ax_gpio, i);
++
++		val = readl_relaxed(reg);
++		val |= GPIO_INTMASK;
++		val &= ~(GPIO_INTEN | GPIO_PORTA_EOI);
++		writel_relaxed(val, reg);
++		writel_relaxed(val | GPIO_PORTA_EOI, reg);
++		writel_relaxed(val, reg);
++	}
++}
++
+ static int ax_gpio_probe(struct platform_device *pdev)
+ {
+ 	struct gpio_irq_chip *irq;
+@@ -496,6 +518,7 @@ static int ax_gpio_probe(struct platform_device *pdev)
+ 	}
+ 	ax_deassert_reset(ax_gpio);
+ 	ax_gpio_clk(clk_id, true);
++	ax_gpio_quiet(ax_gpio, gpio_nums);
+ 	pr_debug("%s enabled\n",__func__);
+ 	dev_set_drvdata(&pdev->dev, ax_gpio);
+ 	return devm_gpiochip_add_data(&pdev->dev, &ax_gpio->chip, ax_gpio);

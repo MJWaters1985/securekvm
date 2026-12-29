@@ -28,6 +28,9 @@
   <button id="logout" type="button" hidden>Log out</button>
 </header>
 
+<p id="idle-note" class="banner" role="alert" hidden>Nobody has used this page for a while. You will be logged out in
+  <span id="idle-left"></span> seconds. Move the mouse or press a key to stay.</p>
+
 <main>
   <section id="setup" hidden>
     <form id="setup-form" autocomplete="off">
@@ -70,16 +73,21 @@
 
   <section id="updating" hidden>
     <div id="updating-box">
-      <h1>Installing an update</h1>
-      <p>SecureKVM <strong id="upd-version"></strong></p>
+      <h1 id="upd-title">Installing an update</h1>
+      <p><span id="upd-what">SecureKVM</span> <strong id="upd-version"></strong></p>
       <ol id="upd-steps">
         <li>Checked and written to the spare slot</li>
         <li>Restarting into the new version</li>
         <li>Testing the new version</li>
-        <li>Restarting into the installed version</li>
+        <li id="upd-second">Restarting into the installed version</li>
+      </ol>
+      <ol id="upd-start-steps" hidden>
+        <li>Checked and stored</li>
+        <li>Restarting and replacing the start program</li>
       </ol>
       <p id="upd-status" class="muted" role="status"></p>
-      <p class="muted small">The device restarts twice, which logs you out. Keep this page open: it takes
+      <p id="upd-start-note" class="banner" hidden>Don't unplug the KVM until the login page is back.</p>
+      <p id="upd-note" class="muted small">The device restarts <span id="upd-times">twice</span>, which logs you out. Keep this page open: it takes
         about two minutes, and if the new version fails its test the device goes back to the current one
         by itself.</p>
     </div>
@@ -112,6 +120,14 @@
           </div>
         </div>
 
+        <div id="wifi-banner" class="banner" role="alert" hidden>
+          <p id="wifi-banner-text"></p>
+          <div class="row">
+            <button type="button" id="wifi-confirm">Keep this network</button>
+            <button type="button" id="wifi-revert" class="secondary">Go back now</button>
+          </div>
+        </div>
+
         <!-- Virtual media -->
         <!-- Video & audio -->
         <div class="panel" data-panel="video" hidden>
@@ -130,21 +146,34 @@
               have different modes, switching between them makes every connected computer detect the display again,
               and the picture takes a few seconds longer to appear.</p>
           </div>
-          <h2>HDMI audio</h2>
-          <label class="check"><input type="checkbox" id="audio-enabled"> Pass the managed computer's HDMI audio to the viewer</label>
+          <h2>Sound</h2>
+          <label class="check"><input type="checkbox" id="audio-enabled"> Pass the managed computer's sound to the viewer</label>
           <span id="audio-msg" class="muted small" role="status"></span>
-          <p class="muted small">Viewers turn sound on with the Sound button above the screen. The managed computer must use this HDMI output for sound.</p>
+          <p class="muted small">Viewers turn sound on with the Sound button above the screen. The managed computer must use the KVM (its video output) for sound.</p>
         </div>
 
         <div class="panel" data-panel="media">
           <h1>Virtual media</h1>
-          <p id="vm-unavailable" class="warn" hidden>The media storage is not available on this device.</p>
+          <p id="vm-unavailable" class="warn" hidden>Virtual media is not available on this device at the moment.</p>
+          <p id="vm-loading" class="muted" role="status">Loading…</p>
           <dl id="vm-status" class="kv"></dl>
           <div class="row"><button type="button" id="vm-detach" class="secondary" hidden>Detach</button>
             <span id="vm-msg" class="muted" role="status"></span></div>
           <p class="muted small">Images are presented to the managed computer read-only: .iso files as a CD/DVD drive,
             .img/.ima/.raw/.dd files as a USB disk. Attaching or detaching reconnects the keyboard and mouse for a moment.</p>
 
+          <div id="vm-stream" hidden>
+            <h2>Image from this computer</h2>
+            <p class="muted small">The file stays on your computer: the KVM reads the parts it needs through this page.
+              Keep the page open until you are done.</p>
+            <div class="inline-form">
+              <input type="file" id="vm-stream-file" accept=".iso,.img,.ima,.raw,.dd">
+              <button type="button" id="vm-stream-start">Attach</button>
+            </div>
+            <p id="vm-stream-msg" class="muted" role="status"></p>
+          </div>
+
+          <div id="vm-stored" hidden>
           <h2>Upload</h2>
           <div class="inline-form">
             <input type="file" id="vm-file" accept=".iso,.img,.ima,.raw,.dd">
@@ -160,6 +189,7 @@
           <h2>Stored images</h2>
           <div class="audit-wrap"><table id="vm-table"><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Uploaded</th><th></th></tr></thead><tbody></tbody></table></div>
           <p id="vm-empty" class="muted" hidden>No images yet.</p>
+          </div>
         </div>
 
         <!-- Network -->
@@ -167,6 +197,40 @@
           <h1>Network</h1>
           <h2>Current</h2>
           <dl id="net-status" class="kv"></dl>
+
+          <div id="wifi-section" hidden>
+            <h2>Wi-Fi</h2>
+            <p id="wifi-state"></p>
+            <form id="wifi-form" class="form-grid">
+              <label for="wifi-net">Network</label>
+              <div class="row">
+                <select id="wifi-net"></select>
+                <button type="button" id="wifi-scan" class="secondary">Scan</button>
+              </div>
+              <label for="wifi-name" class="wifi-hidden-only">Name</label>
+              <input id="wifi-name" class="wifi-hidden-only" maxlength="32" spellcheck="false" autocapitalize="off">
+              <label for="wifi-security" class="wifi-hidden-only">Security</label>
+              <select id="wifi-security" class="wifi-hidden-only">
+                <option value="wpa2">WPA2, or WPA2 and WPA3</option>
+                <option value="wpa3">WPA3 only</option>
+                <option value="open">None (open)</option>
+              </select>
+              <label for="wifi-pw" class="wifi-pw-only">Password</label>
+              <input id="wifi-pw" class="wifi-pw-only" type="password" minlength="8" maxlength="63" autocomplete="off">
+              <label for="wifi-country">Country</label>
+              <div>
+                <input id="wifi-country" maxlength="2" pattern="[A-Za-z]{2}" placeholder="US" spellcheck="false">
+                <p class="muted small">Optional two-letter code. Without it, only channels allowed everywhere are used.</p>
+              </div>
+              <span></span>
+              <div class="row">
+                <button type="submit">Join</button>
+                <span id="wifi-msg" class="muted" role="status"></span>
+              </div>
+            </form>
+            <p class="muted small">A new network is tried first: open the KVM over it and confirm within two minutes, or
+              the previous network comes back. A network chosen on the KVM's own screen is saved at once.</p>
+          </div>
 
           <h2>Settings</h2>
           <form id="net-form" class="form-grid">
@@ -357,6 +421,16 @@
               <span id="pw-msg" class="muted" role="status"></span></div>
           </form>
           <p class="muted small">At least 12 characters. Changing it logs out every other session.</p>
+
+          <h2>Automatic logout</h2>
+          <div class="form-grid">
+            <label for="idle-minutes">Without activity</label>
+            <select id="idle-minutes"></select>
+          </div>
+          <span id="idle-msg" class="muted small" role="status"></span>
+          <p class="muted small">Using the mouse or keyboard on this page or on the remote screen counts as activity; an open
+            page alone does not. Everyone is logged out after 12 hours in any case. A disk image that streams from a browser
+            keeps running after this logout, until 12 hours after that login.</p>
         </div>
 
         <!-- Audit -->
@@ -430,7 +504,28 @@
               <label for="screen-brightness">Brightness</label>
               <span class="row"><input type="range" id="screen-brightness" min="0" max="100" step="5">
                 <output id="screen-brightness-out" for="screen-brightness"></output></span>
+              <label for="screen-rotation" id="screen-rotation-label" hidden>Rotation</label>
+              <select id="screen-rotation" hidden>
+                <option value="0">0° (default)</option>
+                <option value="90">90° clockwise</option>
+                <option value="180">180°</option>
+                <option value="270">270° clockwise</option>
+              </select>
+              <label for="screen-off" id="screen-off-label" hidden>Turn off after</label>
+              <select id="screen-off" hidden aria-describedby="screen-off-hint">
+                <option value="30">30 seconds</option>
+                <option value="60">1 minute</option>
+                <option value="120">2 minutes</option>
+                <option value="300">5 minutes</option>
+                <option value="600">10 minutes</option>
+                <option value="1800">30 minutes</option>
+                <option value="0">Never</option>
+              </select>
             </div>
+            <p class="muted small" id="screen-off-hint" hidden>The screen turns off after this time without a touch; the
+              next touch only turns it on. A change waiting to be confirmed turns it on too. This and the
+              rotation change as soon as you choose them.</p>
+            <p class="muted small" id="screen-now-msg" role="status"></p>
             <h3 class="small">Dimming periods</h3>
             <p class="muted small">Other brightness levels for parts of the day, such as dimmer at night (0% turns the
               screen off). A period that ends before it starts runs past midnight; the first period that covers the
@@ -472,6 +567,8 @@
           <div id="fw-ready" hidden>
             <p><strong>Signature valid.</strong> Ready to install:</p>
             <dl id="fw-bundle" class="kv"></dl>
+            <p id="fw-start-note" class="banner" hidden>This replaces the start program. Don't unplug the KVM until
+              it's done.</p>
             <div class="row">
               <button type="button" id="fw-install">Install…</button>
               <button type="button" id="fw-discard" class="secondary">Discard</button>
@@ -574,12 +671,13 @@
       <p id="confirm-dlg-press">Press the <strong>reset button</strong> on the KVM briefly (under 3 seconds) to confirm:</p>
       <p id="confirm-dlg-hold" hidden>Hold the <strong>button on the front</strong> of the KVM for 3 seconds, until its
         screen says "Let go to confirm", and let go:</p>
+      <p id="confirm-dlg-touch" hidden>Touch <strong>Confirm</strong> on the KVM's screen, if it shows this same change:</p>
       <p id="confirm-dlg-pin" hidden>Type the PIN on the <strong>KVM's screen</strong>, which says what for:</p>
       <p><strong id="confirm-dlg-summary"></strong></p>
       <p id="confirm-dlg-locked" hidden>If the KVM is locked, touch its screen and unlock it first.</p>
-      <p id="confirm-dlg-why" class="muted small">This change gives root access, so it takes effect only with a press on the
-        device itself. The status light is blue while it waits; on the GL-RM4PE the front screen shows the
-        same change, so check that it matches. Holding the button for 10 seconds still resets all settings.</p>
+      <p id="confirm-dlg-why" class="muted small">A change like this one takes effect only when it is confirmed on the
+        device itself. If the KVM has a screen, it shows the same change, so check that it matches; the
+        GL-RM1PE's status light is blue while it waits. Holding the button for 10 seconds still resets all settings.</p>
       <p id="confirm-dlg-time" class="muted small" role="status"></p>
       <div class="row dialog-buttons">
         <button type="button" id="confirm-dlg-cancel" class="secondary">Cancel</button>
@@ -590,8 +688,12 @@
   <dialog id="fw-dlg" aria-labelledby="fw-dlg-title">
     <form id="fw-dlg-form">
       <h2 id="fw-dlg-title">Install update</h2>
-      <p>Install SecureKVM <strong id="fw-dlg-version"></strong>?</p>
-      <p class="muted small">The device restarts into it to test it, then restarts again, into the new version
+      <p id="fw-dlg-start" hidden>This replaces the start program, the small program that starts SecureKVM. You
+        confirm it on the device's screen; then the KVM restarts, which takes about a minute. Don't unplug it
+        until it's done: if it loses power while the start program is being written, it no longer starts and has
+        to be recovered over USB.</p>
+      <p class="fw-dlg-update">Install SecureKVM <strong id="fw-dlg-version"></strong>?</p>
+      <p class="muted small fw-dlg-update">The device restarts into it to test it, then restarts again, into the new version
         or, if the test fails, back into this one. This takes about two minutes; video, keyboard and mouse stop
         meanwhile. Do not unplug it during the update (if it loses power anyway, it recovers by itself).</p>
       <label for="fw-dlg-pw">Web password</label>

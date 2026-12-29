@@ -7,6 +7,7 @@
 # (each kernel mounts only that root filesystem).
 #   scripts/check-image.sh out/<board>
 set -eu
+D=$(dirname "$0")
 O=${1:?usage: check-image.sh out/<board>}
 die() { echo "check-image: $*" >&2; exit 1; }
 for f in rootfs.squashfs boot-a.img boot-b.img verity; do
@@ -18,7 +19,14 @@ root=$(v ROOT_HASH)
 echo "$root" | grep -qxE '[0-9a-f]{64}' || die "$O/verity has no root hash"
 [ "$(sha "$O/rootfs.squashfs")" = "$(v IMAGE_SHA256)" ] ||
 	die "$O/rootfs.squashfs is not the root filesystem $O/verity describes (rebuild)"
+# The GL-RMQ1's boot image is a compressed kernel.
+kernel() {
+	case "$(sed -n 's/^SECUREKVM_BOARD=//p' "$O/securekvm-release" 2>/dev/null)" in
+	rmq1) python3 -I "$D"/zimage-unpack.py "$1" ;;
+	*) cat "$1" ;;
+	esac
+}
 for s in a b; do
-	LC_ALL=C grep -qa "verity 1 [^ ]* [^ ]* 4096 4096 [0-9]* [0-9]* sha256 $root " "$O/boot-$s.img" ||
+	[ "$(kernel "$O/boot-$s.img" | LC_ALL=C grep -ca "verity 1 [^ ]* [^ ]* 4096 4096 [0-9]* [0-9]* sha256 $root ")" -ge 1 ] ||
 		die "$O/boot-$s.img is not built for this root filesystem (rebuild)"
 done

@@ -1,0 +1,178 @@
+diff --git a/drivers/media/platform/axera/open_vin_csi2.c b/drivers/media/platform/axera/open_vin_csi2.c
+index d4826c1b4..e8ad4b4db 100644
+--- a/drivers/media/platform/axera/open_vin_csi2.c
++++ b/drivers/media/platform/axera/open_vin_csi2.c
+@@ -64,7 +64,9 @@
+ #include <media/media-entity.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
++#include <media/v4l2-async.h>
+ #include <media/v4l2-fwnode.h>
++#include <media/v4l2-mc.h>
+ #include <media/v4l2-subdev.h>
+ 
+ #define OPENVIN_CSI2_NAME		"open_vin_csi2"
+@@ -323,6 +325,10 @@ struct openvin_csi2 {
+ 	struct media_pad pads[OPENVIN_NUM_PADS];
+ 	struct v4l2_ctrl_handler ctrls;
+ 
++	/* The video bridge at the sink endpoint, if it is a V4L2 subdev. */
++	struct v4l2_async_notifier notifier;
++	struct v4l2_subdev *source;
++
+ 	/* Standalone-mode owner of the subdev (M1 bring-up without M2). */
+ 	struct v4l2_device v4l2_dev;
+ 	bool standalone;
+@@ -623,6 +629,10 @@ static int openvin_rx_start(struct openvin_csi2 *priv)
+ 	 * warning, not a failure: the link comes up when the host starts
+ 	 * driving HDMI.
+ 	 */
++	/* A linked source starts only after this, so there is nothing to see yet. */
++	if (priv->source)
++		return 0;
++
+ 	ret = read_poll_timeout(isp_glb_rd, val,
+ 				(val & ISP_GLB_CSIRX_LOCK_MASK) ==
+ 				ISP_GLB_CSIRX_LOCKED,
+@@ -719,6 +729,16 @@ static irqreturn_t openvin_csi2_irq(int irq, void *arg)
+  * V4L2 subdev ops
+  */
+ 
++static int openvin_csi2_source(struct openvin_csi2 *priv, int enable)
++{
++	int ret;
++
++	if (!priv->source)
++		return 0;
++	ret = v4l2_subdev_call(priv->source, video, s_stream, enable);
++	return ret == -ENOIOCTLCMD ? 0 : ret;
++}
++
+ static int openvin_csi2_s_stream(struct v4l2_subdev *sd, int enable)
+ {
+ 	struct openvin_csi2 *priv = sd_to_openvin(sd);
+@@ -726,13 +746,23 @@ static int openvin_csi2_s_stream(struct v4l2_subdev *sd, int enable)
+ 
+ 	mutex_lock(&priv->lock);
+ 	if (enable && !priv->streaming) {
++		/*
++		 * The receiver locks only if its lanes are idle when it starts
++		 * and the source starts after it.
++		 */
+ 		enable_irq(priv->irq);
+ 		ret = openvin_rx_start(priv);
++		if (!ret) {
++			ret = openvin_csi2_source(priv, 1);
++			if (ret)
++				openvin_rx_stop(priv);
++		}
+ 		if (ret)
+ 			disable_irq(priv->irq);
+ 		else
+ 			priv->streaming = true;
+ 	} else if (!enable && priv->streaming) {
++		openvin_csi2_source(priv, 0);
+ 		disable_irq(priv->irq);
+ 		openvin_rx_stop(priv);
+ 		priv->streaming = false;
+@@ -1024,6 +1054,74 @@ static void openvin_parse_endpoint(struct openvin_csi2 *priv)
+ 		 priv->lane_swap[3], priv->lane_swap[4], priv->lane_swap[5]);
+ }
+ 
++static int openvin_source_bound(struct v4l2_async_notifier *nf,
++				struct v4l2_subdev *source,
++				struct v4l2_async_connection *asc)
++{
++	struct openvin_csi2 *priv = container_of(nf, struct openvin_csi2, notifier);
++	int ret;
++
++	ret = v4l2_create_fwnode_links_to_pad(source,
++					      &priv->pads[OPENVIN_PAD_SINK],
++					      MEDIA_LNK_FL_ENABLED |
++					      MEDIA_LNK_FL_IMMUTABLE);
++	if (ret)
++		return ret;
++	mutex_lock(&priv->lock);
++	priv->source = source;
++	mutex_unlock(&priv->lock);
++	return 0;
++}
++
++static void openvin_source_unbind(struct v4l2_async_notifier *nf,
++				  struct v4l2_subdev *source,
++				  struct v4l2_async_connection *asc)
++{
++	struct openvin_csi2 *priv = container_of(nf, struct openvin_csi2, notifier);
++
++	mutex_lock(&priv->lock);
++	priv->source = NULL;
++	mutex_unlock(&priv->lock);
++}
++
++static const struct v4l2_async_notifier_operations openvin_source_ops = {
++	.bound = openvin_source_bound,
++	.unbind = openvin_source_unbind,
++};
++
++/*
++ * Boards whose bridge has a V4L2 driver connect it to the sink endpoint. Where
++ * the endpoint has no remote, the bridge runs by itself.
++ */
++static int openvin_source_init(struct openvin_csi2 *priv)
++{
++	struct v4l2_async_connection *asc;
++	struct fwnode_handle *ep, *remote;
++	int ret;
++
++	v4l2_async_subdev_nf_init(&priv->notifier, &priv->sd);
++	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(priv->dev),
++					     OPENVIN_PAD_SINK, 0,
++					     FWNODE_GRAPH_ENDPOINT_NEXT);
++	remote = ep ? fwnode_graph_get_remote_endpoint(ep) : NULL;
++	if (remote) {
++		fwnode_handle_put(remote);
++		asc = v4l2_async_nf_add_fwnode_remote(&priv->notifier, ep,
++						      struct v4l2_async_connection);
++		if (IS_ERR(asc)) {
++			fwnode_handle_put(ep);
++			return PTR_ERR(asc);
++		}
++	}
++	fwnode_handle_put(ep);
++
++	priv->notifier.ops = &openvin_source_ops;
++	ret = v4l2_async_nf_register(&priv->notifier);
++	if (ret)
++		v4l2_async_nf_cleanup(&priv->notifier);
++	return ret;
++}
++
+ static int openvin_csi2_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1136,9 +1234,15 @@ static int openvin_csi2_probe(struct platform_device *pdev)
+ 		if (ret)
+ 			goto err_v4l2_dev;
+ 	} else {
+-		ret = v4l2_async_register_subdev(&priv->sd);
++		ret = openvin_source_init(priv);
+ 		if (ret)
+ 			goto err_subdev;
++		ret = v4l2_async_register_subdev(&priv->sd);
++		if (ret) {
++			v4l2_async_nf_unregister(&priv->notifier);
++			v4l2_async_nf_cleanup(&priv->notifier);
++			goto err_subdev;
++		}
+ 	}
+ 
+ 	platform_set_drvdata(pdev, priv);
+@@ -1177,6 +1281,8 @@ static void openvin_csi2_remove(struct platform_device *pdev)
+ 		v4l2_device_unregister_subdev(&priv->sd);
+ 		v4l2_device_unregister(&priv->v4l2_dev);
+ 	} else {
++		v4l2_async_nf_unregister(&priv->notifier);
++		v4l2_async_nf_cleanup(&priv->notifier);
+ 		v4l2_async_unregister_subdev(&priv->sd);
+ 	}
+ 	v4l2_subdev_cleanup(&priv->sd);

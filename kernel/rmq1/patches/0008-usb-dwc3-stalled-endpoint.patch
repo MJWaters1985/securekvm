@@ -1,0 +1,23 @@
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index 65dc47edd..db34ae813 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -3784,6 +3784,18 @@ static bool dwc3_gadget_endpoint_trbs_complete(struct dwc3_ep *dep,
+ 	if (!dep->endpoint.desc)
+ 		return no_started_trb;
+ 
++	/*
++	 * The endpoint was stalled after this transfer ended but before its
++	 * event was handled. A request queued since then must wait until the
++	 * host clears the stall: ClearFeature(ENDPOINT_HALT) gives back all
++	 * that was started, and e.g. mass storage's status would be lost.
++	 */
++	if (dep->flags & (DWC3_EP_STALL | DWC3_EP_WEDGE)) {
++		if (!list_empty(&dep->pending_list))
++			dep->flags |= DWC3_EP_DELAY_START;
++		goto out;
++	}
++
+ 	if (usb_endpoint_xfer_isoc(dep->endpoint.desc) &&
+ 		list_empty(&dep->started_list) &&
+ 		(list_empty(&dep->pending_list) || status == -EXDEV))

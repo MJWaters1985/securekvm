@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-// Package media wraps the C capture + Rockchip MPP H.264 encoder (media.c).
+// Package media wraps the C capture and H.264 encoder: Rockchip MPP
+// (media.c), or on the GL-RMQ1 a V4L2 encoder (media_v4l2.c).
 package media
 
 /*
-#cgo LDFLAGS: -lrockchip_mpp
+#cgo arm64 LDFLAGS: -lrockchip_mpp
 #include <stdlib.h>
 #include "media.h"
 */

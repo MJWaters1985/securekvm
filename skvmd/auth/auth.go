@@ -16,6 +16,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +31,6 @@ const (
 	MinPassword = 12
 	maxPassword = 72 // bcrypt limit
 
-	idleTimeout     = 30 * time.Minute
 	absoluteTimeout = 12 * time.Hour
 	maxSessions     = 16
 
@@ -53,6 +54,7 @@ var (
 
 type session struct {
 	created, seen time.Time
+	idled         bool // needs a new login
 }
 
 type failState struct {
@@ -66,6 +68,7 @@ type Auth struct {
 	path string
 
 	mu         sync.Mutex
+	idle       time.Duration
 	hash       []byte
 	sessions   map[string]*session
 	fails      map[string]*failState
@@ -78,6 +81,7 @@ type Auth struct {
 // Load reads the password hash (if any) from path.
 func Load(path string) (*Auth, error) {
 	a := &Auth{path: path, sessions: map[string]*session{}, fails: map[string]*failState{}, now: time.Now, uptime: bootUptime}
+	a.idle = loadIdle(a.idlePath())
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -332,47 +336,101 @@ func (a *Auth) ChangePassword(addr, current, code, newPw, keep string) error {
 // Dir is the state directory holding the password and TOTP secret.
 func (a *Auth) Dir() string { return filepath.Dir(a.path) }
 
-// Valid reports whether tok is a live session and refreshes its idle timer.
+// Valid reports whether tok is a live session. Asking is not activity: what
+// pages ask for by themselves must not keep a session from idling out. See
+// Touch.
 func (a *Auth) Valid(tok string) bool {
-	if len(tok) != 64 {
-		return false
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	s := a.findLocked(tok)
+	return s != nil && !s.idled
+}
+
+// Touch counts something a person did in a live session.
+func (a *Auth) Touch(tok string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s := a.findLocked(tok); s != nil && !s.idled {
+		s.seen = a.now()
+	}
+}
+
+// Attached reports whether what a session left running may go on: a disk
+// image read from its browser. That survives idling out, which needs a new
+// login for everything else, but not a logout, a password change or the
+// session's longest time.
+func (a *Auth) Attached(tok string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.findLocked(tok) != nil
+}
+
+// Remaining is how long a live session has if nobody does anything.
+func (a *Auth) Remaining(tok string) time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.findLocked(tok)
+	if s == nil || s.idled {
+		return 0
+	}
 	now := a.now()
-	a.expireLocked(now)
-	// Constant-time match against every live token (there are at most 16).
+	return min(a.idle-now.Sub(s.seen), absoluteTimeout-now.Sub(s.created))
+}
+
+// findLocked is the session with this token, also one that idled out.
+func (a *Auth) findLocked(tok string) *session {
+	if len(tok) != 64 {
+		return nil
+	}
+	a.expireLocked(a.now())
+	// Constant-time match against every token (there are at most 16).
 	var found *session
 	for k, s := range a.sessions {
 		if subtle.ConstantTimeCompare([]byte(k), []byte(tok)) == 1 {
 			found = s
 		}
 	}
-	if found == nil {
-		return false
-	}
-	found.seen = now
-	return true
+	return found
 }
 
-// Alive reports whether tok is still a live session, without counting as
-// activity (it does not refresh the idle timer). Open video and keyboard
-// streams are checked with it, so they end when their session does: logout,
-// expiry, or a password change.
-func (a *Auth) Alive(tok string) bool {
-	if len(tok) != 64 {
-		return false
+// IdleChoices are the idle times to choose from, in minutes. The longest is
+// a session's longest time, whatever is done in it.
+var IdleChoices = []int{5, 10, 15, 30, 60, 120, 240, 720}
+
+const defaultIdle = 30
+
+func (a *Auth) idlePath() string { return filepath.Join(a.Dir(), "session-idle") }
+
+// IdleMinutes is after how long without activity a session ends.
+func (a *Auth) IdleMinutes() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return int(a.idle / time.Minute)
+}
+
+// SetIdleMinutes saves the idle time. It holds for open sessions too.
+func (a *Auth) SetIdleMinutes(n int) error {
+	if !slices.Contains(IdleChoices, n) {
+		return errors.New("choose one of the offered times")
+	}
+	if err := writeSecretFile(a.idlePath(), []byte(strconv.Itoa(n)+"\n")); err != nil {
+		return err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.expireLocked(a.now())
-	found := false
-	for k := range a.sessions {
-		if subtle.ConstantTimeCompare([]byte(k), []byte(tok)) == 1 {
-			found = true
-		}
+	a.expireLocked(a.now()) // what has already idled out stays that way
+	a.idle = time.Duration(n) * time.Minute
+	return nil
+}
+
+// loadIdle reads the setting; the default if it is unset or damaged.
+func loadIdle(path string) time.Duration {
+	b, err := os.ReadFile(path)
+	n, cerr := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || cerr != nil || !slices.Contains(IdleChoices, n) {
+		n = defaultIdle
 	}
-	return found
+	return time.Duration(n) * time.Minute
 }
 
 // Logout ends a session.
@@ -391,18 +449,21 @@ func (a *Auth) LogoutAll() {
 
 func (a *Auth) expireLocked(now time.Time) {
 	for k, s := range a.sessions {
-		if now.Sub(s.seen) > idleTimeout || now.Sub(s.created) > absoluteTimeout {
+		if now.Sub(s.created) > absoluteTimeout {
 			delete(a.sessions, k)
+		} else if now.Sub(s.seen) > a.idle {
+			s.idled = true // for good: see Attached
 		}
 	}
 }
 
+// dropOldestLocked makes room: a session that idled out goes before one in use.
 func (a *Auth) dropOldestLocked() {
 	var oldest string
-	var t time.Time
+	var o *session
 	for k, s := range a.sessions {
-		if oldest == "" || s.created.Before(t) {
-			oldest, t = k, s.created
+		if o == nil || s.idled && !o.idled || s.idled == o.idled && s.created.Before(o.created) {
+			oldest, o = k, s
 		}
 	}
 	delete(a.sessions, oldest)

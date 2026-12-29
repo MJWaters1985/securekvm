@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"log"
 	"path/filepath"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"skvmd/pinlock"
 	"skvmd/priv"
 	"skvmd/settings"
+	"skvmd/wifi"
 )
 
 // privAPI is the web service's view of privd: the same operations as the
@@ -44,6 +46,16 @@ func (p *privAPI) NetApply(n settings.Network) (trial bool, err error) {
 func (p *privAPI) NetConfirm() error { return p.c.Call("net.confirm", nil, nil) }
 func (p *privAPI) NetRevert() error  { return p.c.Call("net.revert", nil, nil) }
 
+// Wifi is the Wi-Fi state; Present is false on devices with Ethernet.
+func (p *privAPI) Wifi() (s wifiState) { p.get("wifi.get", &s); return }
+func (p *privAPI) WifiScan() (l []wifiNetwork, err error) {
+	err = p.c.Call("wifi.scan", nil, &l)
+	return
+}
+func (p *privAPI) WifiJoin(c wifi.Config) error { return p.c.Call("wifi.join", c, nil) }
+func (p *privAPI) WifiConfirm() error           { return p.c.Call("wifi.confirm", nil, nil) }
+func (p *privAPI) WifiRevert() error            { return p.c.Call("wifi.revert", nil, nil) }
+
 func (p *privAPI) NTP() (bool, []settings.NTPServer, []settings.NTPServer) {
 	var r ntpState
 	p.get("ntp.get", &r)
@@ -72,7 +84,7 @@ func (p *privAPI) RemoveSSHKey(fingerprint string) (gone settings.SSHKey, err er
 
 // confirmArgs is a root-level change for privd to hold until the reset
 // button is pressed (skvmd/confirm): Op is ssh.auth, ssh.keys.add, ssh.rootpw
-// or settings.reset, with that change's fields. lock.set and lock.off wait
+// settings.reset or start.replace, with that change's fields. lock.set and lock.off wait
 // for the PIN on the front screen instead (skvmd/pinlock).
 type confirmArgs struct {
 	Op           string `json:"op"`
@@ -83,6 +95,7 @@ type confirmArgs struct {
 	Text         string `json:"text,omitempty"`
 	RootPassword string `json:"rootPassword,omitempty"`
 	PIN          string `json:"pin,omitempty"`
+	Digest       string `json:"digest,omitempty"`
 }
 
 func (p *privAPI) RequestConfirm(a confirmArgs) (st confirm.Status, err error) {
@@ -139,10 +152,11 @@ func (p *privAPI) SetLockTimeout(minutes int) error {
 	return p.c.Call("lock.timeout", map[string]int{"minutes": minutes}, nil)
 }
 
-// ReportViewers says whether someone watches remotely: the output for a
+// ReportViewers says how many watch remotely: the GL-RMQ1's screen shows it,
+// and the output for a
 // monitor on the KVM can't be off then.
-func (p *privAPI) ReportViewers(on bool) error {
-	return p.c.Call("lock.viewers", map[string]bool{"on": on}, nil)
+func (p *privAPI) ReportViewers(n int) error {
+	return p.c.Call("viewers", map[string]int{"count": n}, nil)
 }
 
 func (p *privAPI) Display() (s settings.DisplayState) { p.get("display.get", &s); return }
@@ -165,6 +179,9 @@ func (p *privAPI) VerifyUpdate() (info bundleInfo, err error) {
 	err = p.c.Call("update.verify", nil, &info)
 	return
 }
+
+// Start is the GL-RMQ1's start program.
+func (p *privAPI) Start() (s startInfo) { p.get("start.get", &s); return }
 
 // InstallUpdate has privd install the uploaded bundle if its digest is
 // digest; the device then restarts into the new version to check it.
@@ -201,6 +218,22 @@ func (g privGadget) Detach() error {
 	}
 	g.dev.Suspend()
 	return errors.Join(g.p.c.Call("gadget.detach", nil, nil), g.dev.Resume())
+}
+
+// streamGadget presents an image that stays in the browser (GL-RMQ1).
+type streamGadget struct{ privGadget }
+
+func (g streamGadget) Stream(size int64, cdrom bool) (io.ReadWriteCloser, error) {
+	c, err := g.p.c.Stream("gadget.stream", map[string]any{"size": size, "cdrom": cdrom})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (g streamGadget) Present() error {
+	g.dev.Suspend()
+	return errors.Join(g.p.c.Call("gadget.stream.present", nil, nil), g.dev.Resume())
 }
 
 // Screen is the front display setting (RM4PE).

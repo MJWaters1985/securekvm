@@ -10,6 +10,8 @@
 //	skvmd passwd          set the web password (reads it from stdin)
 //	skvmd totp enable     require an authenticator code at login
 //	skvmd totp disable    stop requiring it
+//	skvmd wifi-run        become the Wi-Fi service, with the saved network and
+//	                      its own unprivileged user (S39wifi)
 //	skvmd boot-test-slot  restart into the test slot (B) once; the next
 //	                      reboot or power cycle returns to the installed slot
 //	skvmd update verify <bundle>   check a signed update bundle
@@ -33,6 +35,7 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
 	"skvmd/about"
@@ -41,6 +44,7 @@ import (
 	"skvmd/certs"
 	"skvmd/enroll"
 	"skvmd/hid"
+	"skvmd/imgstream"
 	"skvmd/media"
 	"skvmd/priv"
 	"skvmd/redirect"
@@ -48,6 +52,7 @@ import (
 	"skvmd/settings"
 	"skvmd/stream"
 	"skvmd/vmedia"
+	"skvmd/wifi"
 )
 
 func main() {
@@ -63,8 +68,15 @@ func main() {
 		passwd(os.Args[2:])
 	case "totp":
 		totp(os.Args[2:])
+	case "wifi-run": // GL-RMQ1
+		wifiRun()
+	case "boot-progress": // GL-RMQ1, from S00progress
+		bootProgress()
 	case "boot-test-slot":
 		bootTestSlot(os.Args[2:])
+		return
+	case "slot": // GL-RMQ1
+		slotCmd(os.Args[2:])
 	case "update":
 		updateCmd(os.Args[2:])
 	default:
@@ -72,8 +84,22 @@ func main() {
 	}
 }
 
+// wifiRun becomes wpa_supplicant. Damaged settings are reported, but it starts
+// all the same (without a network), so that one can be set up on the screen.
+func wifiRun() {
+	m := wifi.New(settings.BoardIface(settings.System().Board))
+	if err := m.Prepare(); err != nil {
+		fmt.Fprintln(os.Stderr, "skvmd wifi-run:", err)
+	}
+	if _, err := os.Stat(m.ActiveConf); err != nil {
+		os.Exit(1)
+	}
+	fatal(sandbox.Confine(wifi.User, []uint{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW},
+		[]string{"/usr/sbin/wpa_supplicant", "-B", "-s", "-D", "nl80211", "-i", m.Iface, "-c", m.ActiveConf}, nil))
+}
+
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd privd [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir] | skvmd boot-test-slot | skvmd update verify|install <bundle>")
+	fmt.Fprintln(os.Stderr, "usage: skvmd serve [flags] | skvmd privd [flags] | skvmd passwd [-data dir] | skvmd totp enable|disable|status [-data dir] | skvmd wifi-run | skvmd boot-progress | skvmd boot-test-slot | skvmd slot [ok|leave] | skvmd update verify|install <bundle>")
 	os.Exit(2)
 }
 
@@ -232,6 +258,12 @@ func serve(args []string) {
 
 	al := audit.Open(*data, logger)
 	hub.SetEvents(al.Record)
+	var stream *imgstream.Manager
+	if hidDev != nil && imgstream.Supported() {
+		stream = &imgstream.Manager{Gadget: streamGadget{privGadget{p: p, dev: hidDev}},
+			Alive: a.Attached, Event: al.Record, Logf: logger.Printf}
+		go stream.Run()
+	}
 	// Streams end with their login session: logout and password changes
 	// check at once (server.go); expiry is caught here.
 	go func() {
@@ -274,10 +306,17 @@ func serve(args []string) {
 		auth: a, hub: hub, audit: al, log: logger, certs: certStore,
 		priv: p, redirect: redir, enroll: enroll.New(), media: vmStore,
 		inputMode: inputMode, legal: legal, typer: typer,
+		stream: stream, streamOnly: settings.BoardStreamsMedia(settings.System().Board),
+	}
+	if settings.System().Board == "rmq1" {
+		// Only root can look inside, but anyone may see that it exists.
+		handlers.updateTesting = func() bool { _, err := os.Stat(updateDir); return err == nil }
 	}
 	srv := newServer(*listen, handlers)
 	if sw, _ := settings.Switch(); sw.Present {
 		go handlers.followButton()
+		go handlers.reportViewers()
+	} else if settings.System().Board == "rmq1" { // its screen shows it
 		go handlers.reportViewers()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

@@ -2,6 +2,10 @@
 # Format: NAME URL REF
 rockchip_kernel  https://github.com/rockchip-linux/kernel           77168c8d5ab82399f65a80e9f807b50ba37cf483
 buildroot        https://gitlab.com/buildroot.org/buildroot.git    d315b345a1b68487e7ebac9fb7be0949d57ec327
+linux            https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536
+# linux (GL-RMQ1 only; the last column is the archive's SHA-256): 6.18.71,
+# 2026-12-23, the newest long-term kernel. Not 7.3: its drivers for this chip
+# (kernel/rmq1/patches) are made for 6.18, which gets fixes for years.
 # rockchip_kernel: branch develop-6.1 (6.1.172, 2026-07-29). The RM1PE board
 # files (kernel/dts, kernel/rm1pe_defconfig) come from gl-inet/kernel-6.1 at
 # 72f030f46063a2b69395f73d0ac9d28081dd0dfc and are kept in this repository.

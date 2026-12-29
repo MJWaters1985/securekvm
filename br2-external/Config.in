@@ -1,1 +1,2 @@
 source "$BR2_EXTERNAL_SECUREKVM_PATH/package/Config.in"
+source "$BR2_EXTERNAL_SECUREKVM_PATH/package/aic8800-firmware/Config.in"

@@ -1,0 +1,53 @@
+diff --git a/drivers/media/platform/axera/vc8000e/eswin/vc8000_vcmd_driver.c b/drivers/media/platform/axera/vc8000e/eswin/vc8000_vcmd_driver.c
+index 2702e99a6..7d81669c3 100644
+--- a/drivers/media/platform/axera/vc8000e/eswin/vc8000_vcmd_driver.c
++++ b/drivers/media/platform/axera/vc8000e/eswin/vc8000_vcmd_driver.c
+@@ -3987,28 +3987,10 @@ int hantroenc_vcmd_init(void)
+ 		hantrovcmd_data[i].software_triger_abort = 0;
+ 	}
+ 
+-	result = register_chrdev(hantrovcmd_major, DRIVER_NAME, &hantrovcmd_fops);
+-	if (result < 0) {
+-		LOG_ERR("vcmd_driver: unable to get major <%d>\n",
+-			hantrovcmd_major);
+-		goto err1;
+-	} else if (result != 0) {
+-		/* this is for dynamic major */
+-		hantrovcmd_major = result;
+-	}
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,6,0)
+-    venc_class = class_create(VENC_CLASS_NAME);
+-#else
+-    venc_class = class_create(THIS_MODULE, VENC_CLASS_NAME);
+-#endif
+-    if (IS_ERR(venc_class)) {
+-        venc_class = NULL;
+-        LOG_ERR("%s(%d): Failed to create the class.\n", __func__, __LINE__);
+-        goto err;
+-    }else{
+-        device_create(venc_class, NULL, MKDEV(hantrovcmd_major, 0), NULL, VENC_DEV_NAME);
+-        LOG_NOTICE("create device node-%s done\n", VENC_DEV_NAME);
+-    }
++	/*
++	 * No character device: it hands programs the encoder's command queue
++	 * and physical addresses. The V4L2 encoder is the only user.
++	 */
+ 	result = vcmd_reserve_IO();
+ 	if (result < 0)
+ 		goto err;
+@@ -4084,7 +4066,6 @@ int hantroenc_vcmd_init(void)
+ 
+ 	return 0;
+ err:
+-	unregister_chrdev(hantrovcmd_major, DRIVER_NAME);
+ 	if (venc_class) {
+         LOG_NOTICE("destroy device node - %s\n", DRIVER_NAME);
+         device_destroy(venc_class, MKDEV(hantrovcmd_major, 0));
+@@ -4135,7 +4116,6 @@ static void hantroenc_vcmd_exit(bool powered)
+ 
+ 	vcmd_release_IO();
+ 	vfree(hantrovcmd_data);
+-	unregister_chrdev(hantrovcmd_major, DRIVER_NAME);
+ 	if (venc_class) {
+ 		LOG_NOTICE("destroy device node - %s\n", DRIVER_NAME);
+ 		device_destroy(venc_class, MKDEV(hantrovcmd_major, 0));

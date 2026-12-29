@@ -65,6 +65,9 @@ ktexts = [add_text(os.path.join(KSRC, "COPYING"), "COPYING"),
           add_text(os.path.join(KSRC, "LICENSES/preferred/GPL-2.0"), "GPL-2.0"),
           add_text(os.path.join(KSRC, "LICENSES/exceptions/Linux-syscall-note"), "Linux-syscall-note")]
 add("linux", KREL, "GPL-2.0-only WITH Linux-syscall-note",
+    "kernel.org, with drivers for the chip from onekvm/linux-6.18-ax620e and onekvm/osdrv-ax620e, "
+    "AICSemi's Wi-Fi driver and SecureKVM patches (kernel/rmq1)"
+    if KSRC.rstrip("/").endswith("-rmq1") else
     "rockchip-linux/kernel develop-6.1 with upstream stable fixes merged in (kernel/stable), "
     "the RM1PE board files from gl-inet/kernel-6.1 and SecureKVM patches", ktexts)
 

@@ -177,7 +177,7 @@ func TestWrongTriesWait(t *testing.T) {
 	for _, c := range []struct {
 		fails int
 		want  time.Duration
-	}{{0, 0}, {2, 0}, {3, 30 * time.Second}, {4, time.Minute}, {7, 8 * time.Minute}, {8, maxWait}, {1 << 40, maxWait}} {
+	}{{0, 0}, {2, 0}, {3, 30 * time.Second}, {4, time.Minute}, {7, 8 * time.Minute}, {8, maxWait}, {1 << 30, maxWait}} {
 		if got := wait(c.fails); got != c.want {
 			t.Errorf("wait(%d) = %v, want %v", c.fails, got, c.want)
 		}
