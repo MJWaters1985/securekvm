@@ -21,6 +21,8 @@ Tried with one set of devices only: the GL-RM4PE's local console (a monitor,
 keyboard and mouse plugged into the KVM itself), and everything about the
 GL-RMQ1, which was added in v0.2.1.
 
+What is planned next: [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## What it looks like
 
 These pictures show the real web page and the real pages of the device's
@@ -74,6 +76,7 @@ ones that are kept.
 | Path | What |
 | --- | --- |
 | `docs/ARCHITECTURE.md` | Design, licensing, security model, phases |
+| `docs/ROADMAP.md` | What is planned for the next version |
 | `sources.lock` | Every upstream source, pinned to a commit or tag |
 | `container/` | Build environment (podman or docker) |
 | `kernel/` | Kernel config, board device trees, drivers, patches and the upstream stable merge (`kernel/stable/`) of the GL-RM1PE and GL-RM4PE; everything for the GL-RMQ1's kernel in `kernel/rmq1/` |
