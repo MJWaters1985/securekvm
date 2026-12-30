@@ -311,7 +311,8 @@ the in-tree driver and `kmpp` must not be used together.
   flash (0x18000), which our driver patch writes, reads back and verifies
   only when the owner changes the setting (and only if it differs). Firmware
   and HDCP key areas of the flash are never written, and with no setting the
-  bridge's existing EDID is left alone.
+  bridge's existing EDID is left alone. RMQ1: one setting, loaded like the
+  RM4PE's; its modes differ, see [Display modes](#display-modes).
 - Time zone: `/etc/localtime` links to `/data/localtime`, which links to
   the chosen IANA zone in the image's `/usr/share/zoneinfo` (no link: UTC).
   The system log and the web page's times follow it; the clock itself stays
@@ -731,10 +732,30 @@ There is no uninstaller: the stock system is gone. The way back is the
 processor's USB mode, which works whatever is in the flash
 ([RECOVERY.md](RECOVERY.md#back-to-gls-firmware)).
 
+### Display modes
+
+- The bridge shows a picture only if the computer sends it over all four
+  DisplayPort lanes. Computers use as few as the picture needs, and up to a
+  pixel clock of 108 MHz two are enough. So every mode the KVM offers has at
+  least 120 MHz: smaller ones get a longer horizontal blanking
+  (`fourLanes` in `skvmd/settings/edid.go`). Size and refresh rate stay the
+  same. 640×480, which every display must list, gives no picture.
+- The largest mode is 2560×1440 at 60 Hz. The memory set aside for captured
+  frames doesn't hold 3840×2160.
+- Loading the EDID: the chip's mailbox shares registers with its output
+  switch. The driver stops polling during a load, and waits for the first
+  mailbox command too; without that the computer now and then read a mixture
+  of the old and the new EDID.
+- Capture: a stop while the computer sends nothing leaves the capture block in
+  a state in which the next start gives no frames. The driver clears it with a
+  short start and stop before each start (`kernel/rmq1/patches/0016`).
+
 ### Not tried or known to be missing
 
-- Display modes other than the usual 1080p at 60 Hz, changing the display
-  mode setting, and sound at rates other than 48 kHz.
+- Sound at rates other than 48 kHz.
+- The video chip sometimes fails to take the computer's signal after a change
+  of resolution. It drops the connection after about 6 seconds and the next
+  attempt works; the driver doesn't step in.
 - Computers other than the one test computer.
 - A flash with bad blocks (only in the emulator).
 

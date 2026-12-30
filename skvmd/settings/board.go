@@ -24,6 +24,10 @@ func BoardGPIO(board string) (button, led string) {
 // touch screen to set it up.
 func BoardHasWifi(board string) bool { return board == "rmq1" }
 
+// BoardDisplayPort reports whether the computer's picture arrives over
+// DisplayPort (USB-C) instead of HDMI.
+func BoardDisplayPort(board string) bool { return board == "rmq1" }
+
 // BoardStreamsMedia: virtual media images stay in the browser; the device has
 // no storage for them.
 func BoardStreamsMedia(board string) bool { return board == "rmq1" }

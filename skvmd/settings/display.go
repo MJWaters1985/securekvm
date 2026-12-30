@@ -86,7 +86,7 @@ func savedModes() []string {
 // Display reports the display-mode setting.
 func Display() DisplayState {
 	path, flash := edidFile()
-	return DisplayState{Present: path != "", Flash: flash, Modes: savedModes(), Choices: DisplayModes}
+	return DisplayState{Present: path != "", Flash: flash, Modes: savedModes(), Choices: BoardModes()}
 }
 
 // portEDID is the EDID for computer port (1-based); nil for "leave the

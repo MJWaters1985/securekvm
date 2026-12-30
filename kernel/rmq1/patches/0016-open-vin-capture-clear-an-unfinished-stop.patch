@@ -1,0 +1,70 @@
+Clear a stop left over in the capture block before each start.
+
+--- a/drivers/media/platform/axera/open_vin_capture.c
++++ b/drivers/media/platform/axera/open_vin_capture.c
+@@ -367,6 +367,7 @@
+ 	resource_size_t carveout_size;
+ 	/* The pool is a reusable CMA area, not a declared coherent region. */
+ 	bool carveout_cma;
++	bool stopped_before;	/* a stop may be left over, see ovc_flush_stop() */
+ };
+ 
+ static inline struct ovc_buffer *to_ovc_buffer(struct vb2_v4l2_buffer *vbuf)
+@@ -1412,6 +1413,40 @@
+ 	ovc_wr(ovc, OVC_AXI_YUV_CTRL, 0);
+ }
+ 
++/*
++ * After a stop without an input (the computer changed its display mode, or
++ * went away), with nothing resetting the block between two streams,
++ * the next start gives no frames at all, and only the one after it works
++ * (measured on the GL-RMQ1: 6 of 6 without an input, 0 of 5 with one). So
++ * run the front end for a moment with the input present, and stop it again.
++ * 20 ms were enough at 60 Hz; this is more than one frame at 24 Hz.
++ * The frame-done interrupt is off, and a frame that does arrive goes to the
++ * buffer the stream starts with.
++ */
++#define OVC_FLUSH_MS	60
++
++static void ovc_flush_stop(struct ovc_dev *ovc)
++{
++	struct ovc_buffer *buf;
++	unsigned long flags;
++
++	ovc_irq_teardown(ovc);
++	ovc_ife_go(ovc, true);
++	ovc_wr(ovc, OVC_IFE_FLUSH, 0xffffffff);
++	ovc_wdma_enable(ovc, true);
++	ovc_sif_start(ovc);
++	spin_lock_irqsave(&ovc->irqlock, flags);
++	buf = list_first_entry(&ovc->buf_list, struct ovc_buffer, list);
++	ovc_wdma_program_buffer(ovc, ovc_buf_dma_addr(&buf->vb.vb2_buf));
++	spin_unlock_irqrestore(&ovc->irqlock, flags);
++	msleep(OVC_FLUSH_MS);
++
++	ovc_sif_stop(ovc);
++	ovc_rmw(ovc, OVC_WDMA_TRIG(wdma_chn), ~(u32)BIT(0), 0);
++	ovc_wdma_enable(ovc, false);
++	ovc_ife_go(ovc, false);
++}
++
+ static int ovc_start_streaming(struct vb2_queue *vq, unsigned int count)
+ {
+ 	struct ovc_dev *ovc = vb2_get_drv_priv(vq);
+@@ -1449,6 +1484,8 @@
+ 
+ 	/* data-source mux enable strobe (write-only; mirror +0x16c = 0x30) */
+ 	ovc_wr(ovc, OVC_TOP_MUX_EN, OVC_TOP_MUX_VAL);
++	if (ovc->stopped_before)
++		ovc_flush_stop(ovc);
+ 	/* go RMW under the vendor's keep-mask, then the flush word */
+ 	ovc_ife_go(ovc, true);
+ 	ovc_wr(ovc, OVC_IFE_FLUSH, 0xffffffff);
+@@ -1479,6 +1516,7 @@
+ {
+ 	struct ovc_dev *ovc = vb2_get_drv_priv(vq);
+ 
++	ovc->stopped_before = true;
+ 	/* The frame-done ISR must not re-arm WDMA while we stop it. */
+ 	disable_irq(ovc->irq);
+ 	/* reverse order: stop the source, then the datapath, then the IRQ */

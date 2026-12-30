@@ -94,6 +94,70 @@ func TestModeEDIDs(t *testing.T) {
 	}
 }
 
+// On the GL-RMQ1 every offered mode must need four DisplayPort lanes, with the
+// same picture size and refresh rate as on the other boards.
+func TestDisplayPortEDIDs(t *testing.T) {
+	auto, err := modeEDID(AutoMode, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEDID(t, "auto", auto)
+	n := 0
+	timings := func(name string, e []byte) {
+		all := [][]byte{e[54:72], e[72:90], e[90:108], e[108:126]}
+		for p := 128 + int(e[130]); p+18 <= 255; p += 18 {
+			all = append(all, e[p:p+18])
+		}
+		for _, d := range all {
+			khz := (int(d[0]) | int(d[1])<<8) * 10
+			if khz == 0 {
+				continue
+			}
+			n++
+			w, h := int(d[2])|int(d[4]>>4)<<8, int(d[5])|int(d[7]>>4)<<8
+			hb, vb := int(d[3])|int(d[4]&15)<<8, int(d[6])|int(d[7]&15)<<8
+			hz := float64(khz) * 1000 / float64((w+hb)*(h+vb))
+			if khz < minDPKHz || khz > 300000 {
+				t.Errorf("%s: %dx%d at %d kHz", name, w, h, khz)
+			}
+			if hz < 23.5 || hz > 60.5 {
+				t.Errorf("%s: %dx%d at %.2f Hz", name, w, h, hz)
+			}
+		}
+		for _, v := range e[133 : 133+int(e[132]&31)] {
+			if e[132]>>5 == 2 && v != 16 && v != 31 {
+				t.Errorf("%s: offers CTA mode %d, which needs less than four lanes", name, v)
+			}
+		}
+	}
+	timings("auto", auto)
+	if n != 7 {
+		t.Errorf("auto: %d detailed timings, want 7", n)
+	}
+	if _, err := modeEDID("3840x2160@30", true); err == nil {
+		t.Error("offers 4K, which the GL-RMQ1 has no memory for")
+	}
+	if n := len(modesFor(true)); n != len(DisplayModes)-1 {
+		t.Errorf("%d modes", n)
+	}
+	for _, m := range modesFor(true) {
+		e, err := modeEDID(m.ID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkEDID(t, m.ID, e)
+		timings(m.ID, e)
+		if w, h, _ := preferred(e); w != m.t.W || h != m.t.H {
+			t.Errorf("%s: preferred %dx%d", m.ID, w, h)
+		}
+		f := fourLanes(m.t)
+		hz := float64(f.PixelKHz) * 1000 / float64((f.W+f.HFP+f.HSync+f.HBP)*(f.H+f.VFP+f.VSync+f.VBP))
+		if hz < float64(m.t.Hz)-0.3 || hz > float64(m.t.Hz)+0.3 {
+			t.Errorf("%s: %.2f Hz", m.ID, hz)
+		}
+	}
+}
+
 // fakeEDID makes a writable edid file for the RAM (RM4PE) or flash (RM1PE)
 // driver.
 func fakeEDID(t *testing.T, flash bool) string {
@@ -241,11 +305,12 @@ func TestDumpEDIDs(t *testing.T) {
 		t.Skip("SKVM_EDID_DUMP not set")
 	}
 	ids := []string{AutoMode}
-	for _, m := range DisplayModes {
+	dp := os.Getenv("SKVM_EDID_DP") != ""
+	for _, m := range modesFor(dp) {
 		ids = append(ids, m.ID)
 	}
 	for _, id := range ids {
-		e, _ := ModeEDID(id)
+		e, _ := modeEDID(id, dp)
 		if err := os.WriteFile(filepath.Join(dir, id+".bin"), e, 0o644); err != nil {
 			t.Fatal(err)
 		}

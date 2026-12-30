@@ -35,7 +35,8 @@ type Mode struct {
 const AutoMode = "auto"
 
 // DisplayModes are the choices besides AutoMode, largest first. All fit the
-// capture (up to 3840×2160 at 30 Hz, 300 MHz pixel clock).
+// capture (up to 3840×2160 at 30 Hz, 300 MHz pixel clock), except on the
+// GL-RMQ1; see modesFor.
 var DisplayModes = []Mode{
 	{"3840x2160@30", "3840 × 2160, 30 Hz", t4k30},
 	{"2560x1440@60", "2560 × 1440, 60 Hz", t1440p60},
@@ -78,12 +79,33 @@ var (
 	t1024x768  = Timing{1024, 768, 60, 65000, 24, 136, 160, 3, 6, 29, false, false, 0}
 )
 
-// ValidMode reports whether id is AutoMode or one of DisplayModes.
+// maxDPWidth is the GL-RMQ1's limit: it is made for 2560×1440 at 60 Hz, and
+// its memory for captured frames doesn't hold 3840×2160.
+const maxDPWidth = 2560
+
+// modesFor returns the choices for a board, dp being the GL-RMQ1's kind.
+func modesFor(dp bool) []Mode {
+	if !dp {
+		return DisplayModes
+	}
+	var l []Mode
+	for _, m := range DisplayModes {
+		if m.t.W <= maxDPWidth {
+			l = append(l, m)
+		}
+	}
+	return l
+}
+
+// BoardModes are this device's choices besides AutoMode.
+func BoardModes() []Mode { return modesFor(BoardDisplayPort(System().Board)) }
+
+// ValidMode reports whether id is AutoMode or one of BoardModes.
 func ValidMode(id string) bool {
 	if id == AutoMode {
 		return true
 	}
-	for _, m := range DisplayModes {
+	for _, m := range BoardModes() {
 		if m.ID == id {
 			return true
 		}
@@ -91,13 +113,51 @@ func ValidMode(id string) bool {
 	return false
 }
 
-// ModeEDID builds the EDID for a mode setting.
+// minDPKHz is the lowest pixel clock the GL-RMQ1's bridge is given. It takes
+// its picture over DisplayPort and shows nothing unless all four lanes carry
+// it (measured: 1280x720 works at 131 MHz and not at 96), but computers use
+// as few lanes as the picture needs: two are enough up to 108 MHz at 24 bits
+// per pixel.
+const minDPKHz = 120000
+
+// fourLanes gives a mode that needs too little bandwidth for four DisplayPort
+// lanes a longer horizontal blanking; picture size and refresh rate stay the
+// same. It is no longer the CTA-861 timing then.
+func fourLanes(t Timing) Timing {
+	if t.PixelKHz >= minDPKHz {
+		return t
+	}
+	lines := t.H + t.VFP + t.VSync + t.VBP
+	perSecond := lines * t.Hz
+	total := (minDPKHz*1000/perSecond + 8) / 8 * 8
+	t.HBP = total - t.W - t.HFP - t.HSync
+	t.PixelKHz = (total*perSecond + 5000) / 10000 * 10 // EDIDs count in 10 kHz
+	t.VIC = 0
+	return t
+}
+
+// ModeEDID builds the EDID for a mode setting, for this device.
 func ModeEDID(id string) ([]byte, error) {
+	return modeEDID(id, BoardDisplayPort(System().Board))
+}
+
+func modeEDID(id string, dp bool) ([]byte, error) {
 	if id == AutoMode {
+		if dp {
+			return autoEDIDDP(), nil
+		}
 		return autoEDID(), nil
 	}
-	for _, m := range DisplayModes {
+	for _, m := range modesFor(dp) {
 		if m.ID == id {
+			if dp && m.t.Hz < 50 {
+				// Some computers (KDE, for one) avoid 30 Hz: without another choice
+				// they take 640x480, which uses too few lanes for a picture.
+				return singleEDID(fourLanes(m.t), t1080p60), nil
+			}
+			if dp {
+				return singleEDID(fourLanes(m.t)), nil
+			}
 			return singleEDID(m.t), nil
 		}
 	}
@@ -271,17 +331,32 @@ func autoEDID() []byte {
 	return append(b, cta(vics, []Timing{t1920x1200, t1366x768})...)
 }
 
-// singleEDID offers t (and 640×480, which every display must support).
-func singleEDID(t Timing) []byte {
+// autoEDIDDP is autoEDID for the GL-RMQ1: only modes that use four lanes (see
+// fourLanes), so the small ones are detailed timings of our own.
+func autoEDIDDP() []byte {
+	est := [3]byte{0x20, 0, 0} // 640x480 at 60 Hz, which every display must list
+	std := [][2]byte{stdTiming(1680, 1050, 60)}
+	b := base([]Timing{t1080p60, t1440p60}, est, std, rangeLimits(49, 61, 31, 90, 250))
+	return append(b, cta([]int{16, 31}, []Timing{t1920x1200, fourLanes(t1600x900),
+		fourLanes(t1440x900), fourLanes(t1280x1024), fourLanes(t720p60)})...)
+}
+
+// singleEDID offers t (and 640×480, which every display must support), and
+// the modes in also.
+func singleEDID(t Timing, also ...Timing) []byte {
 	est := [3]byte{0x20, 0, 0}
-	// Limits cover t and 640×480 at 60 Hz (31.5 kHz, 25 MHz).
-	hk := t.PixelKHz / (t.W + t.HFP + t.HSync + t.HBP)
-	limits := rangeLimits(min(t.Hz, 60)-1, max(t.Hz, 60)+1, min(hk, 31)-1, max(hk, 31)+2,
-		max(t.PixelKHz/1000, 26)+10)
-	b := base([]Timing{t}, est, nil, limits)
+	// Limits cover all of them; 640×480 at 60 Hz is 31.5 kHz, 25 MHz.
+	minV, maxV, minHk, maxHk, maxMHz := 60, 60, 31, 31, 26
 	var vics []int // 640x480 is in the established timings
-	if t.VIC != 0 {
-		vics = []int{t.VIC}
+	for _, m := range append([]Timing{t}, also...) {
+		hk := m.PixelKHz / (m.W + m.HFP + m.HSync + m.HBP)
+		minV, maxV = min(minV, m.Hz), max(maxV, m.Hz)
+		minHk, maxHk = min(minHk, hk), max(maxHk, hk)
+		maxMHz = max(maxMHz, m.PixelKHz/1000)
+		if m.VIC != 0 {
+			vics = append(vics, m.VIC)
+		}
 	}
+	b := base([]Timing{t}, est, nil, rangeLimits(minV-1, maxV+1, minHk-1, maxHk+2, maxMHz+10))
 	return append(b, cta(vics, nil)...)
 }

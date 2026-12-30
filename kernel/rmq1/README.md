@@ -22,7 +22,7 @@ kernel (Rockchip's); nothing here affects them.
 | 0003 Wi-Fi | AICSemi's driver as sent to linux-wireless, version 6 (17 December 2026), unchanged |
 | 0004–0013 | SecureKVM's own changes |
 | 0014 sound | onekvm/linux-6.18-ax620e `211d954d271a`: the audio input and its DMA, unchanged; the speaker part left out |
-| 0015 | SecureKVM's own change |
+| 0015, 0016 | SecureKVM's own changes |
 
 All of it is under the GPL, version 2 (some files MIT or GPL at the user's
 choice); the notices are in the files. Our own changes:
@@ -41,3 +41,5 @@ choice); the notices are in the files. Our own changes:
   memory addresses; programs use the standard video interface.
 - **0015** lets the device tree choose the audio input's lane; this board
   uses another one than the board the driver was written for.
+- **0016** clears a stop left over from the previous capture, which kept the first
+  one after a change of display mode from getting any picture.

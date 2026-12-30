@@ -9,7 +9,8 @@ computer's screen, keyboard and mouse in a web browser.
 | GL.iNet Comet PoE 4-port (GL-RM4PE) | Ethernet | four, over HDMI and USB |
 | GL.iNet Comet Q (GL-RMQ1) | Wi-Fi | one, over a single USB-C cable |
 
-**Status: early release (v0.2.1).** Tested on one device of each model.
+**Status: early release (v0.2.1; for the GL-RMQ1 v0.2.2).** Tested on one
+device of each model.
 Installing is reversible, but expect rough edges, and keep GL's firmware for
 your model. The way back differs: the GL-RM1PE and GL-RM4PE have an
 uninstaller that works over the network (`scripts/uninstall.sh`); the
@@ -18,7 +19,7 @@ GL-RMQ1 has to be recovered over USB
 
 Tried with one set of devices only: the GL-RM4PE's local console (a monitor,
 keyboard and mouse plugged into the KVM itself), and everything about the
-GL-RMQ1, whose first release this is.
+GL-RMQ1, which was added in v0.2.1.
 
 ## What it looks like
 

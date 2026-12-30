@@ -20,7 +20,7 @@
  *   0xff3e/3f  firmware version             0xff38/39  vertical sync
  *   0xff69     CSI-2 output: 0x00 on,       0xff3a/3b  vertical back porch
  *              0x20 off                     0xff73     bit 0: input locked (HDMI)
- *   0xff10     bit 0: input locked (DisplayPort)
+ *   0xff10     bit 0: input locked (DisplayPort); 0xff13: its pixel clock in MHz
  *   0xff6a     bit 0: CSI-2 output running
  *
  * No interrupt line is known, so the input is polled once a second.
@@ -33,6 +33,7 @@
  *              0xff40-0xff7f, then reads back 2 when done; 0x98 applies,
  *              then 0x01 and 0x00 finish. Applying makes the computer read
  *              the new EDID (the chip pulses hot-plug itself).
+ *              Nothing else may use the chip meanwhile, see edid_write().
  *
  * sysfs, root only: "edid" takes a 256-byte EDID (base block and one
  * extension) and loads it.
@@ -179,28 +180,41 @@ static int gsv_write_block(struct gsv1127x *gsv, u8 reg, const u8 *val, int n)
 	return ret == 1 ? 0 : ret < 0 ? ret : -EIO;
 }
 
-/* Loads a 256-byte EDID into the chip's RAM (see the top of the file). */
-static int gsv_load_edid(struct gsv1127x *gsv, const u8 *edid)
+/* Sends a mailbox command and waits until the chip has carried it out. */
+static int gsv_edid_cmd(struct gsv1127x *gsv, u8 cmd)
 {
-	int i, n, ret;
+	int n, ret;
 	u8 st;
 
-	mutex_lock(&gsv->edid_lock);
-	ret = gsv_write(gsv, REG_EDID_CMD, EDID_CMD_LOAD);
+	ret = gsv_write(gsv, REG_EDID_CMD, cmd);
+	for (n = 0; !ret; n++) {
+		ret = gsv_read(gsv, REG_EDID_CMD, &st, 1);
+		if (ret || st == EDID_DONE)
+			break;
+		if (n >= 2000)	/* about two seconds */
+			return -ETIMEDOUT;
+		usleep_range(500, 1000);
+	}
+	return ret;
+}
+
+/*
+ * Loads a 256-byte EDID into the chip's RAM (see the top of the file). The
+ * first command turns the status registers into the mailbox. It must be over
+ * before the first block is written: until then the chip still copies the old
+ * contents, and the computer gets a mixture. (GL's tool doesn't wait.)
+ */
+static int gsv_load_edid(struct gsv1127x *gsv, const u8 *edid)
+{
+	int i, ret;
+
+	ret = gsv_edid_cmd(gsv, EDID_CMD_LOAD);
+	if (ret == -ETIMEDOUT)	/* only a delay here: there is no block yet */
+		ret = 0;
 	for (i = 0; !ret && i < EDID_SIZE / EDID_BLOCK; i++) {
 		ret = gsv_write_block(gsv, REG_EDID_DATA, edid + i * EDID_BLOCK, EDID_BLOCK);
 		if (!ret)
-			ret = gsv_write(gsv, REG_EDID_CMD, EDID_CMD_LOAD + i);
-		for (n = 0; !ret; n++) {
-			ret = gsv_read(gsv, REG_EDID_CMD, &st, 1);
-			if (ret || st == EDID_DONE)
-				break;
-			if (n >= 2000) {	/* about two seconds */
-				ret = -ETIMEDOUT;
-				break;
-			}
-			usleep_range(500, 1000);
-		}
+			ret = gsv_edid_cmd(gsv, EDID_CMD_LOAD + i);
 	}
 	if (!ret) {
 		ret = gsv_write(gsv, REG_EDID_CMD, EDID_CMD_APPLY);
@@ -210,25 +224,10 @@ static int gsv_load_edid(struct gsv1127x *gsv, const u8 *edid)
 	gsv_write(gsv, REG_EDID_CMD, 0x01);
 	usleep_range(10000, 11000);
 	gsv_write(gsv, REG_EDID_CMD, 0x00);
-	mutex_unlock(&gsv->edid_lock);
 	if (ret)
 		dev_err(&gsv->client->dev, "EDID load failed (%d)\n", ret);
 	return ret;
 }
-
-static ssize_t edid_write(struct file *f, struct kobject *kobj,
-			  const struct bin_attribute *attr, char *buf, loff_t off, size_t count)
-{
-	struct gsv1127x *gsv = to_gsv(i2c_get_clientdata(to_i2c_client(kobj_to_dev(kobj))));
-	int ret;
-
-	/* The whole EDID in one write. */
-	if (off != 0 || count != EDID_SIZE)
-		return -EINVAL;
-	ret = gsv_load_edid(gsv, buf);
-	return ret ? ret : count;
-}
-static BIN_ATTR_WO(edid, EDID_SIZE);
 
 static void gsv_output(struct gsv1127x *gsv, bool on)
 {
@@ -329,13 +328,62 @@ static bool gsv_same_input(struct gsv1127x *gsv, const struct v4l2_dv_timings *t
 	       v4l2_match_dv_timings(&gsv->timings, &u, 0, false);
 }
 
-static void gsv_poll(struct work_struct *work)
+/* Tells the capture side; it reads the new state with the usual calls. */
+static void gsv_input_changed(struct gsv1127x *gsv, bool present)
 {
-	struct gsv1127x *gsv = container_of(to_delayed_work(work), struct gsv1127x, poll);
 	static const struct v4l2_event ev = {
 		.type = V4L2_EVENT_SOURCE_CHANGE,
 		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
 	};
+
+	if (!present)
+		dev_info(&gsv->client->dev, "no input\n");
+	if (gsv->sd.devnode)
+		v4l2_subdev_notify_event(&gsv->sd, &ev);
+}
+
+/*
+ * The mailbox shares its registers with the output switch (0xff69, 0xff6a),
+ * which the poll and s_stream use, so both keep off the chip during a load. The
+ * output is off half a second before and after, as GL's firmware does it.
+ */
+static ssize_t edid_write(struct file *f, struct kobject *kobj,
+			  const struct bin_attribute *attr, char *buf, loff_t off, size_t count)
+{
+	struct gsv1127x *gsv = to_gsv(i2c_get_clientdata(to_i2c_client(kobj_to_dev(kobj))));
+	bool was_locked;
+	int ret;
+
+	/* The whole EDID in one write. */
+	if (off != 0 || count != EDID_SIZE)
+		return -EINVAL;
+
+	mutex_lock(&gsv->edid_lock);
+	cancel_delayed_work_sync(&gsv->poll);
+	/* The computer lets go of the input anyway; unlocked, s_stream does nothing. */
+	mutex_lock(&gsv->lock);
+	was_locked = gsv->locked;
+	gsv->locked = false;
+	mutex_unlock(&gsv->lock);
+	if (was_locked)
+		gsv_input_changed(gsv, false);
+
+	gsv_output(gsv, false);
+	msleep(500);
+	ret = gsv_load_edid(gsv, buf);
+	msleep(500);
+	gsv_output(gsv, true);	/* on without an input, see gsv_park() */
+	gsv->parked = false;
+
+	schedule_delayed_work(&gsv->poll, 0);
+	mutex_unlock(&gsv->edid_lock);
+	return ret ? ret : count;
+}
+static BIN_ATTR_WO(edid, EDID_SIZE);
+
+static void gsv_poll(struct work_struct *work)
+{
+	struct gsv1127x *gsv = container_of(to_delayed_work(work), struct gsv1127x, poll);
 	struct v4l2_dv_timings t;
 	unsigned int fps = 0;
 	bool changed = false;
@@ -365,12 +413,8 @@ static void gsv_poll(struct work_struct *work)
 	}
 	mutex_unlock(&gsv->lock);
 
-	if (changed) {
-		if (ret)
-			dev_info(&gsv->client->dev, "no input\n");
-		if (gsv->sd.devnode)
-			v4l2_subdev_notify_event(&gsv->sd, &ev);
-	}
+	if (changed)
+		gsv_input_changed(gsv, !ret);
 	schedule_delayed_work(&gsv->poll, msecs_to_jiffies(POLL_MS));
 }
 

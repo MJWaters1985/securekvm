@@ -1,5 +1,38 @@
 # SecureKVM release notes
 
+## 0.2.2 (2026-12-29)
+
+For the **GL-RMQ1** only. The GL-RM1PE and GL-RM4PE stay at 0.2.1; nothing
+changes for them. If you installed 0.2.1 on a GL-RMQ1, update it: Settings →
+System → Firmware update, with the `.skvm` file.
+
+Fixed:
+
+- Display modes other than 1080p at 60 Hz work. Many of them gave no picture:
+  the KVM's video chip needs all four lanes of the USB-C cable's DisplayPort
+  signal, and computers use only two for small pictures. The KVM now offers
+  the small modes in a form that needs all four.
+- After a change of the display mode setting the computer sometimes got a
+  damaged list of modes, and showed a wrong size or nothing.
+- After a change of resolution the picture often came back only at the second
+  try, about three seconds later. It now comes with the first.
+
+Changed:
+
+- 3840 × 2160 is no longer offered. The device is made for up to 2560 × 1440
+  at 60 Hz and hasn't got the memory for more. If it was selected, the
+  setting returns to "Let the computer choose".
+
+Known limits:
+
+- After a change of resolution the KVM's video chip sometimes doesn't take
+  the computer's new signal at once, mostly when the computer makes the
+  change itself. The picture is then away for about 15 seconds, and returns
+  by itself.
+- 1920 × 1080 at 30 Hz: some desktops (KDE, for one) use 60 Hz instead.
+- All display modes were tried, with one computer.
+- The other limits of 0.2.1 below still apply.
+
 ## 0.2.1 (2026-12-29)
 
 New: the **GL.iNet Comet Q (GL-RMQ1)**, and fixes for the GL-RM1PE and
@@ -31,7 +64,8 @@ Everything the GL-RM1PE's firmware does, over one USB-C cable and Wi-Fi:
 Known limits:
 
 - It was tested on one device with one computer. Display modes other than
-  1080p at 60 Hz weren't tried.
+  1080p at 60 Hz weren't tried; many don't work. 0.2.2 fixes this, and the
+  GL-RMQ1's 0.2.1 package was withdrawn.
 - No PIN lock: anyone who can touch the screen can change the Wi-Fi network
   and confirm a waiting change. A PIN lock is planned.
 - Starting a computer from a streamed image was tried with a virtual machine
