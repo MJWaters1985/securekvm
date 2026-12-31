@@ -401,6 +401,13 @@ int skvm_media_next(skvm_media *m, int timeout_ms, int force_idr,
 	return 0;
 }
 
+/* Captured frames always go to the encoder as dma-bufs. */
+int skvm_media_direct(skvm_media *m)
+{
+	(void)m;
+	return 1;
+}
+
 const char *skvm_media_error(skvm_media *m)
 {
 	return m->err;
