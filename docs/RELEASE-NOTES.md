@@ -1,5 +1,70 @@
 # SecureKVM release notes
 
+## Unreleased
+
+### Added
+
+Tested on one GL-RM4PE only. See [FEATURES.md](FEATURES.md).
+
+- The web page has full screen, screenshots, names for the computers, own
+  shortcuts, a UK layout for pasted text, four levels of video quality and
+  scroll settings.
+- Small touchpad movements are added up instead of lost, and Firefox passes on
+  more keys in full screen.
+- A Restart button in Settings, System, and the Keys menu in full screen.
+- Touch control, an on-screen keyboard, and a setting that keeps a computer
+  awake.
+- Phones and tablets can type with their own keyboard.
+- A relative mouse for BIOS screens and games, off by default.
+- Wake-on-LAN for one saved address per computer.
+- GL-RM4PE: the front display can switch computers, off by default. You can set
+  how long the computers stay on it.
+- The paste box shows how a paste ended, and is empty after each login.
+- The paste box can be moved and no longer blocks the page.
+- Messages that something worked go away by themselves.
+- The last picture is covered when the selected computer sends none.
+- Switching is faster: the input is checked more often, and the page shows
+  the new picture as soon as it is there.
+- The log has the time that each step of a switch takes.
+- Smooth video at 2560x1440 and 3840x2160: the encoder reads the picture
+  without a copy, and large pictures are sent in small groups of packets.
+- The automatic checks also compile and test the main program.
+- Never more than four viewers, also when they connect at the same moment. A
+  quick reconnect no longer waits for the capture.
+- Network changes are applied one at a time, so an undone change stays undone.
+- The KVM switches to a computer even if its display data can't be loaded.
+- A settings reset during an update no longer drops the update.
+- Small fixes in Settings: a message, a time zone, and labels for screen
+  readers.
+- After a failed update, the page knows if the uploaded file is gone.
+- The page says when the connection is lost, and comes back by itself.
+- More of the picture stays visible while typing on a device held sideways.
+- The buttons are in one bar on top, with a More menu.
+- Save data: one choice for the lowest video quality.
+- The video stops while nobody sees the page.
+- Light or dark colours, and a choice per computer if the video stops in a
+  hidden tab.
+
+### Changed
+
+- GL-RM4PE: while there is a PIN and the display can switch computers, the
+  right PIN opens the list of computers, and the list has a Lock box.
+- GL-RM4PE: turning the PIN lock on, changing the PIN and turning it off also
+  need the web password, and a code if two-factor login is on.
+- GL-RM4PE: the digits of the PIN can get a new order each time.
+- GL-RM4PE: after too many wrong PINs, a touch shows the time left and no
+  digits. The digits come back when the time is up.
+- GL-RM4PE: deleting all settings with the front button takes 15 seconds
+  instead of 10, and the display counts down in red. Letting go cancels it.
+- GL-RM4PE: larger OK and Del keys, and a touched key is lit only until the
+  finger lifts.
+- GL-RM4PE: the computers stay buttons on the bar, with their names. The names
+  are set in Settings, Screen & input.
+- GL-RMQ1: while the button is held, the round screen counts down to the
+  settings reset, which still takes 10 seconds. Not tested on a device.
+- Moves of the relative mouse count as activity for the automatic logout, and
+  its warning also shows in full screen.
+
 ## 0.2.2 (2026-12-29)
 
 For the **GL-RMQ1** only. The GL-RM1PE and GL-RM4PE stay at 0.2.1; nothing

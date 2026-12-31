@@ -3,7 +3,7 @@
 // pc, startViewer and stopViewer from app.js. All text from the device is
 // inserted with textContent, never as HTML.
 
-const SECTIONS = ['video', 'media', 'network', 'time', 'security', 'audit', 'system', 'about'];
+const SECTIONS = ['video', 'viewer', 'media', 'network', 'time', 'security', 'audit', 'system', 'about'];
 let current = null; // last GET /api/settings
 let netTimer = null;
 
@@ -19,7 +19,10 @@ async function call(path, body, msgEl) {
   const data = await r.json().catch(() => ({}));
   if (r.status === 401) { stopViewer(); show('login'); throw new Error('logged out'); }
   if (!r.ok) {
-    if (msgEl) msgEl.textContent = data.error || ('failed (' + r.status + ')');
+    if (msgEl) {
+      msgEl.textContent = data.error || ('failed (' + r.status + ')');
+      msgEl.dataset.code = data.code || '';
+    }
     return null;
   }
   if (msgEl) msgEl.textContent = '';
@@ -121,6 +124,7 @@ async function openSettings() {
   if (sec === 'media') loadMedia(); // needs nothing from the other settings
   await loadSettings();
   if (sec === 'audit') await loadAudit();
+  if (sec === 'viewer') await loadViewer(); // viewer.js
   if (sec === 'about') await loadAbout();
 }
 
@@ -145,7 +149,10 @@ async function loadSettings() {
       $('led-row').hidden = !current.led.present;
       $('led-enabled').checked = current.led.enabled;
     },
-    renderNames,
+    () => {
+      $('port-names-form').hidden = !current.names?.length; // no port switch
+      for (const e of document.querySelectorAll('.reset-hold')) e.textContent = current.button.present ? 15 : 10; // buttonwatch.go
+    },
     () => {
       $('button-row').hidden = !current.button.present;
       $('button-switch').checked = current.button.switch;
@@ -155,6 +162,42 @@ async function loadSettings() {
   ]) {
     try { render(); } catch (e) { console.error(e); }
   }
+}
+
+// Restart: ends every session, so wait on a view that needs none until the
+// device has gone and come back.
+const RESTART_LIMIT = 3 * 60 * 1000;
+
+$('restart-btn').addEventListener('click', async () => {
+  if (!window.confirm('Restart SecureKVM now? Everyone who is watching is disconnected.')) return;
+  $('restart-btn').disabled = true;
+  try {
+    if (await call('/api/settings/restart', {}, $('restart-msg'))) waitForRestart();
+  } finally {
+    $('restart-btn').disabled = false;
+  }
+});
+
+async function waitForRestart() {
+  stopViewer();
+  show('restarting');
+  setStatus('');
+  const start = Date.now();
+  let gone = false;
+  for (;;) {
+    const secs = Math.round((Date.now() - start) / 1000);
+    $('restart-status').textContent = Date.now() - start < RESTART_LIMIT
+      ? `The login page opens when the device is back (${secs} s).`
+      : 'The device is not back yet. Check its power and network cable. Its address may have changed.';
+    await new Promise((r) => setTimeout(r, 1000));
+    let ok = false;
+    try {
+      ok = (await fetch('/api/session', { cache: 'no-store', signal: AbortSignal.timeout(3000) })).ok;
+    } catch { /* down, or not answering yet */ }
+    if (ok && gone) break;
+    if (!ok) gone = true;
+  }
+  location.reload(); // the page may be a different version now
 }
 
 $('reset-form').addEventListener('submit', async (e) => {
@@ -172,50 +215,16 @@ $('reset-form').addEventListener('submit', async (e) => {
 $('led-enabled').addEventListener('change', async (e) => {
   const on = e.target.checked;
   if (await call('/api/settings/led', { enabled: on }, $('led-msg'))) {
-    $('led-msg').textContent = on ? 'On.' : 'Off.';
+    said($('led-msg'), on ? 'On.' : 'Off.');
   } else {
     e.target.checked = !on;
   }
 });
 
-// ---- names of the computers (RM4PE) ----
-
-function renderNames() {
-  $('names-form').hidden = !current.names?.length; // no port switch
-  if (!current.names) return;
-  const grid = $('names-grid');
-  current.names.forEach((name, i) => {
-    let f = $(`name-${i + 1}`);
-    if (!f) {
-      const label = document.createElement('label');
-      label.htmlFor = `name-${i + 1}`;
-      label.textContent = `Computer ${i + 1}`;
-      f = document.createElement('input');
-      f.id = `name-${i + 1}`;
-      f.maxLength = 24;
-      f.placeholder = `Computer ${i + 1}`;
-      grid.append(label, f);
-    }
-    f.value = name;
-  });
-}
-
-$('names-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const names = current.names.map((_, i) => $(`name-${i + 1}`).value);
-  const res = await call('/api/settings/computers', { names }, $('names-msg'));
-  if (!res) return;
-  current.names = res.names;
-  setComputerNames(res.names);
-  renderNames();
-  renderDisplay(current.video.display); // its labels
-  $('names-msg').textContent = 'Saved.';
-});
-
 $('button-switch').addEventListener('change', async (e) => {
   const on = e.target.checked;
   if (await call('/api/settings/button', { switch: on }, $('button-msg'))) {
-    $('button-msg').textContent = on ? 'On.' : 'Off.';
+    said($('button-msg'), on ? 'On.' : 'Off.');
   } else {
     e.target.checked = !on;
   }
@@ -238,7 +247,7 @@ $('idle-minutes').addEventListener('change', async (e) => {
   const minutes = Number(e.target.value);
   if (await call('/api/settings/session', { minutes }, $('idle-msg'))) {
     current.security.idleMinutes = minutes;
-    $('idle-msg').textContent = 'Saved.';
+    said($('idle-msg'), 'Saved.');
   } else {
     e.target.value = current.security.idleMinutes;
   }
@@ -253,7 +262,7 @@ function renderLock() {
   $('lock-form').hidden = !present;
   if (!present) return;
   $('lock-state').textContent = !on ? 'The lock is off.' : locked ? 'The lock is on. The KVM is locked.' : 'The lock is on. The KVM is unlocked.';
-  $('lock-pin-label').textContent = on ? 'New PIN' : 'PIN';
+  $('lock-pin-label').textContent = `${on ? 'New PIN' : 'PIN'} (4 to 8 digits)`;
   $('lock-set').textContent = on ? 'Change PIN' : 'Turn on';
   $('lock-now').hidden = !on;
   $('lock-now').disabled = locked;
@@ -268,35 +277,41 @@ function renderLock() {
   $('lock-timeout').value = timeout;
 }
 
-$('lock-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const pin = $('lock-pin').value;
+// Changes the lock with the web password; the PIN is then typed on the device.
+async function changeLock(what, body, on, done) {
+  const res = await call(`/api/settings/lock/${what}`,
+    { ...body, webPassword: $('lock-pw').value, code: $('lock-code').value.trim() }, $('lock-msg'));
+  $('lock-pw').value = '';
+  $('lock-code').value = '';
+  if (!res) return;
   $('lock-pin').value = '';
-  if (!await call('/api/settings/lock/pin', { pin }, $('lock-msg'))) return;
-  $('lock-msg').textContent = current.lock.on ? 'PIN changed.' : 'On.';
-  current.lock = { ...current.lock, on: true, locked: false };
+  current.lock = { ...current.lock, on, locked: false };
   renderLock();
+  said($('lock-msg'), done);
+}
+
+$('lock-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  changeLock('pin', { pin: $('lock-pin').value }, true, current.lock.on ? 'PIN changed.' : 'On.');
 });
 
-$('lock-off').addEventListener('click', async () => {
-  if (!await call('/api/settings/lock/off', {}, $('lock-msg'))) return;
-  current.lock = { ...current.lock, on: false, locked: false };
-  renderLock();
-  $('lock-msg').textContent = 'Off.';
+$('lock-off').addEventListener('click', () => {
+  if (!$('lock-pw').reportValidity() || !$('lock-code').reportValidity()) return;
+  changeLock('off', {}, false, 'Off.');
 });
 
 $('lock-now').addEventListener('click', async () => {
   if (!await call('/api/settings/lock/now', {}, $('lock-msg'))) return;
   current.lock.locked = true;
   renderLock();
-  $('lock-msg').textContent = 'Locked.';
+  said($('lock-msg'), 'Locked.');
 });
 
 $('lock-timeout').addEventListener('change', async (e) => {
   const minutes = Number(e.target.value);
   if (await call('/api/settings/lock/timeout', { minutes }, $('lock-msg'))) {
     current.lock.timeout = minutes;
-    $('lock-msg').textContent = 'Saved.';
+    said($('lock-msg'), 'Saved.');
   } else {
     e.target.value = current.lock.timeout;
   }
@@ -363,6 +378,11 @@ function renderScreen(s) {
   fillSelect($('screen-date'), s.date_formats, c.date_format);
   $('screen-brightness').value = c.brightness;
   $('screen-brightness-out').textContent = brightnessText(c.brightness);
+  $('screen-touch-row').hidden = !s.touch;
+  $('screen-touch').checked = c.touch_switch;
+  $('screen-scramble').checked = c.scramble_pin;
+  $('screen-picker').value = c.picker_seconds;
+  $('screen-picker-out').textContent = pickerText(c.picker_seconds);
   $('screen-rotation').value = String(c.rotation || 0);
   $('screen-off').value = String(c.off_after || 0);
   for (const id of ['rotation', 'rotation-label', 'off', 'off-label', 'off-hint']) $(`screen-${id}`).hidden = !s.round;
@@ -378,7 +398,7 @@ function renderScreenController(c) {
   if (!c) return;
   let t = `${CTL_STATE[c.state] || c.state}. Repairs since start-up: ${c.repairs}.`;
   if (c.last_repair) {
-    t += ` Last repair ${new Date(c.last_repair).toLocaleString()}: ${c.last_reason}`;
+    t += ` Last repair ${fmtDate(c.last_repair)}: ${c.last_reason}`;
     t += c.last_code ? ` (fault code ${c.last_code}).` : '.';
   }
   if (c.firmware) t += ` Controller firmware ${c.firmware}.`;
@@ -392,6 +412,9 @@ $('screen-add').addEventListener('click', () => {
   $('screen-dim').tBodies[0].append(dimRow({ from: '22:00', to: '07:00', level: 10 }));
   updateDimAdd();
 });
+const pickerText = (n) => `${n} seconds`; // 3 to 60
+$('screen-picker').addEventListener('input', (e) => { $('screen-picker-out').textContent = pickerText(e.target.value); });
+
 // The round screen's rotation and timeout apply as soon as they are chosen, as
 // on the device. The other fields wait for Save, so everything else is sent
 // as it is saved now, not as it is on the page.
@@ -402,7 +425,7 @@ for (const [id, field] of [['screen-rotation', 'rotation'], ['screen-off', 'off_
     const r = await api('/api/settings');
     const saved = r.ok ? (await r.json()).screen.config : current.screen.config;
     if (await call('/api/settings/screen', { ...saved, [field]: value }, msg)) {
-      msg.textContent = 'Saved.';
+      said(msg, 'Saved.');
     } else {
       $(id).value = String(saved[field] || 0);
     }
@@ -419,12 +442,15 @@ $('screen-form').addEventListener('submit', async (e) => {
     time_format: $('screen-time').value,
     date_format: $('screen-date').value,
     brightness: Number($('screen-brightness').value),
+    touch_switch: $('screen-touch').checked,
+    scramble_pin: $('screen-scramble').checked,
+    picker_seconds: Number($('screen-picker').value),
     rotation: Number($('screen-rotation').value),
     off_after: Number($('screen-off').value),
     dim,
   };
   if (await call('/api/settings/screen', body, $('screen-msg'))) {
-    $('screen-msg').textContent = 'Saved.';
+    said($('screen-msg'), 'Saved.');
     document.activeElement?.blur();
     loadSettings();
   }
@@ -465,7 +491,7 @@ function renderDisplay(d) {
     row.className = 'inline-form';
     const label = document.createElement('label');
     label.htmlFor = `display-mode-${port}`;
-    label.textContent = d.modes.length > 1 ? portName(port) : 'Resolution';
+    label.textContent = d.modes.length > 1 ? computerTitle(port) : 'Resolution';
     const sel = document.createElement('select');
     sel.id = `display-mode-${port}`;
     const opt = (value, text) => {
@@ -498,9 +524,9 @@ async function saveDisplayMode(port, sel, flash) {
     const res = await call('/api/settings/display', { port, mode }, $('display-msg'));
     if (!res) { sel.value = sel.dataset.saved; return; }
     sel.dataset.saved = mode;
-    $('display-msg').textContent = res.redetect
+    said($('display-msg'), res.redetect
       ? 'Saved. The computer is detecting the new display mode; its picture returns in a few seconds.'
-      : (flash ? 'Saved; the HDMI bridge already had it.' : `Saved. ${portName(port)} gets it when you switch to it.`);
+      : (flash ? 'Saved; the HDMI bridge already had it.' : `Saved. ${computerTitle(port)} gets it when you switch to it.`));
   } finally {
     for (const s of $('display-modes').querySelectorAll('select')) s.disabled = false;
   }
@@ -509,7 +535,7 @@ async function saveDisplayMode(port, sel, flash) {
 $('audio-enabled').addEventListener('change', async (e) => {
   const on = e.target.checked;
   if (await call('/api/settings/audio', { enabled: on }, $('audio-msg'))) {
-    $('audio-msg').textContent = on ? 'On.' : 'Off.';
+    said($('audio-msg'), on ? 'On.' : 'Off.');
   } else {
     e.target.checked = !on;
   }
@@ -715,7 +741,7 @@ $('net-form').addEventListener('submit', async (e) => {
   const res = await call('/api/settings/network', body, $('net-msg'));
   if (!res) return;
   delete $('net-form').dataset.dirty;
-  if (!res.trial) { $('net-msg').textContent = 'Saved.'; return loadSettings(); }
+  if (!res.trial) { said($('net-msg'), 'Saved.'); return loadSettings(); }
   // The address may be about to change: tell the user where to go.
   const sameAddr = body.mode === 'static' && body.address.split('/')[0] === location.hostname;
   let where;
@@ -733,7 +759,7 @@ $('net-form').addEventListener('submit', async (e) => {
 
 $('net-confirm').addEventListener('click', async () => {
   if (await call('/api/settings/network/confirm', {}, $('net-msg'))) {
-    $('net-msg').textContent = 'Network settings saved.';
+    said($('net-msg'), 'Network settings saved.');
     loadSettings();
   }
 });
@@ -789,7 +815,7 @@ async function saveTimezone(zone) {
     $('tz-select').value = deviceTZ;
     return;
   }
-  $('tz-msg').textContent = 'Saved.';
+  said($('tz-msg'), 'Saved.');
   deviceTZ = zone;
   loadSettings();
 }
@@ -813,7 +839,8 @@ function renderTime(t) {
 
 async function saveNTP(servers) {
   if (!await call('/api/settings/ntp', { servers }, $('ntp-msg'))) return;
-  $('ntp-msg').textContent = servers.length ? 'Saved; time sync restarted with your servers.' : 'Back to the defaults.';
+  said($('ntp-msg'), servers.length ? 'Saved. Time sync restarted with your servers.' : 'Back to the defaults.',
+    servers.length ? 'Using custom servers.' : 'Using the defaults.');
   loadSettings();
 }
 
@@ -850,7 +877,7 @@ function renderSecurity(s) {
   $('totp-off').hidden = s.totp;
   $('totp-on').hidden = !s.totp;
   for (const el of document.querySelectorAll('.totp-only')) el.hidden = !s.totp;
-  for (const id of ['pw-code', 'ssh-auth-code', 'root-code', 'reset-code']) $(id).required = s.totp;
+  for (const id of ['pw-code', 'ssh-auth-code', 'root-code', 'reset-code', 'lock-code']) $(id).required = s.totp;
 
   const ssh = { ...s.ssh, keys: s.ssh.keys || [] };
   kv($('ssh-info'), [
@@ -913,13 +940,13 @@ $('csr-create').addEventListener('click', async () => {
 $('csr-cancel').addEventListener('click', async () => {
   if (await call('/api/settings/tls/request/cancel', {}, $('csr-msg'))) {
     $('csr-out').hidden = true;
-    $('csr-msg').textContent = 'Pending request discarded.';
+    said($('csr-msg'), 'Pending request discarded.');
     loadSettings();
   }
 });
 $('csr-copy').addEventListener('click', async () => {
   await navigator.clipboard.writeText($('csr-pem').value);
-  $('csr-msg').textContent = 'Copied.';
+  said($('csr-msg'), 'Copied.');
 });
 $('csr-download').addEventListener('click', () => {
   const a = document.createElement('a');
@@ -944,7 +971,7 @@ $('self-go').addEventListener('click', async () => {
 $('http-redirect').addEventListener('change', async (e) => {
   const on = e.target.checked;
   if (await call('/api/settings/http-redirect', { enabled: on }, $('redir-msg'))) {
-    $('redir-msg').textContent = on ? 'On.' : 'Off.';
+    said($('redir-msg'), on ? 'On.' : 'Off.');
   } else {
     e.target.checked = !on;
   }
@@ -970,7 +997,7 @@ $('totp-confirm-form').addEventListener('submit', async (e) => {
   $('totp-begin-form').hidden = false;
   $('totp-qr').removeAttribute('src');
   $('totp-secret').textContent = '';
-  $('totp-msg').textContent = 'Two-factor login is on.';
+  said($('totp-msg'), 'Two-factor login is on.');
   loadSettings();
 });
 $('totp-on').addEventListener('submit', async (e) => {
@@ -979,7 +1006,7 @@ $('totp-on').addEventListener('submit', async (e) => {
     { password: $('totp-off-pw').value, code: $('totp-off-code').value.trim() }, $('totp-msg'));
   $('totp-off-pw').value = '';
   $('totp-off-code').value = '';
-  if (res) { $('totp-msg').textContent = 'Two-factor login is off.'; loadSettings(); }
+  if (res) { said($('totp-msg'), 'Two-factor login is off.'); loadSettings(); }
 });
 
 $('pw-form').addEventListener('submit', async (e) => {
@@ -988,7 +1015,7 @@ $('pw-form').addEventListener('submit', async (e) => {
   const res = await call('/api/settings/password',
     { current: $('pw-current').value, code: $('pw-code').value.trim(), new: $('pw-new').value }, $('pw-msg'));
   for (const id of ['pw-current', 'pw-code', 'pw-new', 'pw-again']) $(id).value = '';
-  if (res) $('pw-msg').textContent = 'Password changed; other sessions were logged out.';
+  if (res) said($('pw-msg'), 'Password changed; other sessions were logged out.');
 });
 
 for (const id of ['ssh-enabled', 'ssh-key-login', 'ssh-pw-login']) {
@@ -1024,7 +1051,7 @@ async function addKeys() {
   if (!res) return;
   $('ssh-keys-text').value = '';
   const added = Array.isArray(res) ? res.length : 0;
-  $('ssh-keys-msg').textContent = added === 1 ? 'Key added.' : `${added} keys added.`;
+  said($('ssh-keys-msg'), added === 1 ? 'Key added.' : `${added} keys added.`);
   loadSettings();
 }
 // Remove one key: a dialog asks for the web password (and code); on
@@ -1060,7 +1087,7 @@ $('key-dlg-form').addEventListener('submit', async (e) => {
   keyRemoval = null;
   $('key-dlg').close();
   tr.remove();
-  $('ssh-keys-msg').textContent = `Removed ${k.comment || k.fingerprint}.`;
+  said($('ssh-keys-msg'), `Removed ${k.comment || k.fingerprint}.`);
   loadSettings();
 });
 $('ssh-keys-save').addEventListener('click', addKeys);
@@ -1071,7 +1098,7 @@ $('root-pw-form').addEventListener('submit', async (e) => {
   const res = await call('/api/settings/ssh/root-password',
     { current: $('root-current').value, code: $('root-code').value.trim(), new: $('root-new').value }, $('root-msg'));
   for (const id of ['root-current', 'root-code', 'root-new', 'root-again']) $(id).value = '';
-  if (res) { $('root-msg').textContent = 'Root password set (SSH and serial console).'; loadSettings(); }
+  if (res) { said($('root-msg'), 'Root password set (SSH and serial console).'); loadSettings(); }
 });
 
 // ---- audit and system ----

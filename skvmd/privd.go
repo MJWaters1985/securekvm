@@ -32,6 +32,7 @@ import (
 	"skvmd/screen"
 	"skvmd/settings"
 	"skvmd/touch"
+	"skvmd/update"
 	"skvmd/vmedia"
 	"skvmd/wifi"
 )
@@ -62,6 +63,7 @@ func privd(args []string) {
 		}
 		logger = log.New(w, "", 0)
 	}
+	settings.Logf = logger.Printf
 	if os.Geteuid() != 0 {
 		logger.Fatal("privd must run as root")
 	}
@@ -159,13 +161,13 @@ func privd(args []string) {
 	}
 
 	// Settings reset: from the web page (skvmd audits it) or by holding the
-	// reset button for resetHold (audited here). Wipes the settings and
+	// reset button (audited here, with the time held). Wipes the settings and
 	// restarts into first-run setup.
 	var resetOnce sync.Once
-	reset := func(byButton bool) {
+	reset := func(held time.Duration) {
 		resetOnce.Do(func() {
-			if byButton {
-				audit.Open("/data/skvmd", logger).Record("settings_reset", "", "reset button held for 10 seconds")
+			if held > 0 {
+				audit.Open("/data/skvmd", logger).Record("settings_reset", "", fmt.Sprintf("reset button held for %.0f seconds", held.Seconds()))
 			}
 			if statusLED != nil {
 				_ = statusLED.Set(led.Blue)
@@ -179,6 +181,29 @@ func privd(args []string) {
 				logger.Printf("settings reset: reboot: %v", err)
 			}
 		})
+	}
+	// Restart from the web page (skvmd audits it). It needs no button press: it
+	// changes nothing, and is refused during an update.
+	restart := func() error {
+		release, err := update.Claim(updateLock, updateDir)
+		if err != nil {
+			return err
+		}
+		go func() {
+			time.Sleep(time.Second) // let the page get its answer
+			logger.Print("restarting, from the web page")
+			syscall.Sync()
+			if err := exec.Command("/sbin/reboot").Run(); err != nil {
+				logger.Printf("restart: %v", err)
+				release()
+				return
+			}
+			// Hold the lock until the device is down: a file nothing uses any
+			// more is closed by the garbage collector.
+			time.Sleep(5 * time.Minute)
+			release() // still up, so the restart didn't happen
+		}()
+		return nil
 	}
 	// Root-level changes wait for a press of the button (skvmd/confirm): the
 	// front display says which change, the LED is blue.
@@ -240,14 +265,19 @@ func privd(args []string) {
 		lock.Save, lock.SaveFails = settings.SavePINLock, settings.SavePINFails
 		lock.Ports, lock.Page, lock.Shown = settings.SetLocalPorts, front.Page, front.Locked
 		lock.Event, lock.Log = event, logger
-		lock.Start()
-		if front != nil {
-			go readTouch(front, func(e touch.Event) {
-				if e.Kind == touch.Down && !e.Again {
-					lock.Tap(screen.FromPanel(e.At))
-				}
-			}, logger)
+		lock.Order = func() string {
+			if settings.Screen().ScramblePIN {
+				return screen.Scrambled()
+			}
+			return screen.InOrder
 		}
+		if front != nil {
+			lock.CanPick, lock.OpenPicker = front.CanPick, front.OpenPicker
+		}
+		lock.Start()
+		front.Run(lock)
+	} else {
+		front.Run(nil)
 	}
 	if ui != nil {
 		front.SetHome(func() screen.Home {
@@ -314,7 +344,7 @@ func privd(args []string) {
 				return ledShow()
 			}
 			go (&buttonWatch{lock: lock, read: b.Pressed, led: statusLED, ledBack: ledBack, front: front,
-				pending: pending, ports: ports, reset: func() { reset(true) }, log: logger}).run()
+				pending: pending, ports: ports, reset: reset, log: logger}).run()
 		}
 	}
 	// confirmRequest checks a requested change now (so a mistake is
@@ -342,7 +372,7 @@ func privd(args []string) {
 			return nil, err
 		}
 		if a.Op == "lock.set" || a.Op == "lock.off" {
-			if lock == nil || front == nil {
+			if lock == nil || !front.Touch() {
 				return nil, errors.New("this device has no touch screen for a PIN")
 			}
 			on := lock.Status().On
@@ -458,7 +488,7 @@ func privd(args []string) {
 			run = func() (any, error) {
 				go func() {
 					time.Sleep(time.Second) // let the page see it was confirmed
-					reset(false)
+					reset(0)
 				}()
 				return nil, nil
 			}
@@ -569,7 +599,8 @@ func privd(args []string) {
 			front.Refresh()
 			return nil, err
 		},
-		"system": none(func() any { return settings.System() }),
+		"system":         none(func() any { return settings.System() }),
+		"system.restart": func(json.RawMessage) (any, error) { return nil, restart() },
 		// GL-RMQ1: the start program; replacing it goes through confirm.request.
 		"start.get": none(func() any { return currentStart(settings.System().Board) }),
 
@@ -639,7 +670,7 @@ func privd(args []string) {
 
 		// Front display (RM4PE): date and time formats, backlight levels.
 		"screen.get": none(func() any {
-			return screenState{Present: front != nil, Round: front.Round(), Config: settings.Screen(),
+			return screenState{Present: front != nil, Touch: front.Touch(), Round: front.Round(), Config: settings.Screen(),
 				TimeFormats: settings.TimeFormats, DateFormats: settings.DateFormats,
 				Controller: front.Controller()}
 		}),
@@ -662,6 +693,14 @@ func privd(args []string) {
 				saveRotation(logger)
 			}
 			return nil, nil
+		},
+		// Waits until someone chooses a computer there; 0 when nobody did.
+		// skvmd then switches with switch.set.
+		"screen.pick": func(json.RawMessage) (any, error) {
+			if !front.Touch() {
+				return nil, errors.New("this device has no touch display")
+			}
+			return front.WaitPick(pickWait), nil
 		},
 
 		// Port switch (RM4PE): which computer gets the HDMI capture and USB.
@@ -723,7 +762,7 @@ func privd(args []string) {
 		// PIN lock (RM4PE, skvmd/pinlock). Turning it on or off and changing
 		// the PIN go through confirm.request.
 		"lock.get": none(func() any {
-			if lock == nil || front == nil {
+			if lock == nil || !front.Touch() {
 				return pinlock.Status{}
 			}
 			return lock.Status()
@@ -808,7 +847,19 @@ func privd(args []string) {
 			}
 			return nil, hid.DetachStorage()
 		},
-		"gadget.present": none(func() any { return hidReady && hid.StoragePresent() }),
+		// The relative mouse (skvmd/hid/relative.go): a fixed second function.
+		"gadget.relative": func(raw json.RawMessage) (any, error) {
+			var a onOff
+			if err := priv.Args(raw, &a); err != nil {
+				return nil, err
+			}
+			if !hidReady {
+				return nil, errors.New("the USB gadget is not available")
+			}
+			return nil, hid.SetRelative(a.On)
+		},
+		"gadget.relative.present": none(func() any { return hidReady && hid.RelativePresent() }),
+		"gadget.present":          none(func() any { return hidReady && hid.StoragePresent() }),
 
 		// Settings reset: from the web page only through confirm.request.
 		"settings.reset": func(json.RawMessage) (any, error) { return nil, confirm.ErrNeeded },
@@ -1023,6 +1074,7 @@ type buttonState struct {
 
 type screenState struct {
 	Present     bool                    `json:"present"`
+	Touch       bool                    `json:"touch"` // it can switch computers
 	Round       bool                    `json:"round"` // RMQ1: can be turned, and turns itself off
 	Config      settings.ScreenConfig   `json:"config"`
 	TimeFormats []settings.FormatChoice `json:"time_formats"`

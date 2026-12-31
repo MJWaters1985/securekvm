@@ -9,6 +9,9 @@
 // capture would stop too), so during a remote session a locked device
 // still shows the computer's screen there.
 //
+// Once unlocked, a touch opens the list of computers if the owner turned
+// that on (skvmd/screen/picker.go).
+//
 // It starts locked. The web service can ask to lock and to change the
 // PIN, but turning the lock on, changing the PIN and turning the lock off
 // need the PIN typed on the device.
@@ -32,9 +35,11 @@ const (
 	// linger: a page that is reloaded doesn't make the monitor come and go.
 	linger = 2 * time.Second
 
-	tick       = 250 * time.Millisecond
-	highlight  = 400 * time.Millisecond // a touched key stays lit
-	entryStays = 30 * time.Second       // the keypad closes without a touch
+	tick      = 250 * time.Millisecond
+	highlight = time.Second // a touched key is lit until the finger lifts, at most this long
+	// The keypad closes this long after the last touch: longer than firstWait,
+	// so the digits come back while someone looks at the countdown.
+	entryStays = 40 * time.Second
 	menuStays  = 10 * time.Second
 	noteStays  = 4 * time.Second
 	warnBefore = time.Minute // at most; half the idle time if that is less
@@ -90,7 +95,13 @@ type Lock struct {
 	Page      func(id string, img *image.RGBA) // shows a page on the front screen, nil for none
 	Shown     func(locked bool)                // the front screen's mark for a locked device
 	Event     func(event, detail string)       // audit log
-	Log       *log.Logger
+	// Order gives the order of the digits each time the keypad is shown.
+	Order func() string
+	// CanPick reports whether a touch may choose a computer, and OpenPicker
+	// shows the list after the right PIN.
+	CanPick    func() bool
+	OpenPicker func()
+	Log        *log.Logger
 
 	now     func() time.Time
 	matches func(hash, pin string) bool
@@ -106,6 +117,7 @@ type Lock struct {
 	gen       int // counts views, to notice a change during a PIN check
 	touched   time.Time
 	entered   string
+	order     string // of the digits
 	active    string // the key touched last
 	note      string
 	noteUntil time.Time
@@ -123,7 +135,9 @@ type Lock struct {
 // New returns a lock with a saved setting and number of wrong tries. If
 // there is a PIN it is locked.
 func New(cfg settings.PINLock, fails int) *Lock {
-	return &Lock{cfg: cfg, fails: fails, locked: cfg.On(), now: time.Now, matches: settings.PINMatches}
+	return &Lock{cfg: cfg, fails: fails, locked: cfg.On(), now: time.Now, matches: settings.PINMatches,
+		Order:   func() string { return screen.InOrder },
+		CanPick: func() bool { return false }, OpenPicker: func() {}}
 }
 
 // Start sets the ports and keeps the lock running.
@@ -160,6 +174,13 @@ func (l *Lock) Status() Status {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return Status{Present: true, On: l.cfg.On(), Locked: l.locked, Timeout: l.cfg.Timeout}
+}
+
+// On reports whether there is a PIN.
+func (l *Lock) On() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cfg.On()
 }
 
 // Activity: the button was pressed, so someone is at the device.
@@ -288,7 +309,7 @@ func (l *Lock) warning() (time.Duration, bool) {
 }
 
 func (l *Lock) open(v view) {
-	l.view, l.entered, l.active, l.note = v, "", "", ""
+	l.view, l.entered, l.active, l.note, l.order = v, "", "", "", l.Order()
 	l.touched = l.now()
 	l.gen++
 }
@@ -340,12 +361,31 @@ func (l *Lock) checksPIN() bool {
 	return l.view == viewUnlock || l.view == viewChange && l.cfg.On() && !l.current
 }
 
+// mustWait is how long no PIN is taken after wrong ones, 0 if it is now. The
+// digits are gone from the screen for that time.
+func (l *Lock) mustWait() time.Duration {
+	if !l.checksPIN() {
+		return 0
+	}
+	return max(l.blocked.Sub(l.now()), 0)
+}
+
+func (l *Lock) sideKey() screen.Key {
+	if l.view == viewChange {
+		return screen.SideKey(keyStop)
+	}
+	return screen.SideKey(keyClose)
+}
+
 func (l *Lock) keys() []screen.Key {
+	if l.mustWait() > 0 {
+		return []screen.Key{l.sideKey()}
+	}
 	switch l.view {
 	case viewUnlock:
-		return screen.KeypadKeys(keyClose)
+		return screen.KeypadKeys(l.order, keyClose)
 	case viewChange:
-		return screen.KeypadKeys(keyStop)
+		return screen.KeypadKeys(l.order, keyStop)
 	case viewMenu:
 		return screen.RowKeys(keyLock, keyClose)
 	}
@@ -358,9 +398,6 @@ func (l *Lock) text() string {
 			return "Unlocked"
 		}
 		return fmt.Sprintf("Unlocked. Locks after %d min without a touch.", l.cfg.Timeout)
-	}
-	if d := l.blocked.Sub(l.now()); d > 0 && l.checksPIN() {
-		return fmt.Sprintf("Too many wrong PINs. Try again in %d s", seconds(d))
 	}
 	switch {
 	case l.note != "":
@@ -377,9 +414,14 @@ func (l *Lock) text() string {
 
 func (l *Lock) show() {
 	id, draw := "", func() *image.RGBA { return nil }
-	if d, warn := l.warning(); l.view != viewNone {
+	if d := l.mustWait(); d > 0 {
+		s := seconds(d)
+		left := fmt.Sprintf("%d:%02d", s/60, s%60)
+		id = fmt.Sprintf("wait %d\n%s", l.view, left)
+		draw = func() *image.RGBA { return screen.Waiting("Too many wrong PINs. Try again in", left, l.sideKey()) }
+	} else if d, warn := l.warning(); l.view != viewNone {
 		text, active := l.text(), l.active
-		id = fmt.Sprintf("%d\n%s\n%s", l.view, text, active)
+		id = fmt.Sprintf("%d\n%s\n%s\n%s", l.view, text, active, l.order)
 		draw = func() *image.RGBA { return screen.Keypad(text, l.keys(), active) }
 	} else if warn {
 		title := fmt.Sprintf("Locking in %d s", seconds(d))
@@ -392,19 +434,25 @@ func (l *Lock) show() {
 	}
 }
 
-// Tap is a touch at p on the landscape page. Only one at a time.
-func (l *Lock) Tap(p image.Point) {
+// Tap is a touch at p on the landscape page. Only one at a time. It reports
+// false for a touch that is for the list of computers.
+func (l *Lock) Tap(p image.Point) bool {
+	canPick := l.CanPick()
 	l.mu.Lock()
 	_, warned := l.warning()
 	now := l.now()
 	l.last, l.touched = now, now
 	var after func()
+	mine := true
 	switch l.view {
 	case viewNone:
 		switch {
 		case l.locked:
 			l.open(viewUnlock)
-		case l.cfg.On() && !warned:
+		case warned: // it only stays unlocked
+		case canPick:
+			mine = false
+		case l.cfg.On():
 			l.open(viewMenu)
 		}
 	case viewMenu:
@@ -423,6 +471,15 @@ func (l *Lock) Tap(p image.Point) {
 	if after != nil {
 		after()
 	}
+	return mine
+}
+
+// Lift is the end of a touch that Tap took.
+func (l *Lock) Lift() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.active = ""
+	l.show()
 }
 
 // key handles a key of the keypad. What it returns runs without l.mu held.
@@ -439,7 +496,7 @@ func (l *Lock) key(k string) (after func()) {
 		l.open(viewNone)
 		return c.Cancel
 	}
-	if l.checksPIN() && l.now().Before(l.blocked) {
+	if l.mustWait() > 0 { // a digit touched just before
 		return nil
 	}
 	l.note = ""
@@ -468,6 +525,7 @@ func (l *Lock) say(note string) { l.note, l.noteUntil = note, l.now().Add(noteSt
 func (l *Lock) submit() (after func()) {
 	pin, gen, change := l.entered, l.gen, l.change
 	l.entered = ""
+	defer func() { l.order = l.Order() }() // new places for the next try
 	if !l.checksPIN() {
 		hash := change.NewHash
 		return func() {
@@ -516,6 +574,9 @@ func (l *Lock) submit() (after func()) {
 			l.open(viewNone)
 			l.Shown(false)
 			l.Event("local_unlocked", "PIN typed on the device")
+			if l.change == nil && l.CanPick() {
+				approve = l.OpenPicker
+			}
 		case change.NewHash != "":
 			l.current = true
 			l.open(viewChange)

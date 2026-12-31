@@ -19,8 +19,9 @@
  *   0xff69     CSI-2 output: 0x00 on,       0xff3a/3b  vertical back porch
  *              0x20 off                     0xff73     bit 0: input locked
  *
- * The chip has no interrupt line on the RM4PE, so the input is polled once
- * a second, as GL's firmware does.
+ * The chip has no interrupt line on the RM4PE, so the input is polled. GL's
+ * firmware does that once a second; here it is more often, because a switch
+ * to another computer waits for it.
  *
  * EDID: the chip keeps the EDID it presents to the computer in RAM (lost at
  * power-off), loaded through a mailbox, the same way as GL's
@@ -82,7 +83,10 @@
 
 #define LINK_FREQ		600000000
 #define PIXEL_RATE		600000000
-#define POLL_MS			1000
+/* A change counts once two reads in a row agree: the timings are updated
+ * while the chip locks. */
+#define POLL_MS			250
+#define POLL_FAST_MS		100	/* without an input, or while it changes */
 
 static const s64 link_freq_menu[] = { LINK_FREQ };
 
@@ -112,6 +116,9 @@ struct gsv1127x {
 	struct v4l2_dv_timings timings;	/* last valid input timings */
 	unsigned int fps;
 	bool locked;			/* input present and timings valid */
+	struct v4l2_dv_timings new_timings;	/* poll work only: seen once */
+	unsigned int new_fps;		/* 0: no usable input */
+	bool pending;			/* new_* differs from the current state */
 	bool streaming;
 	u32 module_index;
 	const char *module_facing;
@@ -293,18 +300,31 @@ static void gsv_poll(struct work_struct *work)
 	};
 	struct v4l2_dv_timings t;
 	unsigned int fps = 0;
-	bool changed = false;
+	bool changed, again;
 	int ret;
 
 	ret = gsv_read_timings(gsv, &t, &fps);
+	if (ret)
+		fps = 0;
 
 	mutex_lock(&gsv->lock);
-	if (ret) {
+	if (ret)
 		changed = gsv->locked;
+	else
+		changed = !gsv->locked || fps != gsv->fps ||
+			  !v4l2_match_dv_timings(&gsv->timings, &t, 0, false);
+	again = changed && gsv->pending && fps == gsv->new_fps &&
+		(ret || v4l2_match_dv_timings(&gsv->new_timings, &t, 0, false));
+	gsv->pending = changed && !again;
+	if (gsv->pending) {
+		gsv->new_fps = fps;
+		if (!ret)
+			gsv->new_timings = t;
+	}
+	changed = again;
+	if (changed && ret) {
 		gsv->locked = false;
-	} else if (!gsv->locked || fps != gsv->fps ||
-		   !v4l2_match_dv_timings(&gsv->timings, &t, 0, false)) {
-		changed = true;
+	} else if (changed) {
 		gsv->timings = t;
 		gsv->fps = fps;
 		gsv->locked = true;
@@ -313,6 +333,7 @@ static void gsv_poll(struct work_struct *work)
 			gsv_output(gsv, false);
 		v4l2_print_dv_timings(gsv->sd.name, "input: ", &t, false);
 	}
+	again = gsv->pending || !gsv->locked;
 	mutex_unlock(&gsv->lock);
 
 	if (changed) {
@@ -321,7 +342,7 @@ static void gsv_poll(struct work_struct *work)
 		if (gsv->sd.devnode)
 			v4l2_subdev_notify_event(&gsv->sd, &ev);
 	}
-	schedule_delayed_work(&gsv->poll, msecs_to_jiffies(POLL_MS));
+	schedule_delayed_work(&gsv->poll, msecs_to_jiffies(again ? POLL_FAST_MS : POLL_MS));
 }
 
 static int gsv_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,

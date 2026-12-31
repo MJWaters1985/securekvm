@@ -51,6 +51,7 @@ import (
 	"skvmd/sandbox"
 	"skvmd/settings"
 	"skvmd/stream"
+	"skvmd/viewer"
 	"skvmd/vmedia"
 	"skvmd/wifi"
 )
@@ -211,12 +212,22 @@ func serve(args []string) {
 			logger.Print("video: HDMI bridge not found; capturing at a fixed mode")
 		}
 	}
+	viewerStore := viewer.Open(*data, logger)
 	fixed := media.Mode{Width: *width, Height: *height, MilliHz: *fps * 1000}
 	open := func() (stream.Source, error) {
 		if *bridge == "" {
-			return media.Open(*video, fixed.Width, fixed.Height, fixed.FPS(), *bitrate)
+			return media.Open(*video, fixed.Width, fixed.Height, fixed.FPS(), viewerStore.Bitrate(*bitrate))
 		}
-		return media.OpenFollower(*video, *bridge, fixed, *bitrate)
+		f, err := media.OpenFollower(*video, *bridge, fixed, viewerStore.Bitrate(*bitrate))
+		if err != nil {
+			return nil, err
+		}
+		how := "copied for the encoder"
+		if f.Direct() {
+			how = "read by the encoder without a copy"
+		}
+		logger.Printf("video: capturing %s, pictures %s", f.Mode(), how)
+		return f, nil
 	}
 	hub, err := stream.NewHub(open, *udpPort, logger)
 	if err == nil && *audioCard >= 0 {
@@ -245,11 +256,24 @@ func serve(args []string) {
 			hub.SetInput(typer.Live, dev.ReleaseAll)
 			logger.Print("usb hid: keyboard and mouse ready")
 			hidDev = dev
+			go keepAwake(dev, viewerStore, logger)
 		}
 	}
 	var gadget vmedia.Gadget = noGadget{}
+	setRelative := func(on bool) error {
+		if on {
+			return errors.New("the USB gadget is not available")
+		}
+		return nil
+	}
+	var pg *privGadget
 	if hidDev != nil {
-		gadget = privGadget{p: p, dev: hidDev}
+		pg = &privGadget{p: p, dev: hidDev}
+		gadget = pg
+		setRelative = pg.SetRelative
+		if err := setRelative(viewerStore.AnyRelative()); err != nil {
+			logger.Printf("relative mouse: %v", err)
+		}
 	}
 	vmStore := vmedia.Open(*mediaDir, gadget)
 	if !vmStore.Available() {
@@ -260,7 +284,7 @@ func serve(args []string) {
 	hub.SetEvents(al.Record)
 	var stream *imgstream.Manager
 	if hidDev != nil && imgstream.Supported() {
-		stream = &imgstream.Manager{Gadget: streamGadget{privGadget{p: p, dev: hidDev}},
+		stream = &imgstream.Manager{Gadget: streamGadget{pg},
 			Alive: a.Attached, Event: al.Record, Logf: logger.Printf}
 		go stream.Run()
 	}
@@ -307,18 +331,24 @@ func serve(args []string) {
 		priv: p, redirect: redir, enroll: enroll.New(), media: vmStore,
 		inputMode: inputMode, legal: legal, typer: typer,
 		stream: stream, streamOnly: settings.BoardStreamsMedia(settings.System().Board),
+		viewer: viewerStore, bitrate: *bitrate, setRelative: setRelative,
+		frontTouch: p.Screen().Touch,
+	}
+	handlers.moveNames()
+	if handlers.frontTouch {
+		go handlers.followFront()
 	}
 	if settings.System().Board == "rmq1" {
 		// Only root can look inside, but anyone may see that it exists.
 		handlers.updateTesting = func() bool { _, err := os.Stat(updateDir); return err == nil }
 	}
-	srv := newServer(*listen, handlers)
 	if sw, _ := settings.Switch(); sw.Present {
 		go handlers.followButton()
 		go handlers.reportViewers()
 	} else if settings.System().Board == "rmq1" { // its screen shows it
 		go handlers.reportViewers()
 	}
+	srv := newServer(*listen, handlers)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {
@@ -332,6 +362,31 @@ func serve(args []string) {
 	}
 	if err := srv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, errServerClosed) {
 		logger.Fatal(err)
+	}
+}
+
+// How long a computer that is kept awake goes without input before the
+// pointer moves: less than the shortest usual screen timeout, one minute.
+const awakeIdle = 50 * time.Second
+
+// keepAwake moves the pointer now and then on the computer in use, if the
+// owner chose that for its port. The switch connects USB to one computer at
+// a time, so the others can't be reached.
+func keepAwake(dev *hid.Device, vs *viewer.Store, logger *log.Logger) {
+	failed := false
+	for range time.Tick(5 * time.Second) {
+		port := 1 // boards without a switch
+		sw, err := settings.Switch()
+		if err == nil && sw.Present {
+			port = sw.Port
+		}
+		if err == nil && vs.KeepAwake(port) {
+			_, err = dev.Jiggle(awakeIdle, vs.Relative(port))
+		}
+		if err != nil && !failed {
+			logger.Printf("keep awake: %v", err)
+		}
+		failed = err != nil
 	}
 }
 

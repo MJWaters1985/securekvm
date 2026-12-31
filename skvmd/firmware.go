@@ -145,7 +145,7 @@ func (s *server) handleFirmwareInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := os.Stat(firmwareUpload); err != nil {
-		writeErr(w, http.StatusBadRequest, "no update has been uploaded (or it was discarded); upload it again")
+		writeBundleGone(w, "no update has been uploaded (or it was discarded); upload it again")
 		return
 	}
 	if info, err := s.priv.VerifyUpdate(); err == nil && info.Start {
@@ -161,10 +161,16 @@ func (s *server) handleFirmwareInstall(w http.ResponseWriter, r *http.Request) {
 	version, err := s.priv.InstallUpdate(req.Digest)
 	discardFirmware()
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeBundleGone(w, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"version": version})
+}
+
+// writeBundleGone reports a failed install after which there is no uploaded
+// bundle on the device any more. The page then hides the Install button.
+func writeBundleGone(w http.ResponseWriter, msg string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg, "code": "bundle_gone"})
 }
 
 func (s *server) handleFirmwareDiscard(w http.ResponseWriter, r *http.Request) {

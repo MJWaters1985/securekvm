@@ -70,7 +70,7 @@ type Hub struct {
 	udpPort int
 	media   *webrtc.MediaEngine
 	ir      *interceptor.Registry
-	track   *webrtc.TrackLocalStaticSample
+	track   *webrtc.TrackLocalStaticRTP
 	audio   *webrtc.TrackLocalStaticSample
 	log     *log.Logger
 
@@ -87,7 +87,15 @@ type Hub struct {
 	conn     *net.UDPConn
 	apiAddrs string
 
+	// While the KVM switches computers, video that still comes may be of the
+	// one before: it is dropped until holdUntil, or until the input is lost
+	// or opened again.
+	holdMu    sync.Mutex
+	holdUntil time.Time
+	switchAt  time.Time // when the last switch began; zero once its first picture was sent
+
 	wantIDR atomic.Bool
+	reopen  atomic.Bool
 	status  atomic.Value // string
 
 	// Optional keyboard/mouse input from the "hid" data channel.
@@ -96,10 +104,11 @@ type Hub struct {
 	// Optional audit hook: event, client address, detail.
 	event func(event, addr, detail string)
 
-	mu    sync.Mutex
-	peers map[*webrtc.PeerConnection]*peer
-	stop  chan struct{}
-	done  chan struct{}
+	mu      sync.Mutex
+	peers   map[*webrtc.PeerConnection]*peer
+	joining int           // offers being answered: each has a viewer's place
+	stop    chan struct{} // ends the pipeline; nil while none is wanted
+	done    chan struct{} // closed when the last pipeline started has ended
 }
 
 // peer is one viewer: its client address and the check that its login
@@ -134,9 +143,7 @@ func NewHub(open Opener, udpPort int, logger *log.Logger) (*Hub, error) {
 		return nil, err
 	}
 
-	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
-		MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: h264Fmtp,
-	}, "video", "skvm")
+	track, err := newVideoTrack()
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +195,7 @@ func (h *Hub) apiLocked() (*webrtc.API, error) {
 	if addrs == "" {
 		return nil, errors.New("no network address yet")
 	}
-	if h.api != nil && (addrs == h.apiAddrs || len(h.peers) > 0) {
+	if h.api != nil && (addrs == h.apiAddrs || len(h.peers)+h.joining > 0) {
 		return h.api, nil
 	}
 	if h.conn != nil {
@@ -237,8 +244,65 @@ func (h *Hub) emit(event, addr, detail string) {
 	}
 }
 
+// Reopen makes a running pipeline close and open its video source again, for
+// a setting that is read when it opens (the bitrate).
+func (h *Hub) Reopen() { h.reopen.Store(true) }
+
 // Status is a short human-readable pipeline state.
-func (h *Hub) Status() string { return h.status.Load().(string) }
+func (h *Hub) Status() string {
+	s := h.status.Load().(string)
+	if strings.HasPrefix(s, "streaming") && h.held() {
+		return "switching"
+	}
+	return s
+}
+
+const (
+	switchMax    = 15 * time.Second        // the switch itself never takes this long
+	switchSettle = 1500 * time.Millisecond // the input is lost sooner, if it is
+)
+
+// Switching tells the hub that another computer is being selected (true) and
+// that it has been (false). After Switching(true), at most the picture that is
+// being sent is still of the computer before, and Status is "switching"
+// instead of "streaming".
+func (h *Hub) Switching(on bool) {
+	h.holdMu.Lock()
+	defer h.holdMu.Unlock()
+	if on {
+		h.switchAt = time.Now()
+		h.holdUntil = h.switchAt.Add(switchMax)
+	} else if !h.holdUntil.IsZero() {
+		h.holdUntil = time.Now().Add(switchSettle)
+	}
+}
+
+func (h *Hub) held() bool {
+	h.holdMu.Lock()
+	defer h.holdMu.Unlock()
+	return time.Now().Before(h.holdUntil)
+}
+
+// unhold: what comes from now on is the selected computer's.
+func (h *Hub) unhold() {
+	h.holdMu.Lock()
+	h.holdUntil = time.Time{}
+	h.holdMu.Unlock()
+}
+
+// logSwitch notes how long after the start of a switch something happened, so
+// the log shows where the time goes. done: it was the last step.
+func (h *Hub) logSwitch(done bool, format string, args ...any) {
+	h.holdMu.Lock()
+	at := h.switchAt
+	if done {
+		h.switchAt = time.Time{}
+	}
+	h.holdMu.Unlock()
+	if d := time.Since(at); !at.IsZero() && d < time.Minute { // later it's the computer that woke up
+		h.log.Printf("switch: after %d ms: %s", d.Milliseconds(), fmt.Sprintf(format, args...))
+	}
+}
 
 // Viewers is the number of connected sessions.
 func (h *Hub) Viewers() int {
@@ -262,15 +326,25 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr 
 		return nil, errors.New("no live session")
 	}
 	h.mu.Lock()
-	if len(h.peers) >= MaxViewers {
+	if len(h.peers)+h.joining >= MaxViewers {
 		h.mu.Unlock()
 		return nil, ErrBusy
 	}
 	api, err := h.apiLocked()
-	h.mu.Unlock()
 	if err != nil {
+		h.mu.Unlock()
 		return nil, err
 	}
+	h.joining++
+	h.mu.Unlock()
+	joined := false
+	defer func() {
+		if !joined {
+			h.mu.Lock()
+			h.joining--
+			h.mu.Unlock()
+		}
+	}()
 
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -359,11 +433,19 @@ func (h *Hub) Answer(ctx context.Context, offer webrtc.SessionDescription, addr 
 	}
 
 	h.mu.Lock()
+	joined = true
+	h.joining--
 	h.peers[pc] = &peer{addr: addr, alive: alive}
 	h.emit("viewer_connect", addr, "")
 	if h.stop == nil {
-		h.stop, h.done = make(chan struct{}), make(chan struct{})
-		go h.run(h.stop, h.done)
+		before, stop, done := h.done, make(chan struct{}), make(chan struct{})
+		h.stop, h.done = stop, done
+		go func() {
+			if before != nil {
+				<-before // the capture opens once at a time
+			}
+			h.run(stop, done)
+		}()
 	}
 	h.mu.Unlock()
 	return pc.LocalDescription(), nil
@@ -423,7 +505,7 @@ func (h *Hub) remove(pc *webrtc.PeerConnection) {
 		if len(h.peers) == 0 && h.stop != nil {
 			close(h.stop)
 			done := h.done
-			h.stop, h.done = nil, nil
+			h.stop = nil
 			h.mu.Unlock()
 			<-done
 			_ = pc.Close()
@@ -555,8 +637,11 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 	} else {
 		close(audioDone)
 	}
-	defer func() { <-audioDone; close(done) }()
-	last := time.Now() // across reopens, so a resolution change keeps real-time timestamps
+	// One sender across reopens, so a resolution change keeps real-time
+	// timestamps. Few pictures wait: each one makes the video older.
+	frames, sent := make(chan frame, 2), make(chan struct{})
+	go h.sendVideo(frames, stop, sent)
+	defer func() { close(frames); <-sent; <-audioDone; close(done) }()
 	sleep := func(d time.Duration) bool {
 		select {
 		case <-stop:
@@ -572,6 +657,8 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 			return
 		default:
 		}
+		h.reopen.Store(false) // before open reads the settings: a later change isn't lost
+		opening := time.Now()
 		src, err := h.open()
 		if err != nil {
 			h.status.Store("video error: " + err.Error())
@@ -582,6 +669,7 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 			}
 			continue
 		}
+		h.logSwitch(false, "video capture open, which took %d ms", time.Since(opening).Milliseconds())
 		h.wantIDR.Store(true)
 		streaming := "streaming"
 		if d, ok := src.(describer); ok {
@@ -595,12 +683,18 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 				return
 			default:
 			}
+			if h.reopen.Swap(false) {
+				h.log.Print("video: settings changed, reopening the capture")
+				src.Close()
+				break
+			}
 			force := h.wantIDR.Swap(false)
-			au, _, ok, err := src.Next(time.Second, force)
+			au, key, ok, err := src.Next(time.Second, force)
 			if r, ok := err.(restarter); ok && r.Restart() {
 				h.log.Printf("video: %v", err)
 				h.status.Store("input changed, restarting video")
 				src.Close()
+				h.unhold()
 				break
 			}
 			if err != nil {
@@ -621,18 +715,13 @@ func (h *Hub) run(stop <-chan struct{}, done chan<- struct{}) {
 				continue
 			}
 			h.status.Store(streaming)
-			now := time.Now()
-			d := now.Sub(last)
-			// Timestamps follow real time, gaps included (no signal, a
-			// resolution change), so audio and video stay in sync.
-			if d <= 0 {
-				d = time.Second / 60
+			if h.held() {
+				h.wantIDR.Store(true) // the first one sent must stand alone
+				continue
 			}
-			d = min(d, 30*time.Second)
-			last = now
-			if err := h.track.WriteSample(pionmedia.Sample{Data: au, Duration: d}); err != nil &&
-				!errors.Is(err, io.ErrClosedPipe) {
-				h.log.Printf("video write: %v", err)
+			select {
+			case frames <- frame{au, key, time.Now()}:
+			case <-stop: // the loop ends above
 			}
 		}
 	}

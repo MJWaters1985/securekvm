@@ -29,28 +29,58 @@ const HID_USAGE = (() => {
 })();
 
 const MAX_ABS = 32767;
+// Scrolling: one wheel step for this many pixels, and the smallest event that
+// counts as a whole step of a mouse wheel (browsers send 53 to 120 pixels for
+// one). Touchpads send many smaller events, which are added up.
+const STEP_PX = 100;
+const NOTCH_PX = 50;
 
 class RemoteInput {
-  constructor(video, onState) {
+  constructor(video, entry, onState) {
     this.video = video;
+    this.entry = entry; // has the focus while the phone's keyboard is open (osk.js)
+    this.typing = false;
     this.onState = onState;
     this.chan = null;
     this.active = false;
-    this.pending = null; // latest pointer state not yet sent
+    this.queue = []; // pointer reports not yet sent, one goes out per frame
     this.raf = 0;
     this.buttons = 0;
-    this.wheel = 0;
-    this.x = 0;
-    this.y = 0;
+    this.swipe = 0; // touchpad pixels that don't make a whole step yet
+    this.opts = { reverse: false, speed: 1, pointer: false }; // viewer.js
+    // Like the device, take the pointer as centred until it first moves.
+    this.x = this.y = MAX_ABS >> 1;
+    // Relative mouse (viewer.js sets it for the computer in use): movements
+    // go out instead of positions, and the browser hides and holds its own
+    // pointer meanwhile (pointer lock).
+    this.relative = false;
+    this.onLockError = null;
+    this.onRelease = null; // the on-screen keyboard (osk.js) lets go of its keys
+    this.onClick = null; // and of Ctrl or Shift after a click by touch
 
     video.tabIndex = 0;
     video.addEventListener('focus', () => this.setActive(true));
-    video.addEventListener('blur', () => this.setActive(false));
+    entry.addEventListener('focus', () => this.setActive(true));
+    // Between the two the remote screen stays active.
+    for (const el of [video, entry]) {
+      el.addEventListener('blur', (e) => { if (![video, entry].includes(e.relatedTarget)) this.setActive(false); });
+    }
     video.addEventListener('keydown', (e) => this.key(e, true));
     video.addEventListener('keyup', (e) => this.key(e, false));
-    video.addEventListener('pointermove', (e) => this.pointer(e));
-    video.addEventListener('pointerdown', (e) => { video.focus(); video.setPointerCapture(e.pointerId); this.pointer(e); e.preventDefault(); });
-    video.addEventListener('pointerup', (e) => this.pointer(e));
+    // Touch has its own handling (touch.js); a pen works like a mouse.
+    const mouse = (f) => (e) => { if (e.pointerType !== 'touch') f(e); };
+    video.addEventListener('pointermove', mouse((e) => this.pointer(e)));
+    video.addEventListener('pointerdown', mouse((e) => {
+      this.focus();
+      e.preventDefault();
+      if (this.relative && !this.locked()) return; // this click only takes the pointer
+      if (!this.relative) video.setPointerCapture(e.pointerId);
+      this.pointer(e);
+    }));
+    video.addEventListener('pointerup', mouse((e) => this.pointer(e)));
+    video.addEventListener('click', () => { if (this.relative && !this.locked()) this.lock(); });
+    document.addEventListener('pointerlockchange', () => { if (!this.locked()) this.releaseAll(); this.onState(); });
+    document.addEventListener('pointerlockerror', () => this.onLockError?.());
     video.addEventListener('pointerleave', () => this.setLocalCursor(false));
     video.addEventListener('wheel', (e) => this.scroll(e), { passive: false });
     video.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -66,6 +96,29 @@ class RemoteInput {
     chan.onclose = () => { if (this.chan === chan) { this.chan = null; this.setLocalCursor(false); this.onState(); } };
   }
 
+  setOptions(o) {
+    this.opts = { reverse: o.reverse, speed: o.speed, pointer: o.pointer };
+    if (o.pointer) this.setLocalCursor(false);
+  }
+
+  locked() { return document.pointerLockElement === this.video; }
+
+  // Browsers allow this after a click only, and not within about a second of
+  // leaving it with Esc.
+  lock() { this.video.requestPointerLock()?.catch?.(() => {}); }
+
+  setRelative(on) {
+    if (this.relative === on) return;
+    this.releaseAll(); // buttons held on the other mouse
+    this.relative = on;
+    if (!on && this.locked()) document.exitPointerLock();
+    this.setLocalCursor(false);
+    this.onState();
+  }
+
+  // Gives the remote screen the keyboard, without closing the phone's one.
+  focus() { (this.typing ? this.entry : this.video).focus({ preventScroll: true }); }
+
   ready() { return this.chan && this.chan.readyState === 'open'; }
 
   send(bytes) { if (this.ready()) this.chan.send(bytes); }
@@ -79,7 +132,9 @@ class RemoteInput {
 
   releaseAll() {
     this.buttons = 0;
+    this.queue = [];
     this.send(new Uint8Array([0x03]));
+    this.onRelease?.();
   }
 
   key(e, down) {
@@ -89,8 +144,10 @@ class RemoteInput {
     e.preventDefault();
     e.stopPropagation();
     if (usage === undefined || (down && e.repeat)) return;
-    this.send(new Uint8Array([0x01, down ? 1 : 0, usage]));
+    this.sendKey(usage, down);
   }
+
+  sendKey(usage, down) { this.send(new Uint8Array([0x01, down ? 1 : 0, usage])); }
 
   // Map a client position to 0..MAX_ABS over the visible picture
   // (the video is letterboxed with object-fit: contain).
@@ -114,22 +171,83 @@ class RemoteInput {
 
   // Over the picture, only the managed computer's own pointer is shown: the
   // local one is hidden while it drives the remote one, and comes back over
-  // the black bars or when input is not connected.
-  setLocalCursor(hidden) { this.video.classList.toggle('remote-cursor', hidden); }
+  // the black bars or when input is not connected. With the pointer option it
+  // always stays visible.
+  setLocalCursor(hidden) { this.video.classList.toggle('remote-cursor', hidden && !this.opts.pointer); }
 
   pointer(e) {
     if (!this.ready()) { this.setLocalCursor(false); return; }
-    let inside;
-    [this.x, this.y, inside] = this.toAbs(e);
+    if (this.relative) {
+      if (this.locked()) this.reportMove(e.movementX, e.movementY, e.buttons & 0x1f);
+      return;
+    }
+    const [x, y, inside] = this.toAbs(e);
     this.setLocalCursor(inside);
-    this.buttons = e.buttons & 0x1f; // left 1, right 2, middle 4, back 8, forward 16 = HID bit order
-    this.schedule();
+    this.report(x, y, e.buttons & 0x1f); // left 1, right 2, middle 4, back 8, forward 16 = HID bit order
   }
 
   scroll(e) {
     if (!this.ready()) return;
     e.preventDefault();
-    if (e.deltaY !== 0) this.wheel += e.deltaY > 0 ? -1 : 1;
+    if (this.relative && !this.locked()) return;
+    const steps = this.steps(e) * this.opts.speed;
+    if (!steps) return;
+    this.wheel(this.opts.reverse ? steps : -steps); // HID: down is negative
+  }
+
+  // Whole wheel steps in a wheel event, down positive.
+  steps(e) {
+    const dir = Math.sign(e.deltaY);
+    const size = Math.abs(e.deltaY);
+    if (e.deltaMode !== 0) { this.swipe = 0; return dir; } // lines or pages: a mouse wheel
+    if (size >= NOTCH_PX) { this.swipe = 0; return dir * Math.max(1, Math.round(size / 120)); }
+    if (dir && dir !== Math.sign(this.swipe)) this.swipe = 0; // turned round
+    this.swipe += e.deltaY;
+    const n = Math.trunc(this.swipe / STEP_PX);
+    this.swipe -= n * STEP_PX;
+    return n;
+  }
+
+  // The pointer at x, y with these buttons. Movements are merged into one
+  // report per frame, but a press and a release always go out on their own:
+  // merged, a quick tap would be no click at all.
+  report(x, y, buttons) {
+    if (this.relative) { this.reportMove(0, 0, buttons); return; }
+    const change = buttons !== this.buttons;
+    this.x = x;
+    this.y = y;
+    this.buttons = buttons;
+    this.enqueue({ x, y, buttons, wheel: 0, change });
+  }
+
+  // The relative mouse moved by dx, dy.
+  reportMove(dx, dy, buttons) {
+    const change = buttons !== this.buttons;
+    if (!change && !dx && !dy) return;
+    this.buttons = buttons;
+    this.enqueue({ dx, dy, buttons, wheel: 0, change });
+  }
+
+  wheel(steps) {
+    const at = this.relative ? { dx: 0, dy: 0 } : { x: this.x, y: this.y };
+    this.enqueue({ ...at, buttons: this.buttons, wheel: steps, change: false });
+  }
+
+  // Runs f once the reports before it are sent.
+  afterReports(f) {
+    this.queue.push({ change: true, f });
+    this.schedule();
+  }
+
+  enqueue(r) {
+    const last = this.queue[this.queue.length - 1];
+    if (last && !last.change && !r.change) {
+      r.wheel += last.wheel;
+      if (this.relative) { r.dx += last.dx; r.dy += last.dy; } // movements add up
+      this.queue[this.queue.length - 1] = r;
+    } else {
+      this.queue.push(r);
+    }
     this.schedule();
   }
 
@@ -137,16 +255,37 @@ class RemoteInput {
     if (this.raf) return;
     this.raf = requestAnimationFrame(() => {
       this.raf = 0;
-      const wheel = Math.max(-127, Math.min(127, this.wheel));
-      this.wheel = 0;
-      const b = new Uint8Array(7);
-      const dv = new DataView(b.buffer);
-      b[0] = 0x02;
-      b[1] = this.buttons;
-      dv.setUint16(2, this.x, true);
-      dv.setUint16(4, this.y, true);
-      dv.setInt8(6, wheel);
-      this.send(b);
+      const r = this.queue.shift();
+      if (!r) return;
+      if (r.f) r.f();
+      else this.sendPointer(r);
+      if (this.queue.length) this.schedule();
     });
+  }
+
+  // Whole steps of a movement. The rest, from a slow finger or a scaled
+  // screen, is kept for the next one.
+  whole(rest, d) {
+    const v = d + (this[rest] || 0);
+    const n = Math.trunc(v);
+    this[rest] = v - n;
+    return Math.max(-32768, Math.min(32767, n));
+  }
+
+  sendPointer(r) {
+    const b = new Uint8Array(7);
+    const dv = new DataView(b.buffer);
+    b[1] = r.buttons;
+    if (r.dx === undefined) {
+      b[0] = 0x02;
+      dv.setUint16(2, r.x, true);
+      dv.setUint16(4, r.y, true);
+    } else {
+      b[0] = 0x04;
+      dv.setInt16(2, this.whole('restX', r.dx), true);
+      dv.setInt16(4, this.whole('restY', r.dy), true);
+    }
+    dv.setInt8(6, Math.max(-127, Math.min(127, r.wheel)));
+    this.send(b);
   }
 }

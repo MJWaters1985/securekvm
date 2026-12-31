@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Display mode: the EDID the HDMI input presents, i.e. which resolutions
@@ -123,6 +124,9 @@ func edidSum(edid []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
+// Logf writes to privd's log; privd sets it.
+var Logf = func(string, ...any) {}
+
 // applyEDID makes the input present computer port's EDID. RAM (RM4PE):
 // loaded unless already loaded. Flash (RM1PE): written unless the last
 // written one is the same (force: write anyway; the driver still skips an
@@ -151,11 +155,13 @@ func applyEDID(port int, force bool) (bool, error) {
 	if bytes.Equal(edid, loadedEDID) {
 		return false, nil
 	}
+	start := time.Now()
 	if err := writeEDID(path, edid); err != nil {
 		loadedEDID = nil
 		return false, fmt.Errorf("loading the EDID: %w", err)
 	}
 	loadedEDID = edid
+	Logf("display data for computer %d loaded in %d ms", port, time.Since(start).Milliseconds())
 	return true, nil
 }
 

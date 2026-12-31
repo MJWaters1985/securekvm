@@ -147,35 +147,49 @@ type Device struct {
 	mu    sync.Mutex
 	kbd   int // -1 while suspended
 	mouse int
+	rel   int // the relative mouse (relative.go), -1 while there is none
 
 	mods    byte
 	keys    []byte // pressed non-modifier usages, max 6, in press order
 	buttons byte
 	x, y    uint16
+	last    time.Time // the last input, or the last Jiggle
+
+	relButtons byte
+	relIdle    bool // the host didn't take the last relative report
 }
 
 // Open finds the keyboard and mouse nodes. The gadget creates hidg0 for the
-// first linked function (keyboard) and hidg1 for the second (mouse).
+// first linked function (keyboard) and hidg1 for the second (mouse); hidg2
+// is the relative mouse, if it was added.
 func Open() (*Device, error) {
-	k, m, err := openNodes()
+	k, m, rel, err := openNodes()
 	if err != nil {
 		return nil, err
 	}
-	return &Device{kbd: k, mouse: m}, nil
+	// Until the first movement the pointer counts as centred: in a corner it
+	// could set off the computer's corner actions.
+	return &Device{kbd: k, mouse: m, rel: rel, x: MaxAbs / 2, y: MaxAbs / 2, last: time.Now()}, nil
 }
 
-func openNodes() (int, int, error) {
+func openNodes() (k, m, rel int, err error) {
 	const flags = syscall.O_WRONLY | syscall.O_NONBLOCK | syscall.O_CLOEXEC | syscall.O_NOCTTY
-	k, err := syscall.Open("/dev/hidg0", flags, 0)
-	if err != nil {
-		return -1, -1, fmt.Errorf("/dev/hidg0: %w", err)
+	fds := [3]int{-1, -1, -1}
+	for i := range fds {
+		path := fmt.Sprintf("/dev/hidg%d", i)
+		if fds[i], err = syscall.Open(path, flags, 0); err == nil {
+			continue
+		}
+		fds[i] = -1
+		if i == 2 && errors.Is(err, syscall.ENOENT) {
+			break // no relative mouse
+		}
+		for _, fd := range fds[:i] {
+			syscall.Close(fd)
+		}
+		return -1, -1, -1, fmt.Errorf("%s: %w", path, err)
 	}
-	m, err := syscall.Open("/dev/hidg1", flags, 0)
-	if err != nil {
-		syscall.Close(k)
-		return -1, -1, fmt.Errorf("/dev/hidg1: %w", err)
-	}
-	return k, m, nil
+	return fds[0], fds[1], fds[2], nil
 }
 
 // Suspend closes the device nodes before the gadget is re-bound (which
@@ -187,23 +201,22 @@ func (d *Device) Suspend() {
 }
 
 func (d *Device) closeLocked() {
-	if d.kbd >= 0 {
-		syscall.Close(d.kbd)
+	for _, fd := range []*int{&d.kbd, &d.mouse, &d.rel} {
+		if *fd >= 0 {
+			syscall.Close(*fd)
+		}
+		*fd = -1
 	}
-	if d.mouse >= 0 {
-		syscall.Close(d.mouse)
-	}
-	d.kbd, d.mouse = -1, -1
 }
 
 // Resume opens the recreated nodes after a re-bind. The host forgets
 // pressed keys when the device re-enumerates, so the local state is
 // cleared too.
 func (d *Device) Resume() error {
-	var k, m int
+	var k, m, rel int
 	var err error
 	for i := 0; i < 20; i++ { // the nodes reappear as the functions bind
-		if k, m, err = openNodes(); err == nil {
+		if k, m, rel, err = openNodes(); err == nil {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -214,8 +227,9 @@ func (d *Device) Resume() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closeLocked()
-	d.kbd, d.mouse = k, m
+	d.kbd, d.mouse, d.rel = k, m, rel
 	d.mods, d.keys, d.buttons = 0, nil, 0
+	d.relButtons, d.relIdle = 0, false
 	return nil
 }
 
@@ -230,6 +244,35 @@ func write(fd int, b []byte) error {
 		return nil
 	}
 	return err
+}
+
+// changeWait is how long a report that changes a key or button waits for the
+// host to take the one before it.
+const changeWait = 20 * time.Millisecond
+
+// writeChange sends a report that must not get lost if the host is reading.
+// f_hid holds one report at a time, and a press and its release can arrive
+// together over a network: a lost release would leave the key or button down.
+func writeChange(fd int, b []byte) error {
+	_, err := writeWait(fd, b, changeWait)
+	return err
+}
+
+// writeWait tries for up to wait, at least once, and says whether the report
+// was sent.
+func writeWait(fd int, b []byte, wait time.Duration) (sent bool, err error) {
+	if fd < 0 {
+		return false, nil
+	}
+	for deadline := time.Now().Add(wait); ; time.Sleep(time.Millisecond) {
+		_, err := syscall.Write(fd, b)
+		if !errors.Is(err, syscall.EAGAIN) || time.Now().After(deadline) {
+			if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ESHUTDOWN) {
+				return false, nil // not reading: dropped, as in write
+			}
+			return err == nil, err
+		}
+	}
 }
 
 // KeyboardReport builds the 8-byte boot keyboard report.
@@ -249,6 +292,7 @@ func MouseReport(buttons byte, x, y uint16, wheel int8) []byte {
 func (d *Device) Key(usage byte, down bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.last = time.Now()
 	switch {
 	case usage >= 0xe0 && usage <= 0xe7:
 		bit := byte(1) << (usage - 0xe0)
@@ -270,7 +314,7 @@ func (d *Device) Key(usage byte, down bool) error {
 	default:
 		return fmt.Errorf("unsupported key usage 0x%02x", usage)
 	}
-	return write(d.kbd, KeyboardReport(d.mods, d.keys))
+	return writeChange(d.kbd, KeyboardReport(d.mods, d.keys))
 }
 
 // Pointer moves the pointer to (x, y) in 0..MaxAbs with the given buttons
@@ -284,8 +328,51 @@ func (d *Device) Pointer(buttons byte, x, y uint16, wheel int8) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.last = time.Now()
+	send := write
+	if buttons&0x1f != d.buttons {
+		send = writeChange
+	}
 	d.buttons, d.x, d.y = buttons&0x1f, x, y
-	return write(d.mouse, MouseReport(d.buttons, x, y, wheel))
+	return send(d.mouse, MouseReport(d.buttons, x, y, wheel))
+}
+
+const (
+	jiggleStep  = 40 // about 2 pixels of a 1920 pixel wide screen
+	jigglePause = 50 * time.Millisecond
+)
+
+// Jiggle moves the pointer a little and back, so the managed computer sees
+// activity and stays awake. It does nothing if there was input within idle,
+// or while a key or button is held. relative: with the relative mouse.
+func (d *Device) Jiggle(idle time.Duration, relative bool) (moved bool, err error) {
+	d.mu.Lock()
+	if time.Since(d.last) < idle || d.mods != 0 || len(d.keys) > 0 || d.buttons != 0 || d.relButtons != 0 {
+		d.mu.Unlock()
+		return false, nil
+	}
+	d.last = time.Now()
+	if relative {
+		err = writeChange(d.rel, RelativeReport(0, 2, 0, 0))
+	} else {
+		x := d.x + jiggleStep
+		if x > MaxAbs {
+			x = d.x - jiggleStep
+		}
+		err = write(d.mouse, MouseReport(0, x, d.y, 0))
+	}
+	d.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	time.Sleep(jigglePause)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if relative {
+		return true, writeChange(d.rel, RelativeReport(d.relButtons, -2, 0, 0))
+	}
+	// Input that came in meanwhile set its own position, which this repeats.
+	return true, writeChange(d.mouse, MouseReport(d.buttons, d.x, d.y, 0))
 }
 
 // ReleaseAll releases every key and button (on disconnect or focus loss), so
@@ -293,9 +380,10 @@ func (d *Device) Pointer(buttons byte, x, y uint16, wheel int8) error {
 func (d *Device) ReleaseAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.mods, d.keys, d.buttons = 0, nil, 0
-	_ = write(d.kbd, KeyboardReport(0, nil))
-	_ = write(d.mouse, MouseReport(0, d.x, d.y, 0))
+	d.mods, d.keys, d.buttons, d.relButtons = 0, nil, 0, 0
+	_ = writeChange(d.kbd, KeyboardReport(0, nil))
+	_ = writeChange(d.mouse, MouseReport(0, d.x, d.y, 0))
+	_ = writeChange(d.rel, RelativeReport(0, 0, 0, 0))
 }
 
 // Close closes the device nodes.

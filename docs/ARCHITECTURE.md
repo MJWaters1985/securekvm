@@ -136,8 +136,9 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
 
 - `kernel/drivers/media/i2c/gsv1127x.c`: the HDMI-to-CSI-2 bridge (I2C1,
   0x58) as a V4L2 subdevice for rkcif, like the LT6911C: UYVY over 4 D-PHY
-  lanes, DV timings read from the chip (polled once a second, as it has
-  no interrupt line), a source-change event and the stream stopped when
+  lanes, DV timings read from the chip (polled, as it has no
+  interrupt line: four times a second, or ten times without an input or while
+  it changes), a source-change event and the stream stopped when
   the input changes. skvmd finds it by name (`media/input.go`).
 - `kernel/drivers/misc/gsv2705.c`: the four-port HDMI switch (I2C3, 0x58)
   and the USB routing. Selecting a port selects the HDMI input and moves
@@ -195,9 +196,12 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
   time format (24 or 12 hour, with or without seconds), the date format (or
   none), the brightness, and up to eight dimming periods (from/to times and
   a level; 0% turns the backlight off). Text uses the Go fonts
-  (golang.org/x/image, BSD). Touches come
-  from the controller's driver as the input device "SecureKVM front touch",
-  which only root can read (`touch`).
+  (golang.org/x/image, BSD). Touches come from the controller's driver as
+  the input device "SecureKVM front touch", which only root can read
+  (`skvmd/screen/touch_linux.go`). Each touch goes to the PIN lock first
+  (`skvmd/pinlock`). If the lock doesn't want it and the owner turned on
+  switching by touch (off by default), it shows the four computers and a tap
+  on one switches to it. While there is a PIN, that page also has a Lock box.
 - Screen controller keep-alive (`kernel/drivers/misc/axs15205.c`, I2C5,
   0x3b): the panel's controller (AXS15205, display and touch in one chip)
   runs firmware that watches for faults such as electrostatic discharge,
@@ -212,7 +216,8 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
   uses) and pulses the reset when the controller sends a fault code
   (0xa0, 0xb0, 0xc0), sends nothing for three checks, or does not answer
   on I2C; repeated resets that don't bring it back back off up to ten
-  minutes. Touch reports go to the input device. The driver never writes the
+  minutes. The driver passes on the first finger as an input device that
+  only root can open. It never writes the
   controller's firmware. sysfs, root only: `status` (state, repairs, the
   last repair's time and reason, the last fault code, the firmware
   version). The root helper reads it every two seconds and, after a
@@ -232,17 +237,19 @@ GL code is used. Same SoC, encoder and partition layout as the RM1PE.
   seconds; it counts for 6). The PIN is 4 to 8 digits, typed on the front
   screen; its bcrypt hash and the idle time are in `/data/pin-lock.json`. A
   file that can't be read counts as locked. After three wrong PINs each try
-  has to wait, 30 seconds at first and doubling up to 15 minutes; the count
+  has to wait, 30 seconds at first and doubling up to 15 minutes, and the screen
+  shows the time left in place of the digits; the count
   is saved before a PIN is checked (`/data/pin-fails`), so cutting the power
-  doesn't help. It locks at every start of the root helper, from the web
+  doesn't help. The digits can get a new order each time the keypad is shown
+  (Settings → System → Front display). It locks at every start of the root helper, from the web
   page or the front screen, and after the idle time without a touch or a
   press of the button, with a warning first. Turning it on, changing the PIN
-  and turning it off are asked for on the web page and take effect when the
-  PIN is typed on the device (`confirm`, like root-level changes with the
-  button); a locked device has to be unlocked first, so that a PIN typed to
+  and turning it off are asked for on the web page with the web password (and a code if two-factor login is on), and
+  take effect when the PIN is typed on the device (`confirm`, like root-level
+  changes with the button); a locked device has to be unlocked first, so that a PIN typed to
   unlock approves nothing else. Root-level changes need an unlocked device
   too. It doesn't stop someone who unplugs the computer from the KVM, or who
-  resets all settings with the button (10 seconds), which deletes the PIN.
+  resets all settings with the button (15 seconds), which deletes the PIN.
 - Build: `scripts/in-container.sh scripts/build-image.sh rm4pe` (Buildroot
   `securekvm_rm4pe_defconfig`; the board layer in
   `br2-external/board/common` is shared and takes the board name).
@@ -284,19 +291,29 @@ the in-tree driver and `kmpp` must not be used together.
 - KVM server: **skvmd** (`skvmd/`, Go + a small C layer), purpose-built:
   V4L2 capture → Rockchip MPP H.264 → WebRTC (pion, ICE-lite, host
   candidates only, no STUN/TURN/mDNS); USB HID keyboard and absolute mouse
-  over configfs; HTTPS UI with a strict CSP; login with bcrypt and optional
+  over configfs, plus a relative boot-protocol mouse while a computer is set to
+  use it; HTTPS UI with a strict CSP; login with bcrypt and optional
   TOTP; audit log. One process, no web server or proxy in front.
 - Keyboard extras: **paste text** (up to 20,000 characters typed on a US
-  layout by the device, with each keystroke waiting until the managed
+  or UK layout by the device, with each keystroke waiting until the managed
   computer has read it; slow mode for BIOS screens) and **special keys** (a
   fixed menu of combinations such as Ctrl+Alt+Delete that the browser would
   otherwise keep). Both go through the device, so network delays can't drop
-  or reorder keys.
+  or reorder keys. Selecting another computer cancels a paste and releases all
+  keys before the switch moves, and new ones are refused until it is done.
 - Video modes: capture follows the HDMI input. skvmd reads the bridge's
-  DV timings (`VIDIOC_SUBDEV_QUERY_DV_TIMINGS`) when the stream starts and
-  once a second, and reopens capture and encoder when the mode changes. The
-  bitrate scales with the pixel rate (6 Mbit/s at 1080p60, ¼× to 2×); H.264
+  DV timings (`VIDIOC_SUBDEV_QUERY_DV_TIMINGS`) when the stream starts,
+  once a second while frames arrive and ten times a second while they don't, and
+  reopens capture and encoder when the mode changes. The
+  bitrate scales with the pixel rate (6 Mbit/s at 1080p60, ¼× to 2×) and
+  with the chosen quality (25% to 167%); H.264
   level 4.2 up to 1080p60, 5.1 above. Interlaced input is refused.
+- Video path: only the newest captured picture is encoded. MPP reads the
+  capture's buffer itself (DMA-BUF) if the height is a multiple of 16, and
+  gets a copy otherwise. Packets go out in groups, one group a millisecond,
+  so that a large picture doesn't overflow the browser's receive buffer
+  (`skvmd/stream/pacer.go`). Key frames come after 2 to 20 seconds, depending
+  on the bitrate, and at once when a browser asks for one.
 - Display mode (EDID, the modes the managed computer offers): SecureKVM
   builds the EDID itself (`skvmd/settings/edid.go`): either "chosen by the
   computer" (a list of common modes, 1080p60 preferred) or one fixed mode
@@ -346,13 +363,14 @@ Sections:
 | Section | Settings |
 | --- | --- |
 | Video & audio | Current HDMI input mode and stream state; display mode (EDID) per computer; Sound on/off (on by default; viewers unmute with the Sound button) |
+| Screen & input | Video quality; names of the computers; keeping a computer awake; relative mouse; addresses for Wake-on-LAN; keyboard layout for pasted text; own shortcuts; and, saved in the browser only, scrolling, the local pointer and live figures |
 | Virtual media | Upload, list, attach (read-only), detach and delete images; RMQ1: attach an image from the computer with the browser, and eject it |
 | Network | RMQ1: Wi-Fi network and country (a new network is tried for two minutes and must be kept from the new address, like an address change). Hostname; IPv4 DHCP or static (address/prefix, gateway); DNS servers (override DHCP). Address changes are applied on trial and revert after 120 s unless confirmed from the new address. |
 | Time | Time zone; NTP servers (NTS-authenticated defaults, or custom with optional NTS); sync status |
 | Security | Automatic logout (after 5 minutes to 12 hours without activity; 30 minutes by default); HTTPS certificate (CSR with an on-device key, install a certificate and key, or self-signed); HTTP→HTTPS redirect (off by default); two-factor login (QR enrollment); web password; SSH login methods (public key on, password off by default; at least one stays on), authorized keys, and the root password (also the serial-console password) |
 | Audit log | Recent security events |
 | About | Version, copyright and license, source link, credits, support link, and every component in the image with its license text (collected at build time from Buildroot `legal-info`, the kernel, Go and the vendored Go modules) |
-| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); names of the computers, front button and PIN lock (RM4PE); front display (RM4PE, RMQ1: time and date formats, brightness, dimming periods; RMQ1 also rotation and screen timeout); firmware update (signed bundle upload; RMQ1 also its start program); reset all settings |
+| System | Board, kernel version, uptime; status LED on/off (RM1PE: blue while booting, white once skvmd serves, or off); front button and PIN lock (RM4PE); front display (RM4PE, RMQ1: time and date formats, brightness, dimming periods; RM4PE also switching by touch and mixed digits; RMQ1 also rotation and screen timeout); firmware update (signed bundle upload; RMQ1 also its start program); restart; reset all settings |
 
 Changes that need re-authentication (password, two-factor) ask for the
 current password (and code) again, so a stolen session cookie is not enough.
@@ -372,7 +390,7 @@ follows in the next section.
 | Remote terminal over the cloud (`rtty`) | A root shell reachable through a third party | SSH, key-only and off by default |
 | Built-in tunnel and mesh-VPN clients (Tailscale, ZeroTier, NetBird, Cloudflare Tunnel) | Each holds long-lived credentials on the device and an always-on outbound connection that bypasses the owner's firewall; a compromise of the provider or the account reaches the KVM | Run the VPN on a router or another machine you control |
 | Web terminal (`ttyd`) | A root shell in the browser: anyone with the web session has root | SSH, key-only and off by default |
-| Bluetooth, and Bluetooth "Fingerbot" power-button robots (the RMQ1's Wi-Fi chip has Bluetooth too: its driver here has none) | A radio stack running as root that wakes up for any USB dongle, for a feature that can be done without radios | Wake-on-LAN (planned, see below); ATX power control where the hardware has it |
+| Bluetooth, and Bluetooth "Fingerbot" power-button robots (the RMQ1's Wi-Fi chip has Bluetooth too: its driver here has none) | A radio stack running as root that wakes up for any USB dongle, for a feature that can be done without radios | Wake-on-LAN (see below); ATX power control where the hardware has it |
 | USB network, audio, webcam and MTP functions towards the managed computer | Each is a protocol the managed computer can speak to the KVM's kernel | Keyboard, mouse and read-only virtual media only |
 | VNC, IPMI and Redfish servers | Extra network protocols with weaker or separate authentication | The HTTPS web page only |
 | User scripts run as root at boot, scheduled reboots and cron jobs | Ready-made places for malware to persist and run | None; the root filesystem is read-only |
@@ -392,7 +410,7 @@ Features that are kept, with limits chosen for security:
 - **Special keys** (Ctrl+Alt+Delete, Alt+Tab, the Windows key and others the
   viewer's browser or computer would keep) are pressed by the device from a
   fixed menu.
-- **Wake-on-LAN** (planned) will wake one configured computer only, by a
+- **Wake-on-LAN** wakes the selected computer only, at its saved address, by a
   broadcast on the KVM's own subnet: no free-form addresses, nothing
   inbound, one narrow outbound firewall rule, and an audit entry for each
   wake. Magic packets have no authentication, so anything on that LAN could
@@ -488,14 +506,19 @@ differences.
   proof of physical presence is asked for: the RM1PE has no screen, and its
   only button is the reset. The RMQ1 joins no network until someone sets up
   Wi-Fi on its screen.
-- **Settings reset:** holding the reset button for 10 seconds (on the
-  RM1PE the LED blinks blue and white from two seconds in, and the screens
-  of the others say what happens; letting go cancels), or Settings → System with the password and code and then a
-  press of the reset button (see below), deletes every
+- **Settings reset:** holding the button for 10 seconds on the RM1PE (the LED
+  blinks blue and white from two seconds in) and the RMQ1, or for 15 seconds
+  on the RM4PE, deletes every setting. The screens count down from 3 seconds
+  in, on the RM4PE in red, and from 8 while a change waits for its button.
+  Letting go earlier cancels. Settings → System does the same with the
+  password and code and then the button (see below). It covers every
   setting in `/data` (passwords, two-factor, SSH and host keys, root
   password, network, time, display mode, LED, audio, front display, names of
-  the computers, front button, PIN lock, Wi-Fi network, TLS certificate) and restarts into first-run setup. The audit log, with an
-  entry for the reset, and virtual-media images are kept. The RM1PE's
+  the computers, front button, PIN lock, Wi-Fi network, TLS certificate) and
+  restarts into first-run setup. The audit log, with an entry for the reset,
+  and virtual-media images are kept. So are the images of an update that isn't
+  finished: it goes on, or is dropped, after the restart, as after a power
+  cut. The RM1PE's
   LT6911C keeps the last EDID written to its flash until the display mode
   is set again. The
   root helper reads the button's GPIO line (`settings/board.go`) directly. Someone with physical access can therefore reset the device and
@@ -523,8 +546,9 @@ differences.
   seconds; on the GL-RM4PE, where a tap changes computers, a hold of 3 to 8
   seconds, so that a taken-over web service can't have its request confirmed
   by someone who only wants the next computer; on the GL-RMQ1 a touch on
-  **Confirm** on its screen, or a press like the GL-RM1PE's. 10 seconds is
-  the settings reset on all. A press or touch counts only for the change that
+  **Confirm** on its screen, or a press like the GL-RM1PE's. The settings
+  reset takes longer on all: 15 seconds on the RM4PE and 10 on the others. A
+  press or touch counts only for the change that
   waited when it began, and touches in the first second after the page
   appears are ignored. The helper builds the description
   itself from the checked request; the screens of the GL-RM4PE and GL-RMQ1
@@ -537,6 +561,18 @@ differences.
   GL-RM1PE, which has no screen, swap the change the owner is confirming
   for another just before the owner presses the button for their own; the
   other models' screens show what is being confirmed.
+- **PIN lock (RM4PE):** an optional PIN of 4 to 8 digits for people at the
+  device (`skvmd/pinlock`). While it is locked, the front button changes
+  nothing, no computer can be chosen on the display, and the keyboard, mouse
+  and monitor plugged into the KVM are off. During a remote session the
+  monitor stays on, because the capture needs that output. It locks at every
+  start. Setting, changing or removing the PIN needs the web password (and a
+  code if two-factor login is on) and then the PIN on the device, so a
+  taken-over web service can't do it. Only the root helper has the PIN, as a
+  bcrypt hash. After three wrong tries in a row each next one waits, from 30
+  seconds up to 15 minutes, and a restart doesn't end that. A try is saved to
+  disk before it is checked, so cutting the power doesn't give a free one. The
+  PIN doesn't protect the cables, the power or the 15-second settings reset.
 - **Web sessions and streams:** a video, audio and keyboard/mouse stream
   belongs to the login session that opened it and ends with it: logout,
   expiry (a set time without activity, 30 minutes by default, and 12 hours
@@ -561,7 +597,8 @@ differences.
 - **Network:** default-deny nftables. Inbound allows 443 (HTTPS), UDP 8443
   (WebRTC media), 80 only answered when the redirect is enabled, and 22 when
   SSH is enabled. Outbound allows only DNS, NTP, NTS key exchange (TCP 4460),
-  DHCP and WebRTC replies. The rules load before the network starts; if
+  DHCP, WebRTC replies and Wake-on-LAN (UDP port 9 to 255.255.255.255 only).
+  The rules load before the network starts; if
   they fail to load, the network stays down (fail closed). ICMP redirects
   are refused, and SYN cookies keep connections possible during a flood of
   half-open ones.

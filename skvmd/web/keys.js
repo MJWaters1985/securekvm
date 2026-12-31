@@ -1,7 +1,7 @@
 'use strict';
 // Key combinations the viewer's browser or computer would otherwise keep:
 // the device presses and releases them (POST /api/keys, skvmd/hid/typer.go).
-// Uses $ and api() from app.js.
+// Uses $ and api() from app.js, isFull() from viewer.js.
 (() => {
   const CTRL = 0xe0, SHIFT = 0xe1, ALT = 0xe2, META = 0xe3;
   const F = (n) => 0x39 + n; // F1 = 0x3a
@@ -43,7 +43,10 @@
   const menu = $('keys-menu');
   const msg = $('keys-msg');
   const groups = $('keys-groups');
-  for (const [title, combos] of GROUPS) {
+  const own = document.createElement('div');
+  groups.append(own);
+
+  function addGroup(box, title, combos) {
     const h = document.createElement('h3');
     h.textContent = title;
     const row = document.createElement('div');
@@ -55,8 +58,15 @@
       b.addEventListener('click', () => send(b, keys));
       row.append(b);
     }
-    groups.append(h, row);
+    box.append(h, row);
   }
+  for (const [title, combos] of GROUPS) addGroup(groups, title, combos);
+
+  // The owner's combinations, above the built-in ones (viewer.js).
+  window.renderShortcuts = (list) => {
+    own.replaceChildren();
+    if (list.length) addGroup(own, 'Your shortcuts', list.map((s) => [s.name, s.keys]));
+  };
 
   async function send(btn, keys) {
     msg.textContent = '';
@@ -73,20 +83,21 @@
         return;
       }
       menu.hidePopover();
-      $('screen').focus(); // carry on typing on the managed computer
+      input.focus(); // carry on typing on the managed computer
     } finally {
       btn.disabled = false;
     }
   }
 
-  // Open below the Keys button, kept on screen.
+  // Closed without sending, in full screen: back to the managed computer.
+  menu.addEventListener('toggle', (e) => {
+    if (e.newState === 'closed' && isFull()) input.focus();
+  });
+
+  // Open below the Keys button that is shown.
   menu.addEventListener('beforetoggle', (e) => {
     if (e.newState !== 'open') return;
     msg.textContent = '';
-    const r = $('keys-btn').getBoundingClientRect();
-    const w = Math.min(24 * 16, window.innerWidth - 32);
-    menu.style.position = 'fixed';
-    menu.style.top = `${r.bottom + 6}px`;
-    menu.style.left = `${Math.max(16, Math.min(r.left, window.innerWidth - w - 16))}px`;
+    placeMenu(menu, $(isFull() ? 'full-keys' : 'keys-btn'), 384); // app.js
   });
 })();

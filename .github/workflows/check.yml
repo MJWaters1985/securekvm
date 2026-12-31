@@ -30,17 +30,16 @@ jobs:
           out=$(gofmt -l $(find . -name '*.go' -not -path './vendor/*'))
           [ -z "$out" ] || { echo "not gofmt-formatted:"; echo "$out"; exit 1; }
 
-      # The main package, media (MPP, ALSA) and stream need the target's C
-      # libraries; everything else builds and is tested without cgo.
+      # Without cgo, skvmd/media/nocgo.go stands in for the capture and the
+      # encoder, which need the target's C libraries.
       - name: Go vet and tests
         working-directory: skvmd
         env:
           CGO_ENABLED: "0"
           GOFLAGS: -mod=vendor
         run: |
-          pkgs=$(go list -e ./... | grep -vxE 'skvmd|skvmd/media')
-          go vet $pkgs
-          go test $pkgs
+          go vet ./...
+          go test ./...
 
       - name: Shell syntax
         run: |

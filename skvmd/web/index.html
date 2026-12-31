@@ -4,34 +4,72 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SecureKVM</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/style.css">
 <script src="/input.js" defer></script>
+<script src="/touch.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/settings.js" defer></script>
 <script src="/media.js" defer></script>
 <script src="/firmware.js" defer></script>
 <script src="/paste.js" defer></script>
 <script src="/keys.js" defer></script>
+<script src="/osk.js" defer></script>
 <script src="/switch.js" defer></script>
+<script src="/viewer.js" defer></script>
 </head>
 <body>
-<header>
-  <span class="brand">SecureKVM</span>
-  <span id="status" class="status" aria-live="polite"></span>
-  <select id="port-select" aria-label="Computer" title="Computer" hidden></select>
-  <button id="sound-btn" type="button" aria-pressed="false" hidden>Sound off</button>
-  <button id="keys-btn" type="button" popovertarget="keys-menu" hidden>Keys</button>
-  <button id="paste-btn" type="button" hidden>Paste text</button>
-  <button id="media-btn" type="button" hidden>Virtual media</button>
-  <button id="settings-btn" type="button" hidden>Settings</button>
-  <button id="settings-close" type="button" hidden>Back to screen</button>
-  <button id="logout" type="button" hidden>Log out</button>
+<!-- the icons: each stands next to its word -->
+<svg hidden>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><path d="M9 9V6.5A2.5 2.5 0 1 0 6.5 9h11A2.5 2.5 0 1 0 15 6.5v11a2.5 2.5 0 1 0 2.5-2.5h-11A2.5 2.5 0 1 0 9 17.5z"/></symbol>
+  <symbol id="i-paste" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></symbol>
+  <symbol id="i-unfull" viewBox="0 0 24 24"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10"/></symbol>
+  <symbol id="i-shot" viewBox="0 0 24 24"><path d="M4 7.5h4L9.5 5h5L16 7.5h4a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.3"/></symbol>
+  <symbol id="i-media" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-wake" viewBox="0 0 24 24"><path d="M12 3v9M7 6.5a8 8 0 1 0 10 0"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M10 12h10M16 8l4 4-4 4"/></symbol>
+  <symbol id="i-data" viewBox="0 0 24 24"><path d="M5 18a9 9 0 1 1 14 0M12 14l4-4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+</svg>
+<header id="bar">
+  <span id="brand" class="brand">SecureKVM</span>
+  <button id="settings-close" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span>Back to the picture</span></button>
+  <span id="ports" class="ports" role="group" aria-label="Computer" hidden></span>
+  <span id="bar-status" class="bar-status"></span>
+  <div id="tools" class="tools" hidden>
+    <button id="osk-btn" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg><span>Keyboard</span></button>
+    <button id="keys-btn" type="button" popovertarget="keys-menu"><svg class="icon" aria-hidden="true"><use href="#i-keys"/></svg><span>Keys</span></button>
+    <button id="paste-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-paste"/></svg><span>Paste text</span></button>
+    <button id="full-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-full"/></svg><span>Full screen</span></button>
+    <button id="data-chip" type="button" aria-label="Saving data: turn off" title="Turn off Save data" hidden><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg><span>Saving data</span></button>
+    <button id="more-btn" type="button" popovertarget="more-menu"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span>More</span></button>
+  </div>
 </header>
+<div id="more-menu" class="menu" popover aria-label="More">
+  <button id="data-btn" type="button" role="switch" aria-checked="false"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg><span>Save data</span></button>
+  <button id="sound-btn" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-sound"/></svg><span>Turn sound on</span></button>
+  <button id="shot-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-shot"/></svg><span>Screenshot</span></button>
+  <button id="media-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-media"/></svg><span>Virtual media</span></button>
+  <button id="wake-btn" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-wake"/></svg><span>Wake</span></button>
+  <hr>
+  <button id="settings-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></button>
+  <button id="logout" type="button"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg><span>Log out</span></button>
+  <p id="status" class="status"></p>
+</div>
+<p id="figures-line" class="figures-line" hidden></p>
 
 <p id="idle-note" class="banner" role="alert" hidden>Nobody has used this page for a while. You will be logged out in
   <span id="idle-left"></span> seconds. Move the mouse or press a key to stay.</p>
 
 <main>
+  <p id="start-error" class="error" role="alert" hidden>The KVM didn't answer. Reload the page to try again.</p>
   <section id="setup" hidden>
     <form id="setup-form" autocomplete="off">
       <h1>Set up SecureKVM</h1>
@@ -93,10 +131,18 @@
     </div>
   </section>
 
+  <section id="restarting" hidden>
+    <div>
+      <h1>Restarting</h1>
+      <p id="restart-status" role="status"></p>
+    </div>
+  </section>
+
   <section id="settings" hidden>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
         <a href="#settings/video" data-sec="video">Video &amp; audio</a>
+        <a href="#settings/viewer" data-sec="viewer">Screen &amp; input</a>
         <a href="#settings/media" data-sec="media">Virtual media</a>
         <a href="#settings/network" data-sec="network">Network</a>
         <a href="#settings/time" data-sec="time">Time</a>
@@ -149,7 +195,100 @@
           <h2>Sound</h2>
           <label class="check"><input type="checkbox" id="audio-enabled"> Pass the managed computer's sound to the viewer</label>
           <span id="audio-msg" class="muted small" role="status"></span>
-          <p class="muted small">Viewers turn sound on with the Sound button above the screen. The managed computer must use the KVM (its video output) for sound.</p>
+          <p class="muted small">Viewers turn sound on under More, above the picture. The managed computer must use the KVM (its video output) for sound.</p>
+        </div>
+
+        <!-- Screen & input -->
+        <div class="panel" data-panel="viewer" hidden>
+          <h1>Screen &amp; input</h1>
+          <h2>Video quality</h2>
+          <div class="inline-form">
+            <select id="viewer-quality" aria-label="Video quality"></select>
+            <span id="viewer-quality-msg" class="muted small" role="status"></span>
+          </div>
+          <p class="muted small">The figures are for 1920 × 1080 at 60 Hz. The KVM adjusts them to the computer's resolution,
+            up to twice as much. Everyone who is watching gets the same quality, and the picture restarts when you change it.</p>
+          <form id="port-names-form" hidden>
+            <h2>Names of the computers</h2>
+            <div class="form-grid">
+              <label for="port-name-1">Computer 1</label><input id="port-name-1" maxlength="24" autocomplete="off">
+              <label for="port-name-2">Computer 2</label><input id="port-name-2" maxlength="24" autocomplete="off">
+              <label for="port-name-3">Computer 3</label><input id="port-name-3" maxlength="24" autocomplete="off">
+              <label for="port-name-4">Computer 4</label><input id="port-name-4" maxlength="24" autocomplete="off">
+            </div>
+            <div class="row"><button type="submit">Save names</button>
+              <span id="port-names-msg" class="muted small" role="status"></span></div>
+            <p class="muted small">This page and the KVM's own screen show them. No two can be the same, and they can only
+              have characters that the KVM's screen can show.</p>
+          </form>
+          <h2>Keep the computer awake</h2>
+          <div id="keep-awake" class="radios"></div>
+          <span id="keep-awake-msg" class="muted small" role="status"></span>
+          <p class="muted small">After 50 seconds without input, the KVM moves the mouse pointer slightly and back, also when
+            nobody is watching. This stops the screen from locking, so anyone at the computer can use it. It works only for
+            the computer that is selected. Leave it off while someone uses that computer with its own mouse: the pointer
+            would jump.</p>
+          <h2>Wake-on-LAN</h2>
+          <form id="wake-form">
+            <div id="wake-macs" class="form-grid"></div>
+            <div class="row"><button type="submit">Save addresses</button>
+              <span id="wake-msg" class="muted small" role="status"></span></div>
+          </form>
+          <p class="muted small">Save a computer's MAC address to get a Wake button under More while that computer is
+            selected, and over the picture when it sends none. The computer has to be on the same network as the KVM, connected by cable, with Wake-on-LAN turned on in
+            its BIOS and system. The KVM can't tell whether it woke up: watch the picture.</p>
+          <h2>Relative mouse</h2>
+          <div id="relative-mouse" class="radios"></div>
+          <span id="relative-mouse-msg" class="muted small" role="status"></span>
+          <p class="muted small">Turn this on for a computer whose pointer doesn't follow yours, for example in a BIOS screen
+            or a game. Click the picture to use the mouse, and press Esc to get your own pointer back. In full screen, hold Esc.
+            To send Esc itself, use the Keys menu. By touch, the picture works like a touchpad.</p>
+          <p class="muted small">While it is on for any computer, all of them see a second mouse. Adding or removing it
+            reconnects the keyboard and mouse for about a second.</p>
+          <h2>Keyboard layout</h2>
+          <div class="inline-form">
+            <label for="viewer-layout">Layout</label>
+            <select id="viewer-layout"></select>
+            <span id="viewer-layout-msg" class="muted small" role="status"></span>
+          </div>
+          <p class="muted small">Choose the layout that is set on the computer you control. Pasted text and the on-screen keyboard
+            use it. You can change it for one text in the Paste text window.</p>
+          <h2>Your shortcuts</h2>
+          <table id="shortcut-table" hidden><thead><tr><th>Name</th><th>Keys</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody></tbody></table>
+          <form id="shortcut-form">
+            <div class="form-grid">
+              <label for="shortcut-name">Name</label>
+              <input id="shortcut-name" maxlength="24" required autocomplete="off">
+              <span class="label">Hold</span><span id="shortcut-mods" class="radios"></span>
+              <label for="shortcut-key">Key</label><select id="shortcut-key"></select>
+            </div>
+            <div class="row"><button type="submit" id="shortcut-add">Add shortcut</button>
+              <span id="shortcut-msg" class="muted small" role="status"></span></div>
+          </form>
+          <h2>This browser</h2>
+          <p class="muted small">Saved in this browser only.</p>
+          <div class="inline-form local-row">
+            <label for="local-theme">Colours</label>
+            <select id="local-theme">
+              <option value="">Automatic, like this device</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+          <label class="check"><input type="checkbox" id="local-reverse"> Reverse the scroll direction</label>
+          <div class="inline-form local-row">
+            <label for="local-speed">Scroll speed</label>
+            <input type="range" id="local-speed" min="1" max="5" step="1">
+            <output id="local-speed-out" for="local-speed"></output>
+          </div>
+          <label class="check"><input type="checkbox" id="local-touchpad"> By touch, use the picture like a touchpad: a finger moves the pointer from where it is</label>
+          <label class="check"><input type="checkbox" id="local-pointer"> Keep this computer's mouse pointer visible over the picture</label>
+          <label class="check"><input type="checkbox" id="local-figures"> Show bitrate, frame rate, lost packets and delay above the picture</label>
+          <h3 id="local-rest-title">Stop the picture when nobody sees it</h3>
+          <div id="local-rest" class="radios" role="group" aria-labelledby="local-rest-title"></div>
+          <p class="muted small">When this tab has been hidden for a minute, for example behind another tab or on a locked
+            phone, the picture of these computers stops. It starts again when you come back. This saves data and work for the
+            KVM. The picture goes on while sound is on or a text is being typed. "Keep the computer awake" works either way.</p>
         </div>
 
         <div class="panel" data-panel="media">
@@ -338,7 +477,7 @@
           <p id="totp-status"></p>
           <div id="totp-off" hidden>
             <form id="totp-begin-form" class="inline-form">
-              <input type="password" id="totp-begin-pw" autocomplete="current-password" placeholder="Current password" required>
+              <input type="password" id="totp-begin-pw" aria-label="Current password" autocomplete="current-password" placeholder="Current password" required>
               <button type="submit">Turn on</button>
             </form>
             <div id="totp-enroll" hidden>
@@ -346,14 +485,14 @@
               <img id="totp-qr" alt="QR code for the authenticator app" width="246" height="246">
               <p class="mono" id="totp-secret"></p>
               <form id="totp-confirm-form" class="inline-form">
-                <input id="totp-confirm-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" required>
+                <input id="totp-confirm-code" aria-label="6-digit code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" required>
                 <button type="submit">Confirm</button>
               </form>
             </div>
           </div>
           <form id="totp-on" class="inline-form" hidden>
-            <input type="password" id="totp-off-pw" autocomplete="current-password" placeholder="Current password" required>
-            <input id="totp-off-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code" required>
+            <input type="password" id="totp-off-pw" aria-label="Current password" autocomplete="current-password" placeholder="Current password" required>
+            <input id="totp-off-code" aria-label="Authenticator code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code" required>
             <button type="submit" class="danger">Turn off</button>
           </form>
           <p id="totp-msg" class="muted" role="status"></p>
@@ -369,8 +508,8 @@
             <label class="check"><input type="checkbox" id="ssh-key-login"> Public key login</label>
             <label class="check"><input type="checkbox" id="ssh-pw-login"> Password login (root password)</label>
             <div class="inline-form">
-              <input type="password" id="ssh-auth-pw" autocomplete="current-password" placeholder="Web password" required>
-              <input id="ssh-auth-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
+              <input type="password" id="ssh-auth-pw" aria-label="Web password" autocomplete="current-password" placeholder="Web password" required>
+              <input id="ssh-auth-code" aria-label="Authenticator code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
               <button type="submit">Apply</button>
             </div>
           </form>
@@ -383,8 +522,8 @@
             <label for="ssh-keys-text">Public keys to add, one per line (as in authorized_keys; no options)</label>
             <textarea id="ssh-keys-text" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA... you@laptop"></textarea>
             <div class="inline-form">
-              <input type="password" id="ssh-keys-pw" autocomplete="current-password" placeholder="Web password">
-              <input id="ssh-keys-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
+              <input type="password" id="ssh-keys-pw" aria-label="Web password" autocomplete="current-password" placeholder="Web password">
+              <input id="ssh-keys-code" aria-label="Authenticator code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
               <button type="button" id="ssh-keys-save">Add keys</button>
             </div>
             <p id="ssh-keys-msg" class="muted" role="status"></p>
@@ -398,7 +537,7 @@
               <input id="root-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
               <label for="root-new">New root password</label>
               <input type="password" id="root-new" autocomplete="new-password" minlength="12" maxlength="128" required>
-              <label for="root-again">Again</label>
+              <label for="root-again">Repeat the new password</label>
               <input type="password" id="root-again" autocomplete="new-password" minlength="12" maxlength="128" required>
               <span></span>
               <div class="row"><button type="submit">Set root password</button>
@@ -414,7 +553,7 @@
             <input id="pw-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
             <label for="pw-new">New password</label>
             <input type="password" id="pw-new" autocomplete="new-password" minlength="12" maxlength="72" required>
-            <label for="pw-again">New password again</label>
+            <label for="pw-again">Repeat the new password</label>
             <input type="password" id="pw-again" autocomplete="new-password" minlength="12" maxlength="72" required>
             <span></span>
             <div class="row"><button type="submit">Change password</button>
@@ -451,45 +590,44 @@
             <p class="muted small">It is blue while the device starts, whatever this is set to.</p>
           </div>
 
-          <form id="names-form" autocomplete="off" hidden>
-            <h2>Computers</h2>
-            <p class="muted small">Names for the computers on the KVM's four inputs, shown in the viewer's menu and on the
-              KVM's own screen. Up to 24 characters; leave one empty to use its number.</p>
-            <div class="form-grid" id="names-grid"></div>
-            <p class="row"><button type="submit">Save</button> <span id="names-msg" class="muted small" role="status"></span></p>
-          </form>
-
           <div id="button-row" hidden>
             <h2>Front button</h2>
             <label class="check"><input type="checkbox" id="button-switch"> A tap changes to the next computer</label>
             <span id="button-msg" class="muted small" role="status"></span>
             <p class="muted small">Computers with neither video nor USB connected are skipped. Several quick taps move
               on by as many. Holding the button for 3 to 8 seconds confirms a change that waits for it, and for
-              10 seconds resets all settings, whatever this is set to.</p>
+              15 seconds deletes all settings, whatever this is set to. The KVM's screen counts down before it does.</p>
           </div>
 
           <form id="lock-form" autocomplete="off" hidden>
             <h2>PIN lock</h2>
-            <p class="muted small">Locks the KVM for people at the device. While it is locked, the front button changes
-              nothing, and the keyboard, mouse and monitor plugged into the KVM are off, until the PIN is typed on the
-              KVM's screen. This web page keeps working. It locks whenever the KVM starts.</p>
+            <p class="muted small">Locks the KVM for people at the device. While it is locked, its button and its screen
+              can't switch computers, and the keyboard, mouse and monitor plugged into the KVM are off, until someone
+              types the PIN on its screen. This web page keeps working. The KVM locks each time it starts. The PIN
+              doesn't protect the cables, the power or a reset.</p>
             <p id="lock-state"></p>
             <div class="form-grid">
-              <label for="lock-pin" id="lock-pin-label">PIN</label>
-              <input type="password" id="lock-pin" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8"
-                autocomplete="off" title="4 to 8 digits" required>
               <label for="lock-timeout">Lock by itself</label>
               <select id="lock-timeout"></select>
+              <label for="lock-pin" id="lock-pin-label">PIN (4 to 8 digits)</label>
+              <input type="password" id="lock-pin" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8"
+                autocomplete="off" title="4 to 8 digits" required>
+              <label for="lock-pw">Your current web password</label>
+              <input type="password" id="lock-pw" autocomplete="current-password" required>
+              <label for="lock-code" class="totp-only">Your current code</label>
+              <input id="lock-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
             </div>
             <p class="row"><button type="submit" id="lock-set">Turn on</button>
               <button type="button" id="lock-now" class="secondary">Lock now</button>
-              <button type="button" id="lock-off" class="danger">Turn off</button>
+              <button type="button" id="lock-off" class="secondary">Turn off</button>
               <span id="lock-msg" class="muted small" role="status"></span></p>
-            <p class="muted small">Turning the lock on, changing the PIN and turning it off need the PIN typed on the
-              KVM's screen, so be at the KVM. The KVM can't tell when its keyboard is in use: only touching its screen
-              or pressing its button counts, and the screen warns before it locks. During a remote session the monitor on
-              a locked KVM still shows the computer, as this hardware can't turn it off then. If you forget the PIN,
-              holding the button for 10 seconds deletes all settings, the PIN included.</p>
+            <p class="muted small">Turning the lock on, changing the PIN and turning the lock off need your web password
+              here, and then the PIN typed on the KVM's screen, so be at the KVM. The time counts from the last touch of
+              its screen or press of its button. The KVM can't tell when its keyboard is in use, so its screen warns
+              before it locks. While someone watches on this page, the monitor on a locked KVM still shows the
+              computer, as this hardware can't turn it off then. After three wrong PINs in a row the KVM waits, from
+              30 seconds up to 15 minutes. If you forget the PIN, holding the button for 15 seconds deletes all
+              settings, and the PIN with them.</p>
           </form>
 
           <form id="screen-form" hidden>
@@ -526,6 +664,21 @@
               next touch only turns it on. A change waiting to be confirmed turns it on too. This and the
               rotation change as soon as you choose them.</p>
             <p class="muted small" id="screen-now-msg" role="status"></p>
+            <div id="screen-touch-row" hidden>
+              <label class="check"><input type="checkbox" id="screen-touch"> Switch computers by touching the
+                screen</label>
+              <p class="muted small">The first touch shows the four computers, a tap on one switches to it. Anyone who
+                can reach the device can do this without logging in, unless the PIN lock is on. Then the PIN comes
+                first, and there is also a box that locks the KVM.</p>
+              <label class="check"><input type="checkbox" id="screen-scramble"> Put the digits for the PIN lock in a new
+                order each time</label>
+              <p class="muted small">Then nobody can tell the PIN from where you tap or from marks on the screen.</p>
+              <div class="form-grid">
+                <label for="screen-picker">Show the computers for</label>
+                <span class="row"><input type="range" id="screen-picker" min="3" max="60" step="1">
+                  <output id="screen-picker-out" for="screen-picker"></output></span>
+              </div>
+            </div>
             <h3 class="small">Dimming periods</h3>
             <p class="muted small">Other brightness levels for parts of the day, such as dimmer at night (0% turns the
               screen off). A period that ends before it starts runs past midnight; the first period that covers the
@@ -576,15 +729,22 @@
           </div>
           <p id="fw-msg" class="muted" role="status"></p>
 
+          <h2>Restart</h2>
+          <p class="muted small">Restarts SecureKVM and keeps every setting. The connected computers keep running. Video,
+            keyboard and mouse stop for about half a minute, attached virtual media is detached, and everyone is
+            logged out.</p>
+          <p class="row"><button type="button" id="restart-btn">Restart…</button>
+            <span id="restart-msg" class="muted small" role="status"></span></p>
+
           <h2>Reset all settings</h2>
           <p class="muted small">Deletes every setting: the web password and two-factor login, SSH keys and the root
             password, network and time settings, and the HTTPS certificate. The audit log and virtual-media images
             are kept. The device then restarts into first-run setup, which stays open for 15 minutes; it uses DHCP
-            again, so its address may change. Holding the button on the device for 10 seconds does the same (the
+            again, so its address may change. Holding the button on the device for <span class="reset-hold">10</span> seconds does the same (the
             LED blinks, or the front screen says so, while it counts).</p>
           <form id="reset-form" class="inline-form">
-            <input type="password" id="reset-pw" autocomplete="current-password" placeholder="Web password" required>
-            <input id="reset-code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
+            <input type="password" id="reset-pw" aria-label="Web password" autocomplete="current-password" placeholder="Web password" required>
+            <input id="reset-code" aria-label="Authenticator code" class="totp-only" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Code">
             <button type="submit" class="danger">Reset all settings</button>
           </form>
           <p id="reset-msg" class="muted" role="status"></p>
@@ -626,25 +786,49 @@
   </section>
 
   <section id="viewer" hidden>
-    <video id="screen" autoplay muted playsinline></video>
-    <!-- covers the last picture, which the browser keeps when no new one comes -->
-    <div id="no-picture" class="no-picture" role="status" hidden>
-      <p id="no-picture-text"></p>
-      <p id="no-picture-sub" class="small"></p>
+    <div id="stage">
+      <video id="screen" autoplay muted playsinline></video>
+      <!-- covers the last picture, which the browser keeps when no new one comes -->
+      <div id="no-picture" class="no-picture" role="status" hidden>
+        <p id="no-picture-text"></p>
+        <p id="no-picture-sub" class="small"></p>
+        <button type="button" id="no-picture-wake" hidden><svg class="icon" aria-hidden="true"><use href="#i-wake"/></svg><span></span></button>
+      </div>
+      <!-- what went wrong or was done, over the picture, for some seconds -->
+      <div id="slow" class="slow" role="status" hidden>
+        <span>The connection is slow.</span>
+        <button type="button" id="slow-on">Save data</button>
+        <button type="button" id="slow-no" class="secondary" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <p id="notice" class="notice" role="alert" hidden></p>
+      <p id="kb-name" class="kb-name"></p>
+      <p id="hint" class="hint" hidden>Click the picture to use keyboard and mouse</p>
+      <!-- takes what the phone's own keyboard types; at the top, so the page needn't scroll to it -->
+      <textarea id="entry" class="entry" tabindex="-1" aria-label="Type on the managed computer" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+      <p id="entry-note" class="hint" role="status" hidden></p>
+      <div id="touch-mark" class="touch-mark" hidden></div>
+      <button type="button" id="zoom-reset" class="zoom-reset" aria-label="Show the whole picture" hidden></button>
     </div>
-    <p id="hint" class="hint" hidden>Click the screen to use keyboard and mouse</p>
+    <div id="osk" class="osk" role="group" aria-label="On-screen keyboard" hidden></div>
+    <!-- opens the bar by touch, where no pointer can rest at the edge -->
+    <button type="button" id="full-tab" class="full-tab" aria-label="Show the menu" hidden>▾</button>
+    <div id="full-bar" class="full-bar" hidden>
+      <button id="full-keys" type="button" popovertarget="keys-menu"><svg class="icon" aria-hidden="true"><use href="#i-keys"/></svg><span>Keys</span></button>
+      <button id="full-osk" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg><span>Keyboard</span></button>
+      <button id="full-exit" type="button"><svg class="icon" aria-hidden="true"><use href="#i-unfull"/></svg><span>Exit full screen</span></button>
+    </div>
+    <!-- in here because browsers block clicks outside the full-screen element -->
+    <div id="keys-menu" popover aria-label="Send keys">
+      <p class="muted small">Keys your browser or computer would keep for itself, sent to the managed computer.</p>
+      <div id="keys-groups"></div>
+      <p id="keys-msg" class="error" role="status"></p>
+    </div>
     <div id="switching" class="switching" hidden role="status" aria-live="polite">
       <div class="spinner" aria-hidden="true"></div>
-      <p id="switching-text">SecureKVM is switching sources…</p>
+      <p id="switching-text">Switching…</p>
       <p id="switching-sub" class="small"></p>
     </div>
   </section>
-
-  <div id="keys-menu" popover aria-label="Send keys">
-    <p class="muted small">Keys your browser or computer would keep for itself, sent to the managed computer.</p>
-    <div id="keys-groups"></div>
-    <p id="keys-msg" class="error" role="status"></p>
-  </div>
 
   <dialog id="key-dlg" aria-labelledby="key-dlg-title">
     <form id="key-dlg-form">
@@ -677,7 +861,7 @@
       <p id="confirm-dlg-locked" hidden>If the KVM is locked, touch its screen and unlock it first.</p>
       <p id="confirm-dlg-why" class="muted small">A change like this one takes effect only when it is confirmed on the
         device itself. If the KVM has a screen, it shows the same change, so check that it matches; the
-        GL-RM1PE's status light is blue while it waits. Holding the button for 10 seconds still resets all settings.</p>
+        GL-RM1PE's status light is blue while it waits. Holding the button for <span class="reset-hold">10</span> seconds still resets all settings.</p>
       <p id="confirm-dlg-time" class="muted small" role="status"></p>
       <div class="row dialog-buttons">
         <button type="button" id="confirm-dlg-cancel" class="secondary">Cancel</button>
@@ -713,11 +897,13 @@
   <dialog id="paste-dlg" aria-labelledby="paste-title">
     <form id="paste-form" method="dialog">
       <h2 id="paste-title">Paste text</h2>
-      <p class="muted small">The text is typed on the managed computer as on a US keyboard layout, with
-        Caps Lock off. Click where it should go on the screen first.</p>
+      <p class="muted small">Choose the layout that is set on the managed computer, turn its Caps Lock off and click
+        where the text should go. This window can stay open: drag it by its title. Switching computers stops the
+        typing.</p>
       <textarea id="paste-text" rows="8" spellcheck="false" autocomplete="off" aria-label="Text to type"></textarea>
       <div class="row">
         <span id="paste-count" class="muted small"></span>
+        <span class="paste-layout"><label for="paste-layout">Layout</label> <select id="paste-layout"></select></span>
         <label class="check"><input type="checkbox" id="paste-slow"> Type slowly (BIOS setup, slow computers)</label>
       </div>
       <div id="paste-progress-row" hidden>

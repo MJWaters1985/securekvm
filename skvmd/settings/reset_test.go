@@ -6,16 +6,18 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
-func TestResetAllKeepsOnlyTheAuditLog(t *testing.T) {
+func TestResetAllKeepsTheAuditLogAndAnUpdate(t *testing.T) {
 	DataDir = t.TempDir()
 	for _, f := range []string{
 		"authorized_keys", "network.conf", "root-password.hash", "ssh-service",
 		"dropbear/dropbear_ed25519_host_key", "chrony/nts/x.nts",
 		"skvmd/password", "skvmd/totp", "skvmd/key.pem", "skvmd/cert.pem",
-		"skvmd/audit.log", "skvmd/audit.log.1",
+		"skvmd/audit.log", "skvmd/audit.log.1", "skvmd/firmware.skvm",
+		"update/state", "update/boot-a.img",
 	} {
 		p := filepath.Join(DataDir, f)
 		os.MkdirAll(filepath.Dir(p), 0o700)
@@ -35,7 +37,7 @@ func TestResetAllKeepsOnlyTheAuditLog(t *testing.T) {
 		return nil
 	})
 	sort.Strings(left)
-	if len(left) != 2 || left[0] != "skvmd/audit.log" || left[1] != "skvmd/audit.log.1" {
+	if strings.Join(left, " ") != "skvmd/audit.log skvmd/audit.log.1 update/boot-a.img update/state" {
 		t.Fatalf("left after reset: %q", left)
 	}
 }

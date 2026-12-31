@@ -59,6 +59,10 @@ func (e *Encoder) Next(timeout time.Duration, forceIDR bool) (au []byte, keyfram
 	}
 }
 
+// Direct reports whether the encoder reads the capture's buffers itself.
+// Otherwise every picture is copied for it.
+func (e *Encoder) Direct() bool { return C.skvm_media_direct(e.h) != 0 }
+
 // Close stops capture and releases the encoder.
 func (e *Encoder) Close() {
 	if e.h != nil {

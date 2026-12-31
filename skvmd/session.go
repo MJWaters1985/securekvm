@@ -14,8 +14,9 @@ var uploadTouch = time.Minute
 
 // authed lets only live sessions reach h, and counts activity: changes are
 // made by people, but what is only asked for may come from the page itself,
-// and so may /api/webrtc (it reconnects). The page says when somebody uses
-// it (/api/activity).
+// and so may /api/webrtc (it reconnects) and /api/switch/shown (it measures
+// a switch, whoever made it). The page says when somebody uses it
+// (/api/activity).
 func authed(a *auth.Auth, token func(*http.Request) string, h http.HandlerFunc, refuse func(http.ResponseWriter)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := token(r)
@@ -23,7 +24,7 @@ func authed(a *auth.Auth, token func(*http.Request) string, h http.HandlerFunc, 
 			refuse(w)
 			return
 		}
-		if r.Method != http.MethodGet && r.URL.Path != "/api/webrtc" {
+		if r.Method != http.MethodGet && r.URL.Path != "/api/webrtc" && r.URL.Path != "/api/switch/shown" {
 			a.Touch(tok)
 		}
 		if r.Method == http.MethodPut { // an upload can take longer than the idle time

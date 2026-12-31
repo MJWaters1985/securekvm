@@ -76,6 +76,7 @@ ones that are kept.
 | Path | What |
 | --- | --- |
 | `docs/ARCHITECTURE.md` | Design, licensing, security model, phases |
+| `docs/FEATURES.md` | The features of the web page and the front display, and what is untested |
 | `docs/ROADMAP.md` | What is planned for the next version |
 | `sources.lock` | Every upstream source, pinned to a commit or tag |
 | `container/` | Build environment (podman or docker) |
