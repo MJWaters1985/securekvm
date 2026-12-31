@@ -19,10 +19,14 @@ async function loadViewer() {
   renderViewer();
 }
 
+// Whether the KVM has a switch: from the settings (settings.js) or from the
+// status of the picture (switch.js), whichever came first.
+const manyComputers = () => !!(current?.names?.length || lastSwitch?.present);
+
 // "NAS", or "computer 2" for a port without a name; computerTitle is for the
 // start of a sentence and for labels.
-function portName(port) { return computerNames[port - 1] || `computer ${port}`; } // switch.js
-function computerTitle(port) { return computerNames[port - 1] || `Computer ${port}`; }
+function portName(port) { return computerNames[port - 1] || (manyComputers() ? `computer ${port}` : 'the computer'); }
+function computerTitle(port) { return computerNames[port - 1] || (manyComputers() ? `Computer ${port}` : 'The computer'); }
 
 async function saveViewer(change, msgEl, done) {
   const data = await call('/api/viewer', change, msgEl);
@@ -75,6 +79,7 @@ function renderNames() {
   if (!$('port-names-form').contains(document.activeElement)) {
     for (const n of [1, 2, 3, 4]) $(`port-name-${n}`).value = computerNames[n - 1] || '';
   }
+  for (const e of document.querySelectorAll('.many-computers')) e.hidden = !manyComputers();
   if (!viewerCfg) return;
   perComputer('keep-awake', 'keep_awake', 'Saved.');
   perComputer('relative-mouse', 'relative_mouse', 'Saved. The keyboard and mouse reconnect if this added or removed the second mouse.');
@@ -82,9 +87,11 @@ function renderNames() {
   renderWake();
 }
 
-// A box for each computer, ticked as in the list.
+// A box for each computer, ticked as in the list. A KVM without a switch uses
+// only the first entry, and its box says what it does.
 function portBoxes(id, list) {
-  const boxes = list.map((on, i) => {
+  const many = manyComputers();
+  const boxes = (many ? list : list.slice(0, 1)).map((on, i) => {
     const c = document.createElement('input');
     c.type = 'checkbox';
     c.id = `${id}-${i + 1}`;
@@ -95,7 +102,7 @@ function portBoxes(id, list) {
   $(id).replaceChildren(...boxes.map((c, i) => {
     const l = document.createElement('label');
     l.className = 'check';
-    l.append(c, ` ${computerTitle(i + 1)}`);
+    l.append(c, ` ${many ? computerTitle(i + 1) : $(id).dataset.one}`);
     return l;
   }));
   return boxes;
@@ -125,9 +132,13 @@ for (let i = 1; i <= 4; i++) {
 
 function renderWake() {
   const s = viewerCfg.settings;
+  const many = manyComputers();
   s.wake_macs.forEach((m, i) => {
-    $(`wake-mac-${i + 1}`).value = m;
-    $('wake-macs').querySelector(`label[for="wake-mac-${i + 1}"]`).textContent = computerTitle(i + 1);
+    const mac = $(`wake-mac-${i + 1}`);
+    const label = $('wake-macs').querySelector(`label[for="${mac.id}"]`);
+    mac.value = m;
+    label.textContent = many ? computerTitle(i + 1) : 'MAC address';
+    mac.hidden = label.hidden = !many && i > 0;
   });
   showWake();
 }

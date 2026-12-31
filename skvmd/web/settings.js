@@ -151,6 +151,8 @@ async function loadSettings() {
     },
     () => {
       $('port-names-form').hidden = !current.names?.length; // no port switch
+      renderNames(); // viewer.js
+      for (const board of ['rockchip', 'rmq1']) $(`credits-${board}`).hidden = (current.system.board === 'rmq1') !== (board === 'rmq1');
       for (const e of document.querySelectorAll('.reset-hold')) e.textContent = current.button.present ? 15 : 10; // buttonwatch.go
     },
     () => {
@@ -526,7 +528,7 @@ async function saveDisplayMode(port, sel, flash) {
     sel.dataset.saved = mode;
     said($('display-msg'), res.redetect
       ? 'Saved. The computer is detecting the new display mode; its picture returns in a few seconds.'
-      : (flash ? 'Saved; the HDMI bridge already had it.' : `Saved. ${computerTitle(port)} gets it when you switch to it.`));
+      : (flash ? 'Saved; the HDMI bridge already had it.' : manyComputers() ? `Saved. ${computerTitle(port)} gets it when you switch to it.` : 'Saved.'));
   } finally {
     for (const s of $('display-modes').querySelectorAll('select')) s.disabled = false;
   }

@@ -222,11 +222,11 @@
               have characters that the KVM's screen can show.</p>
           </form>
           <h2>Keep the computer awake</h2>
-          <div id="keep-awake" class="radios"></div>
+          <div id="keep-awake" class="radios" data-one="Move the pointer to keep it awake"></div>
           <span id="keep-awake-msg" class="muted small" role="status"></span>
           <p class="muted small">After 50 seconds without input, the KVM moves the mouse pointer slightly and back, also when
-            nobody is watching. This stops the screen from locking, so anyone at the computer can use it. It works only for
-            the computer that is selected. Leave it off while someone uses that computer with its own mouse: the pointer
+            nobody is watching. This stops the screen from locking, so anyone at the computer can use it. <span class="many-computers">It works only for
+            the computer that is selected.</span> Leave it off while someone uses that computer with its own mouse: the pointer
             would jump.</p>
           <h2>Wake-on-LAN</h2>
           <form id="wake-form">
@@ -234,16 +234,16 @@
             <div class="row"><button type="submit">Save addresses</button>
               <span id="wake-msg" class="muted small" role="status"></span></div>
           </form>
-          <p class="muted small">Save a computer's MAC address to get a Wake button under More while that computer is
-            selected, and over the picture when it sends none. The computer has to be on the same network as the KVM, connected by cable, with Wake-on-LAN turned on in
+          <p class="muted small">Save a computer's MAC address to get a Wake button under More<span class="many-computers"> while that computer is
+            selected</span>, and over the picture when it sends none. The computer has to be on the same network as the KVM, connected by cable, with Wake-on-LAN turned on in
             its BIOS and system. The KVM can't tell whether it woke up: watch the picture.</p>
           <h2>Relative mouse</h2>
-          <div id="relative-mouse" class="radios"></div>
+          <div id="relative-mouse" class="radios" data-one="Use the relative mouse"></div>
           <span id="relative-mouse-msg" class="muted small" role="status"></span>
           <p class="muted small">Turn this on for a computer whose pointer doesn't follow yours, for example in a BIOS screen
             or a game. Click the picture to use the mouse, and press Esc to get your own pointer back. In full screen, hold Esc.
             To send Esc itself, use the Keys menu. By touch, the picture works like a touchpad.</p>
-          <p class="muted small">While it is on for any computer, all of them see a second mouse. Adding or removing it
+          <p class="muted small"><span class="many-computers">While it is on for any computer, all of them see a second mouse.</span> Turning it on or off
             reconnects the keyboard and mouse for about a second.</p>
           <h2>Keyboard layout</h2>
           <div class="inline-form">
@@ -285,9 +285,9 @@
           <label class="check"><input type="checkbox" id="local-pointer"> Keep this computer's mouse pointer visible over the picture</label>
           <label class="check"><input type="checkbox" id="local-figures"> Show bitrate, frame rate, lost packets and delay above the picture</label>
           <h3 id="local-rest-title">Stop the picture when nobody sees it</h3>
-          <div id="local-rest" class="radios" role="group" aria-labelledby="local-rest-title"></div>
+          <div id="local-rest" class="radios" data-one="Stop it after a minute" role="group" aria-labelledby="local-rest-title"></div>
           <p class="muted small">When this tab has been hidden for a minute, for example behind another tab or on a locked
-            phone, the picture of these computers stops. It starts again when you come back. This saves data and work for the
+            phone, the picture<span class="many-computers"> of these computers</span> stops. It starts again when you come back. This saves data and work for the
             KVM. The picture goes on while sound is on or a text is being typed. "Keep the computer awake" works either way.</p>
         </div>
 
@@ -766,10 +766,15 @@
           <p><a id="about-support" class="button-link" target="_blank" rel="noopener noreferrer">Buy me a coffee</a></p>
 
           <h2>Credits</h2>
-          <p class="small">Kernel from <a href="https://github.com/rockchip-linux/kernel" target="_blank" rel="noopener noreferrer">rockchip-linux/kernel</a> (GPL-2.0),
+          <p id="credits-rockchip" class="small">Kernel from <a href="https://github.com/rockchip-linux/kernel" target="_blank" rel="noopener noreferrer">rockchip-linux/kernel</a> (GPL-2.0),
             with the board files from <a href="https://github.com/gl-inet/kernel-6.1" target="_blank" rel="noopener noreferrer">gl-inet/kernel-6.1</a> (GPL-2.0+ OR MIT)
             and patches from <a href="https://github.com/macpit/glkvm-rm1pe-kernel" target="_blank" rel="noopener noreferrer">macpit/glkvm-rm1pe-kernel</a> (GPL-2.0),
-            which documented the gaps in the published vendor kernel. Built with <a href="https://buildroot.org" target="_blank" rel="noopener noreferrer">Buildroot</a>.
+            which documented the gaps in the published vendor kernel.</p>
+          <p id="credits-rmq1" class="small" hidden>Kernel from <a href="https://www.kernel.org" target="_blank" rel="noopener noreferrer">kernel.org</a> (GPL-2.0),
+            with drivers from <a href="https://github.com/onekvm/linux-6.18-ax620e" target="_blank" rel="noopener noreferrer">onekvm/linux-6.18-ax620e</a>
+            and <a href="https://github.com/onekvm/osdrv-ax620e" target="_blank" rel="noopener noreferrer">onekvm/osdrv-ax620e</a> (GPL-2.0)
+            and AICSemi's Wi-Fi driver (GPL-2.0).</p>
+          <p class="small">Built with <a href="https://buildroot.org" target="_blank" rel="noopener noreferrer">Buildroot</a>.
             SecureKVM is not affiliated with GL.iNet.</p>
 
           <h2>Open-source components</h2>
@@ -898,8 +903,8 @@
     <form id="paste-form" method="dialog">
       <h2 id="paste-title">Paste text</h2>
       <p class="muted small">Choose the layout that is set on the managed computer, turn its Caps Lock off and click
-        where the text should go. This window can stay open: drag it by its title. Switching computers stops the
-        typing.</p>
+        where the text should go. This window can stay open: drag it by its title.<span class="many-computers"> Switching computers stops the
+        typing.</span></p>
       <textarea id="paste-text" rows="8" spellcheck="false" autocomplete="off" aria-label="Text to type"></textarea>
       <div class="row">
         <span id="paste-count" class="muted small"></span>
