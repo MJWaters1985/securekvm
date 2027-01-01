@@ -6,62 +6,72 @@
 // app.js.
 let switchBusy = false;
 
+function portTitle(p, selected) {
+  const what = [p.hdmi ? 'video connected' : 'no video', p.usb ? 'USB connected' : 'no USB'].join(', ');
+  const name = computerNames[p.port - 1];
+  return `Computer ${p.port}${name ? ` (${name})` : ''}: ${what}${selected ? ', selected' : ''}`;
+}
+
 let lastSwitch = null;
-let computerNames = []; // the owner's names (Settings), '' for none
+let computerNames = []; // the owner's names, '' for none
 
-function setComputerNames(names) { computerNames = names || []; }
-function portName(port) { return computerNames[port - 1] || `Computer ${port}`; }
-
-// "Media server (3)", so the socket on the device can be found; and whether
-// anything is connected.
-function portOption(p) {
-  const name = computerNames[p.port - 1] ? `${portName(p.port)} (${p.port})` : portName(p.port);
-  if (!p.hdmi && !p.usb) return `${name}: not connected`;
-  if (!p.hdmi) return `${name}: no video`;
-  if (!p.usb) return `${name}: no USB`;
-  return name;
+// The names come with the switch's state, and from the settings.
+function setComputerNames(names) {
+  if (JSON.stringify(names || []) === JSON.stringify(computerNames)) return;
+  computerNames = names || [];
+  window.renderNames?.(); // viewer.js
 }
 
 function renderSwitch(sw) {
-  // Switched with the button on the device or in another browser: cover the
-  // old computer's picture here too.
+  // Switched on the front display or in another browser: say so here too,
+  // unless the new computer's picture is already there.
   const moved = lastSwitch?.present && sw?.present && lastSwitch.port !== sw.port;
   lastSwitch = sw;
   if (sw?.present) setComputerNames(sw.names);
-  if (moved && !switchBusy && !switching && !$('viewer').hidden) beginSwitch(sw.port);
-  const sel = $('port-select');
-  if (!sw || !sw.present || $('viewer').hidden) { sel.hidden = true; return; }
-  // Changed only where needed: the menu can be open.
-  sw.ports.forEach((p, i) => {
-    const o = sel.options[i] || sel.appendChild(new Option('', p.port));
-    const text = portOption(p);
-    if (o.textContent !== text) o.textContent = text;
-  });
-  if (!switchBusy && sel.value !== String(sw.port)) sel.value = sw.port;
-  if (sel.disabled !== switchBusy) sel.disabled = switchBusy;
-  sel.hidden = false;
+  if (moved && !switchBusy && !switching && !$('viewer').hidden && !lastVideo.startsWith('streaming')) beginSwitch(sw.port);
+  window.applyMouse?.(); // viewer.js
+  window.showWake?.();
+  window.showTitle?.();
+  const box = $('ports');
+  if (!sw || !sw.present || $('viewer').hidden) { box.hidden = true; return; }
+  if (!box.childElementCount) {
+    for (const p of sw.ports) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.port = p.port;
+      b.addEventListener('click', () => selectPort(p.port));
+      box.append(b);
+    }
+  }
+  for (const p of sw.ports) {
+    const b = box.querySelector(`button[data-port="${p.port}"]`);
+    if (!b) continue;
+    const selected = p.port === sw.port;
+    b.textContent = computerNames[p.port - 1] || p.port;
+    b.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    b.classList.toggle('empty', !p.hdmi && !p.usb);
+    b.title = portTitle(p, selected);
+    b.setAttribute('aria-label', portTitle(p, selected));
+    b.disabled = switchBusy;
+  }
+  box.hidden = false;
 }
 
-$('port-select').addEventListener('change', (e) => {
-  const port = Number(e.target.value);
-  e.target.blur(); // or the next key typed would choose another computer
-  selectPort(port);
-});
-
-// While switching, the screen shows "SecureKVM is switching sources" until
-// the new computer's picture is back: the HDMI input re-locks in about three
-// seconds, longer when the computer's display mode (EDID) was loaded and it
-// detects the display again.
-let switching = null; // { port, start, minMs, liveSince, timer }
-const SWITCH_MIN_MS = 2500;
-const REDETECT_MIN_MS = 6000;
-const SWITCH_STABLE_MS = 1500;
+// While switching, a cover says so until the browser has drawn the new
+// computer's picture. The KVM sends none of the
+// old one's after a switch. The HDMI input takes about three seconds, longer
+// when the computer's display mode (EDID) was loaded and it detects the
+// display again.
+let switching = null; // { port, start, liveSince, timer, begun, clicked, reply }
+const SWITCH_EMPTY_MS = 1000; // nothing connected: say so after this
+const SWITCH_STABLE_MS = 500; // browsers that can't tell when a picture is drawn
 const SWITCH_GIVE_UP_MS = 12000;
 
-function beginSwitch(port) {
+function beginSwitch(port, clicked = false) {
   endSwitch();
-  switching = { port, start: Date.now(), minMs: SWITCH_MIN_MS, liveSince: 0, timer: setInterval(pollStatus, 500) };
-  $('switching-text').textContent = `SecureKVM is switching sources to ${portName(port)}…`;
+  clearInterval(brightTimer);
+  switching = { port, start: Date.now(), liveSince: 0, timer: setInterval(pollStatus, 500), begun: performance.now(), clicked, reply: 0 };
+  $('switching-text').textContent = `Switching to ${portName(port)}…`;
   $('switching-sub').textContent = '';
   $('switching').hidden = false;
 }
@@ -73,9 +83,39 @@ function endSwitch() {
   $('switching').hidden = true;
 }
 
+// Tells the KVM's log how long the switch took here, in milliseconds. A
+// computer may send black for a while first, so it waits for something else.
+let brightTimer = 0;
+const BRIGHT_WAIT_MS = 10000;
+
+function notBlack() {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 36;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage($('screen'), 0, 0, c.width, c.height);
+  return g.getImageData(0, 0, c.width, c.height).data.some((x, i) => i % 4 !== 3 && x > 24);
+}
+
+function reportSwitch(s) {
+  const at = (t) => (t > s.begun ? Math.round(t - s.begun) : 0);
+  const shown = performance.now();
+  const times = { port: s.port, clicked: s.clicked, reply: at(s.reply), received: at(pictureReceived), shown: at(shown), bright: 0 };
+  const check = () => {
+    if (!pc) { clearInterval(brightTimer); return; } // logged out
+    const bright = notBlack();
+    if (!bright && performance.now() - shown < BRIGHT_WAIT_MS) return;
+    clearInterval(brightTimer);
+    if (bright) times.bright = at(performance.now());
+    api('/api/switch/shown', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(times) }).catch(() => {});
+  };
+  clearInterval(brightTimer);
+  brightTimer = setInterval(check, 100);
+  check();
+}
+
 // Called by pollStatus (app.js) with the video status.
 function switchProgress(video) {
-  if (!switching) return;
+  if (!switching || switchBusy) return; // before the reply it is the old computer's
   const now = Date.now();
   if (String(video).startsWith('streaming')) {
     if (!switching.liveSince) switching.liveSince = now;
@@ -84,10 +124,12 @@ function switchProgress(video) {
   }
   const waited = now - switching.start;
   const target = lastSwitch?.ports?.find((p) => p.port === switching.port);
-  if (waited >= switching.minMs && switching.liveSince && now - switching.liveSince >= SWITCH_STABLE_MS) {
+  if (switching.liveSince && (canWatchPicture() ? freshPicture : now - switching.liveSince >= SWITCH_STABLE_MS)) {
+    const s = switching;
     endSwitch();
-  } else if (waited >= switching.minMs && target && !target.hdmi && !switching.liveSince) {
-    endSwitch(); // pictureProgress says that there is no picture
+    reportSwitch(s);
+  } else if (waited >= SWITCH_EMPTY_MS && target && !target.hdmi && !switching.liveSince && video !== 'switching') {
+    endSwitch(); // pictureProgress (viewer.js) says that there is no picture
   } else if (waited >= SWITCH_GIVE_UP_MS) {
     endSwitch();
   } else if (waited >= 6000) {
@@ -95,59 +137,12 @@ function switchProgress(video) {
   }
 }
 
-// ---- no picture ----
-
-// Without a signal the KVM sends no video, and the browser keeps showing the
-// last picture, which can be another computer's. A cover hides it until the
-// browser has drawn a new one.
-let freshPicture = false, watchingPicture = false;
-
-function coverPicture(on, text = '', sub = '') {
-  for (const [id, t] of [['no-picture-text', text], ['no-picture-sub', sub]]) {
-    if ($(id).textContent !== t) $(id).textContent = t; // read aloud once
-  }
-  $('no-picture').hidden = !on;
-}
-
-function watchPicture() {
-  if (watchingPicture || !$('screen').requestVideoFrameCallback) return;
-  watchingPicture = true;
-  $('screen').requestVideoFrameCallback(() => {
-    watchingPicture = false;
-    freshPicture = true;
-    if (!$('no-picture').hidden && pc) pollStatus().catch(() => {}); // don't wait for the next one
-  });
-}
-
-function whyNoPicture(video) {
-  if (video.startsWith('video error')) return ['No picture', video];
-  if (video !== 'no signal') return ['Waiting for the picture…', ''];
-  if (!lastSwitch?.present) return ['No picture', 'The computer may be off, asleep or not connected.'];
-  const p = lastSwitch.ports.find((x) => x.port === lastSwitch.port);
-  const name = `No picture from ${portName(lastSwitch.port)}`;
-  if (!p?.hdmi && !p?.usb) return [name, 'Nothing is connected, or the computer is off.'];
-  if (!p.hdmi) return [name, 'USB is connected, but no video. Check the HDMI cable.'];
-  return [name, 'The computer may be off or asleep. A key press or a click can wake it.'];
-}
-
-// Called by pollStatus (app.js) with the video status.
-function pictureProgress(video) {
-  const v = String(video);
-  if (v.startsWith('streaming')) {
-    if (freshPicture || !$('screen').requestVideoFrameCallback) coverPicture(false);
-    return;
-  }
-  freshPicture = false;
-  coverPicture(true, ...whyNoPicture(v));
-  watchPicture();
-}
-
 async function selectPort(port) {
   if (switchBusy) return;
   switchBusy = true;
-  $('port-select').disabled = true;
-  setStatus(`switching to ${portName(port)}…`);
-  beginSwitch(port);
+  input.releaseAll(); // held keys, and text that is still being sent, stay behind
+  for (const b of $('ports').querySelectorAll('button')) b.disabled = true;
+  beginSwitch(port, true);
   try {
     const r = await api('/api/switch', {
       method: 'POST',
@@ -158,16 +153,19 @@ async function selectPort(port) {
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
       endSwitch();
-      setStatus('switching failed: ' + (body.error || r.status));
+      notify(`Switching to ${portName(port)} failed: ${body.error || r.status}`);
     } else if (switching) {
       // Measured from the reply: the switch itself takes a moment.
       switching.start = Date.now();
+      switching.reply = performance.now();
       switching.liveSince = 0;
       if (body.redetect) {
-        switching.minMs = REDETECT_MIN_MS;
-        $('switching-sub').textContent = `${portName(port)} is detecting its display mode.`;
+        $('switching-sub').textContent = `Waiting for ${portName(port)} to detect its display mode.`;
       }
     }
+  } catch {
+    endSwitch();
+    notify(`Switching to ${portName(port)} failed: the KVM didn't answer.`);
   } finally {
     switchBusy = false;
     pollStatus();

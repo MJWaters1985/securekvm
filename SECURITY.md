@@ -63,7 +63,7 @@ GL-RMQ1 show it before you confirm.
 The GL-RM4PE's optional PIN lock restricts people at the device: the front
 button and the keyboard, mouse and monitor plugged into the KVM. It doesn't
 stop someone from unplugging a computer from the KVM, or from resetting all
-settings with the button (10 seconds), which deletes the PIN too.
+settings with the button (15 seconds), which deletes the PIN too.
 
 The GL-RMQ1 has no PIN lock yet. Anyone who can touch its screen can change
 its Wi-Fi network and can confirm a change that is waiting; they can't start

@@ -3,9 +3,11 @@
 package screen
 
 import (
+	"crypto/rand"
 	"image"
 	"image/color"
 	"image/draw"
+	"math/big"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/math/fixed"
@@ -23,26 +25,50 @@ var (
 )
 
 const (
-	keypadTop = 40 // the line of text above the keys
-	keyW      = 80
+	keypadTop = 40  // the line of text above the keys
+	keyW      = 80  // a digit
+	editW     = 136 // Del and OK
+	editX     = 5 * keyW
+	sideX     = editX + editW
 	keyH      = (Height - keypadTop) / 2
 )
 
-// KeypadKeys lays out 1 to 5 above 6 to 0, then Del above OK, then a big
-// key for something else.
-func KeypadKeys(extra string) []Key {
-	var keys []Key
-	put := func(label string, col, row, cols int) {
-		x, y := col*keyW, keypadTop+row*keyH
-		keys = append(keys, Key{label, image.Rect(x, y, x+cols*keyW, y+keyH)})
+// InOrder is the usual order of the digits, read along the rows.
+const InOrder = "1234567890"
+
+// Scrambled is a random order. Someone who sees where a finger goes, or the
+// marks it leaves, doesn't learn the PIN from that.
+func Scrambled() string {
+	d := []byte(InOrder)
+	for i := len(d) - 1; i > 0; i-- {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			panic(err) // crypto/rand never fails
+		}
+		j := int(n.Int64())
+		d[i], d[j] = d[j], d[i]
 	}
-	for i, l := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"} {
-		put(l, i%5, i/5, 1)
-	}
-	put("Del", 5, 0, 1)
-	put("OK", 5, 1, 1)
-	return append(keys, Key{extra, image.Rect(6*keyW, keypadTop, Width, Height)})
+	return string(d)
 }
+
+// KeypadKeys lays out the ten digits in the given order, five above five,
+// then Del above OK, then a key for something else.
+func KeypadKeys(order, extra string) []Key {
+	var keys []Key
+	put := func(label string, x, w, row int) {
+		y := keypadTop + row*keyH
+		keys = append(keys, Key{label, image.Rect(x, y, x+w, y+keyH)})
+	}
+	for i, d := range order {
+		put(string(d), i%5*keyW, keyW, i/5)
+	}
+	put("Del", editX, editW, 0)
+	put("OK", editX, editW, 1)
+	return append(keys, SideKey(extra))
+}
+
+// SideKey is the key at the right edge.
+func SideKey(label string) Key { return Key{label, image.Rect(sideX, keypadTop, Width, Height)} }
 
 // RowKeys lays out big keys side by side.
 func RowKeys(labels ...string) []Key {
@@ -88,10 +114,20 @@ func Keypad(text string, keys []Key, active string) *image.RGBA {
 		draw.Draw(img, k.Rect.Inset(3), image.NewUniform(c), image.Point{}, draw.Src)
 		size := 40.0
 		if len(k.Label) > 1 {
-			size = 28
+			size = 26
 		}
 		centred(img, line{k.Label, size, true, fg}, k.Rect)
 	}
+	return img
+}
+
+// Waiting is the keypad without its digits while no PIN is taken: a line of
+// text, the time left, and the key at the side.
+func Waiting(text, left string, side Key) *image.RGBA {
+	img := Keypad(text, []Key{side}, "")
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	centred(img, line{left, 80, true, fg}, image.Rect(0, keypadTop, side.Rect.Min.X, Height))
 	return img
 }
 

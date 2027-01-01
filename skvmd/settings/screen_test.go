@@ -22,6 +22,9 @@ func TestScreenConfig(t *testing.T) {
 	if got.TimeFormat != "12h" || got.DateFormat != "iso" || len(got.Dim) != 2 {
 		t.Fatalf("read back %+v", got)
 	}
+	if got.PickerSeconds != DefaultPickerSeconds { // as in files from before this setting
+		t.Fatalf("time %d", got.PickerSeconds)
+	}
 	loc := time.FixedZone("X", 0)
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 4, h, m, 9, 0, loc) }
 	for _, tc := range []struct {
@@ -84,6 +87,8 @@ func TestScreenConfig(t *testing.T) {
 		{TimeFormat: "24h", DateFormat: "iso", Brightness: 50, Dim: []DimPeriod{{"07:00", "07:00", 5}}},
 		{TimeFormat: "24h", DateFormat: "iso", Brightness: 50, Dim: []DimPeriod{{"07:00", "08:00", -1}}},
 		{TimeFormat: "24h", DateFormat: "iso", Brightness: 50, Dim: make([]DimPeriod, MaxDimPeriods+1)},
+		{TimeFormat: "24h", DateFormat: "iso", PickerSeconds: MinPickerSeconds - 1},
+		{TimeFormat: "24h", DateFormat: "iso", PickerSeconds: MaxPickerSeconds + 1},
 	}
 	for _, b := range bad {
 		if err := SetScreen(b); err == nil {

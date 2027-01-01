@@ -20,7 +20,13 @@ import (
 var (
 	pinLockFile  = "/data/pin-lock.json"
 	pinFailsFile = "/data/pin-fails"
+	// frontPINFile held the front display's PIN before there was a lock
+	// (builds up to v0.1.2-48).
+	frontPINFile = "/data/front-pin.json"
 )
+
+// frontPINTimeout is the idle time of a lock that takes over that PIN.
+const frontPINTimeout = 5
 
 // PINLock is the lock's setting.
 type PINLock struct {
@@ -46,10 +52,17 @@ const (
 // counts as a lock that no PIN opens (a settings reset does), not as none.
 func LoadPINLock() (PINLock, error) {
 	b, err := os.ReadFile(pinLockFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return PINLock{}, nil
-	}
 	var p PINLock
+	if errors.Is(err, os.ErrNotExist) {
+		// An update must not leave a device open that had a PIN. The file
+		// stays, for a return to the older version; from the first change
+		// on, pinLockFile is what counts.
+		b, err = os.ReadFile(frontPINFile)
+		if errors.Is(err, os.ErrNotExist) {
+			return PINLock{}, nil
+		}
+		p.Timeout = frontPINTimeout
+	}
 	if err == nil {
 		err = json.Unmarshal(b, &p)
 	}
@@ -57,7 +70,7 @@ func LoadPINLock() (PINLock, error) {
 		err = CheckPINTimeout(p.Timeout)
 	}
 	if err != nil {
-		return PINLock{Hash: unreadable}, fmt.Errorf("%s: %w", pinLockFile, err)
+		return PINLock{Hash: unreadable}, fmt.Errorf("the saved PIN: %w", err)
 	}
 	return p, nil
 }
@@ -82,10 +95,10 @@ func CheckPINTimeout(min int) error {
 	return nil
 }
 
-// HashPIN checks a new PIN and returns its hash.
-func HashPIN(pin string) (string, error) {
+// CheckPIN checks a new PIN.
+func CheckPIN(pin string) error {
 	if len(pin) < MinPIN || len(pin) > MaxPIN || strings.Trim(pin, "0123456789") != "" {
-		return "", fmt.Errorf("the PIN must have %d to %d digits", MinPIN, MaxPIN)
+		return fmt.Errorf("the PIN must have %d to %d digits", MinPIN, MaxPIN)
 	}
 	same, up, down := true, true, true
 	for i := 1; i < len(pin); i++ {
@@ -93,7 +106,15 @@ func HashPIN(pin string) (string, error) {
 		same, up, down = same && d == 0, up && d == 1, down && d == -1
 	}
 	if same || up || down {
-		return "", errors.New("this PIN is too easy to guess: use one that isn't a single repeated digit or a row like 1234")
+		return errors.New("this PIN is too easy to guess: use one that isn't a single repeated digit or a row like 1234")
+	}
+	return nil
+}
+
+// HashPIN checks a new PIN and returns its hash.
+func HashPIN(pin string) (string, error) {
+	if err := CheckPIN(pin); err != nil {
+		return "", err
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(pin), pinCost)
 	return string(h), err

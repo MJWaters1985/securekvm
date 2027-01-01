@@ -174,7 +174,7 @@ $('fw-cancel').addEventListener('click', () => { if (fwXHR) fwXHR.abort(); });
 $('fw-discard').addEventListener('click', async () => {
   if (await call('/api/settings/firmware/discard', {}, $('fw-msg'))) {
     fwReady(null);
-    $('fw-msg').textContent = 'Discarded.';
+    said($('fw-msg'), 'Discarded.');
   }
 });
 $('fw-install').addEventListener('click', () => {
@@ -205,8 +205,8 @@ $('fw-dlg-form').addEventListener('submit', async (e) => {
   $('fw-dlg-pw').value = '';
   $('fw-dlg-code').value = '';
   if (!res) {
-    // A refused bundle is gone from the device; a wrong password is not.
-    if (!/password|code|attempts|clock|confirmed in time|cancelled|few minutes/i.test($('fw-dlg-msg').textContent)) fwReady(null);
+    // After a wrong password, for example, the bundle is still on the device.
+    if ($('fw-dlg-msg').dataset.code === 'bundle_gone') fwReady(null);
     return;
   }
   $('fw-dlg').close();

@@ -18,7 +18,7 @@
 	 * four-port switch, and the USB host supply's enable pin. GL publishes
 	 * no RM4PE device tree. The front display (a 172x640 DSI panel, mounted
 	 * as a 640x172 landscape strip) and its backlight are used; its
-	 * axs15205 controller's touch side only for the keep-alive (i2c5).
+	 * axs15205 controller's touch side for the keep-alive and touch (i2c5).
 	 */
 
 	hdmiin_sound: hdmiin-sound {
@@ -489,8 +489,8 @@
 /*
  * The panel's controller (axs15205) also does touch, on i2c5. Its firmware
  * watches the chip for faults and needs a pulse on the touch reset line to
- * recover; SecureKVM's axs15205 driver sends the keep-alive and the pulse
- * (touch input itself is not used). Pins and polarity as in the stock
+ * recover; SecureKVM's axs15205 driver sends the keep-alive and the pulse,
+ * and reports touches. Pins and polarity as in the stock
  * device tree.
  */
 &i2c5 {

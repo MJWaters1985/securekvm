@@ -9,6 +9,8 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"strconv"
+	"strings"
 	"sync"
 
 	"golang.org/x/image/font"
@@ -32,6 +34,7 @@ var (
 	bg     = color.RGBA{0, 0, 0, 255}
 	fg     = color.RGBA{255, 255, 255, 255}
 	subtle = color.RGBA{160, 168, 182, 255}
+	danger = color.RGBA{178, 24, 36, 255}
 )
 
 var (
@@ -104,12 +107,21 @@ func (l line) fit() (font.Face, int) {
 	}
 }
 
-// page draws lines centred, as a block, on a black landscape page.
-func page(lines ...line) *image.RGBA {
-	drawMu.Lock()
-	defer drawMu.Unlock()
+// blank is an empty landscape page.
+func blank() *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, Width, Height))
 	draw.Draw(img, img.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
+	return img
+}
+
+// page draws lines centred, as a block, on a black landscape page.
+func page(lines ...line) *image.RGBA { return pageOn(bg, lines...) }
+
+func pageOn(back color.RGBA, lines ...line) *image.RGBA {
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	img := blank()
+	draw.Draw(img, img.Bounds(), image.NewUniform(back), image.Point{}, draw.Src)
 	type placed struct {
 		f      font.Face
 		w      int
@@ -162,6 +174,11 @@ func Message(title, sub string) *image.RGBA {
 	return page(line{title, 56, true, fg}, line{sub, 28, false, subtle})
 }
 
+// Warning is Message on red.
+func Warning(title, sub string) *image.RGBA {
+	return pageOn(danger, line{title, 56, true, fg}, line{sub, 28, false, fg})
+}
+
 // Confirm asks the owner to hold the front button to confirm a change, and
 // says which change (privd's confirmer).
 func Confirm(summary string) *image.RGBA {
@@ -171,6 +188,89 @@ func Confirm(summary string) *image.RGBA {
 // ConfirmLocked is Confirm while the device is locked (skvmd/pinlock).
 func ConfirmLocked(summary string) *image.RGBA {
 	return page(line{"Touch to unlock, then confirm:", 40, true, fg}, line{summary, 28, false, fg})
+}
+
+// Moving says that the switch is changing over to a computer.
+func Moving(name string) *image.RGBA {
+	return page(line{"Switching to", 28, false, subtle}, line{name, 56, true, fg})
+}
+
+// Port is a computer on the picker.
+type Port struct {
+	Name      string // "" for none
+	Selected  bool
+	HDMI, USB bool // connected
+}
+
+func (p Port) status() string {
+	switch {
+	case p.Selected:
+		return "In use"
+	case p.HDMI && p.USB:
+		return "Connected"
+	case p.HDMI:
+		return "No USB"
+	case p.USB:
+		return "No video"
+	}
+	return "Not connected"
+}
+
+// Picker is the page to choose a computer: a box for each port with its
+// number, name and state. The one in use is white. With lock there is also a
+// narrow box to lock the device.
+func Picker(ports []Port, lock bool) *image.RGBA {
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	img := blank()
+	for i, p := range ports[:min(len(ports), boxes)] {
+		r := boxRect(i+1, lock)
+		fill, text, note := color.RGBA{44, 48, 58, 255}, fg, subtle
+		if p.Selected {
+			fill, text, note = fg, bg, color.RGBA{60, 66, 78, 255}
+		} else if !p.HDMI && !p.USB {
+			fill, text = color.RGBA{24, 26, 32, 255}, subtle
+		}
+		draw.Draw(img, r, image.NewUniform(fill), image.Point{}, draw.Src)
+		number, status := face(true, 64), face(false, 18)
+		if p.Name == "" {
+			centredAt(img, r, r.Min.Y+88, number, text, strconv.Itoa(i+1))
+		} else {
+			centredAt(img, r, r.Min.Y+62, number, text, strconv.Itoa(i+1))
+			f, name := fitName(p.Name, r.Dx()-12)
+			centredAt(img, r, r.Min.Y+100, f, text, name)
+		}
+		centredAt(img, r, r.Max.Y-16, status, note, p.status())
+	}
+	if lock {
+		r := boxRect(boxLock, lock)
+		draw.Draw(img, r, image.NewUniform(keyActive), image.Point{}, draw.Src)
+		centred(img, line{"Lock", 24, true, fg}, r)
+	}
+	return img
+}
+
+// centredAt draws s in the middle of r, on a baseline.
+func centredAt(img *image.RGBA, r image.Rectangle, baseline int, f font.Face, c color.RGBA, s string) {
+	w := font.MeasureString(f, s).Ceil()
+	d := font.Drawer{Dst: img, Src: image.NewUniform(c), Face: f, Dot: fixed.P(r.Min.X+(r.Dx()-w)/2, baseline)}
+	d.DrawString(s)
+}
+
+// fitName picks the size at which a name fits in w pixels, and shortens it
+// if it doesn't fit at the smallest.
+func fitName(name string, w int) (font.Face, string) {
+	fits := func(f font.Face, s string) bool { return font.MeasureString(f, s).Ceil() <= w }
+	for size := 26.0; size >= 18; size -= 2 {
+		if f := face(true, size); fits(f, name) {
+			return f, name
+		}
+	}
+	f, r := face(true, 18), []rune(name)
+	for len(r) > 1 && !fits(f, string(r)+"…") {
+		r = r[:len(r)-1]
+	}
+	return f, strings.TrimSpace(string(r)) + "…"
 }
 
 // ToPanel turns a landscape page a quarter clockwise into the panel's

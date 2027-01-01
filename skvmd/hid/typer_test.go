@@ -14,10 +14,19 @@ import (
 	"time"
 )
 
+func mustLayout(t *testing.T, id string) layout {
+	t.Helper()
+	l, ok := findLayout(id)
+	if !ok {
+		t.Fatalf("no layout %q", id)
+	}
+	return l
+}
+
 func TestTypeTextReports(t *testing.T) {
 	d, kr, _ := fakeDevice(t)
 	n := 0
-	if err := typeText(context.Background(), d, "aA!\n", 0, func(i int) { n = i }); err != nil {
+	if err := typeText(context.Background(), d, mustLayout(t, "us"), "aA!\n", 0, func(i int) { n = i }); err != nil {
 		t.Fatal(err)
 	}
 	none := make([]byte, 8)
@@ -38,22 +47,33 @@ func TestTypeTextReports(t *testing.T) {
 }
 
 func TestEveryCharacterHasOneStroke(t *testing.T) {
-	// Each usage is typed by exactly one plain and at most one shifted character.
-	seen := map[stroke]rune{}
-	for _, r := range supportedChars() {
-		st := usKeys[r]
-		if prev, dup := seen[st]; dup {
-			t.Fatalf("%q and %q share a key stroke", prev, r)
+	// Each key stroke types one character, and every layout types at least
+	// printable ASCII, tab and newline.
+	for id, extra := range map[string]string{"us": "", "uk": "£¬€"} {
+		l := mustLayout(t, id)
+		seen := map[stroke]rune{}
+		for _, r := range l.chars() {
+			st := l.keys[r]
+			if prev, dup := seen[st]; dup {
+				t.Fatalf("%s: %q and %q share a key stroke", id, prev, r)
+			}
+			seen[st] = r
 		}
-		seen[st] = r
-	}
-	if len(seen) != 95+2 { // printable ASCII, tab and newline
-		t.Fatalf("%d characters, want 97", len(seen))
+		want := "\t\n" + extra
+		for r := ' '; r <= '~'; r++ {
+			want += string(r)
+		}
+		if u := l.unsupported(want); len(u) > 0 {
+			t.Fatalf("%s can't type %q", id, u)
+		}
+		if len(seen) != len([]rune(want)) {
+			t.Fatalf("%s: %d characters, want %d", id, len(seen), len([]rune(want)))
+		}
 	}
 }
 
 func TestUnsupportedAndNormalize(t *testing.T) {
-	got := Unsupported("héllo€ wörld é\x01")
+	got := mustLayout(t, "us").unsupported("héllo€ wörld é\x01")
 	want := []string{"é", "€", "ö", "U+0001"}
 	if len(got) != len(want) {
 		t.Fatalf("got %q want %q", got, want)
@@ -71,15 +91,18 @@ func TestUnsupportedAndNormalize(t *testing.T) {
 func TestTyperRejects(t *testing.T) {
 	d, _, _ := fakeDevice(t)
 	ty := NewTyper(d)
-	if _, err := ty.Start("", false, nil); err == nil {
+	if _, err := ty.Start("", "us", false, nil); err == nil {
 		t.Fatal("accepted empty text")
 	}
-	if _, err := ty.Start(string(bytes.Repeat([]byte("a"), MaxTypeLen+1)), false, nil); err == nil {
+	if _, err := ty.Start(string(bytes.Repeat([]byte("a"), MaxTypeLen+1)), "", false, nil); err == nil {
 		t.Fatal("accepted text over the limit")
 	}
 	var ue *UnsupportedError
-	if _, err := ty.Start("naïve", false, nil); !errors.As(err, &ue) || ue.Chars[0] != "ï" {
+	if _, err := ty.Start("naïve", "uk", false, nil); !errors.As(err, &ue) || ue.Chars[0] != "ï" {
 		t.Fatalf("unsupported: %v", err)
+	}
+	if _, err := ty.Start("a", "xx", false, nil); !errors.Is(err, ErrLayout) {
+		t.Fatalf("unknown layout: %v", err)
 	}
 }
 
@@ -95,10 +118,10 @@ func TestTyperCancel(t *testing.T) {
 	}()
 	ty := NewTyper(d)
 	ended := make(chan TypeStatus, 1)
-	if _, err := ty.Start(string(bytes.Repeat([]byte("x"), 500)), true, func(s TypeStatus) { ended <- s }); err != nil {
+	if _, err := ty.Start(string(bytes.Repeat([]byte("x"), 500)), "", true, func(s TypeStatus) { ended <- s }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ty.Start("y", false, nil); !errors.Is(err, ErrBusy) {
+	if _, err := ty.Start("y", "", false, nil); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second paste: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -115,7 +138,7 @@ func TestTyperCancel(t *testing.T) {
 
 func TestTypeNotReading(t *testing.T) {
 	d := &Device{kbd: -1, mouse: -1} // as while suspended for good
-	err := typeText(context.Background(), d, "a", 0, func(int) {})
+	err := typeText(context.Background(), d, mustLayout(t, "us"), "a", 0, func(int) {})
 	if !errors.Is(err, errNotReading) {
 		t.Fatalf("got %v", err)
 	}
@@ -171,7 +194,7 @@ func TestStop(t *testing.T) {
 	go func() { _, _ = io.Copy(io.Discard, mr) }()
 	ty := NewTyper(d)
 	ended := make(chan TypeStatus, 1)
-	if _, err := ty.Start(strings.Repeat("a", 500), false, func(st TypeStatus) { ended <- st }); err != nil {
+	if _, err := ty.Start(strings.Repeat("a", 500), "us", false, func(st TypeStatus) { ended <- st }); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -184,7 +207,7 @@ func TestStop(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	ty.Stop() // with nothing to stop
-	if _, err := ty.Start("b", false, nil); !errors.Is(err, ErrSwitching) {
+	if _, err := ty.Start("b", "us", false, nil); !errors.Is(err, ErrSwitching) {
 		t.Errorf("a paste during the switch: %v", err)
 	}
 	ty.Resume(0)
@@ -210,25 +233,6 @@ func TestStop(t *testing.T) {
 	}
 }
 
-// A live key that slips in between Stop and the switch is not still held
-// for the new computer.
-func TestResumeForgetsKeys(t *testing.T) {
-	d, kr, mr := fakeDevice(t)
-	go func() { _, _ = io.Copy(io.Discard, kr) }()
-	go func() { _, _ = io.Copy(io.Discard, mr) }()
-	ty := NewTyper(d)
-	ty.Stop()
-	if err := d.Key(0x04, true); err != nil {
-		t.Fatal(err)
-	}
-	ty.Resume(0)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(d.keys) != 0 || d.mods != 0 || d.buttons != 0 {
-		t.Fatalf("still held: % x, %x, %x", d.keys, d.mods, d.buttons)
-	}
-}
-
 // slowDevice has a keyboard that holds one report until the computer takes
 // it, as f_hid does.
 func slowDevice(t *testing.T) (*Device, *os.File) {
@@ -242,7 +246,7 @@ func slowDevice(t *testing.T) (*Device, *os.File) {
 		t.Fatal(e)
 	}
 	r := os.NewFile(uintptr(p[0]), "r")
-	d := &Device{kbd: p[1], mouse: -1}
+	d := &Device{kbd: p[1], mouse: -1, rel: -1}
 	t.Cleanup(func() { d.Close(); r.Close() })
 	return d, r
 }
@@ -251,7 +255,7 @@ func slowDevice(t *testing.T) (*Device, *os.File) {
 // then nothing but released keys comes after it.
 func TestStopSlowComputer(t *testing.T) {
 	for name, start := range map[string]func(*Typer){
-		"paste": func(ty *Typer) { _, _ = ty.Start("ABCDEF", false, nil) },
+		"paste": func(ty *Typer) { _, _ = ty.Start("ABCDEF", "us", false, nil) },
 		"keys":  func(ty *Typer) { go ty.Combo([]byte{0xe0, 0xe2, 0x04, 0x05, 0x06, 0x07, 0x08}) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -290,7 +294,7 @@ func TestFailedPasteReleases(t *testing.T) {
 	d, r := slowDevice(t)
 	ended := make(chan error, 1)
 	go func() {
-		ended <- typeText(context.Background(), d, "A", 0, func(int) {})
+		ended <- typeText(context.Background(), d, mustLayout(t, "us"), "A", 0, func(int) {})
 	}()
 	time.Sleep(600 * time.Millisecond) // Shift is waiting, the key gives up
 	b := make([]byte, 8)
@@ -302,6 +306,25 @@ func TestFailedPasteReleases(t *testing.T) {
 	}
 	if err := <-ended; !errors.Is(err, errNotReading) {
 		t.Fatal(err)
+	}
+}
+
+// A live key that slips in between Stop and the switch is not still held
+// for the new computer.
+func TestResumeForgetsKeys(t *testing.T) {
+	d, kr, mr := fakeDevice(t)
+	go func() { _, _ = io.Copy(io.Discard, kr) }()
+	go func() { _, _ = io.Copy(io.Discard, mr) }()
+	ty := NewTyper(d)
+	ty.Stop()
+	if err := d.Key(0x04, true); err != nil {
+		t.Fatal(err)
+	}
+	ty.Resume(0)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.keys) != 0 || d.mods != 0 || d.buttons != 0 {
+		t.Fatalf("still held: % x, %x, %x", d.keys, d.mods, d.buttons)
 	}
 }
 

@@ -33,6 +33,9 @@ const (
 
 var netIface = sync.OnceValue(func() string { return BoardIface(System().Board) })
 
+// NetInterface is the network interface with the device's address.
+func NetInterface() string { return netIface() }
+
 // Network is the IPv4 configuration of the network interface.
 type Network struct {
 	Hostname string   `json:"hostname"`
@@ -234,6 +237,9 @@ type NetworkManager struct {
 	timer    *time.Timer
 	onRevert func(reason string)
 
+	// running: one network script at a time. Taken before mu.
+	running sync.Mutex
+
 	// for tests
 	confPath, trialPath string
 	run                 func(args ...string) error
@@ -336,13 +342,16 @@ func (m *NetworkManager) Apply(n Network) (trial bool, err error) {
 	// Apply after the HTTP response has gone out on the old address.
 	go func() {
 		time.Sleep(500 * time.Millisecond)
+		m.running.Lock()
 		m.mu.Lock()
 		still := m.pending == &p
 		m.mu.Unlock()
-		if !still {
-			return // reverted already
+		var err error
+		if still { // not reverted already
+			err = m.run("restart", m.trialPath)
 		}
-		if err := m.run("restart", m.trialPath); err != nil {
+		m.running.Unlock()
+		if err != nil {
 			m.revert("could not apply: " + err.Error())
 		}
 	}()
@@ -391,7 +400,14 @@ func (m *NetworkManager) revert(reason string) bool {
 	m.pending = nil
 	_ = os.Remove(m.trialPath)
 	m.mu.Unlock()
-	_ = m.run("restart")
+	m.running.Lock() // the change may still be on its way
+	m.mu.Lock()
+	again := m.pending != nil // another change has begun: it applies itself
+	m.mu.Unlock()
+	if !again {
+		_ = m.run("restart")
+	}
+	m.running.Unlock()
 	if m.onRevert != nil {
 		m.onRevert(reason)
 	}

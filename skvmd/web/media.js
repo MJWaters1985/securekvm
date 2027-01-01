@@ -35,6 +35,7 @@ async function loadMedia() {
   $('vm-unavailable').hidden = m.available;
   $('vm-stream-file').disabled = !m.available;
   if (m.streaming) { showStream(m.stream, m.available); return; }
+  const images = m.images || []; // null when there are none
   const sp = m.space;
   kv($('vm-status'), [
     ['Attached', m.attached ? m.attached + (m.attached.toLowerCase().endsWith('.iso') ? ' (CD/DVD, read-only)' : ' (USB disk, read-only)') : 'nothing'],
@@ -43,7 +44,7 @@ async function loadMedia() {
   ]);
   $('vm-detach').hidden = !m.attached;
   $('vm-upload').disabled = !m.available || !!vmXHR;
-  $('vm-table').tBodies[0].replaceChildren(...m.images.map((img) => {
+  $('vm-table').tBodies[0].replaceChildren(...images.map((img) => {
     const tr = document.createElement('tr');
     for (const v of [img.name, img.cdrom ? 'CD/DVD' : 'Disk', fmtBytes(img.size), fmtDate(img.modified)]) {
       const td = document.createElement('td');
@@ -69,18 +70,18 @@ async function loadMedia() {
     tr.append(td);
     return tr;
   }));
-  $('vm-empty').hidden = m.images.length > 0;
+  $('vm-empty').hidden = images.length > 0;
 }
 
 async function attachMedia(name) {
   $('vm-msg').textContent = 'Attaching…';
-  if (await call('/api/media/attach', { name }, $('vm-msg'))) $('vm-msg').textContent = 'Attached ' + name + '.';
+  if (await call('/api/media/attach', { name }, $('vm-msg'))) said($('vm-msg'), 'Attached ' + name + '.');
   loadMedia();
 }
 
 async function detachMedia() {
   $('vm-msg').textContent = 'Detaching…';
-  if (await call('/api/media/detach', {}, $('vm-msg'))) $('vm-msg').textContent = 'Detached.';
+  if (await call('/api/media/detach', {}, $('vm-msg'))) said($('vm-msg'), 'Detached.');
   loadMedia();
 }
 
@@ -88,7 +89,8 @@ async function deleteMedia(name) {
   if (!confirm(`Delete ${name} from the KVM? This cannot be undone.`)) return;
   const r = await api('/api/media/files/' + encodeURIComponent(name), { method: 'DELETE' });
   const body = await r.json().catch(() => ({}));
-  $('vm-msg').textContent = r.ok ? 'Deleted ' + name + '.' : (body.error || 'Delete failed');
+  if (r.ok) said($('vm-msg'), 'Deleted ' + name + '.');
+  else $('vm-msg').textContent = body.error || 'Delete failed';
   loadMedia();
 }
 

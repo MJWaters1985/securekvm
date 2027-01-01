@@ -24,6 +24,9 @@ skvm_media *skvm_media_open(const char *dev, int width, int height, int fps,
 int skvm_media_next(skvm_media *m, int timeout_ms, int force_idr,
                     const uint8_t **data, size_t *len, int *keyframe);
 
+/* 1 if the encoder reads the capture's buffers, 0 if pictures are copied. */
+int skvm_media_direct(skvm_media *m);
+
 const char *skvm_media_error(skvm_media *m);
 
 /* Reads the HDMI input timings from the bridge's V4L2 subdev. Returns 0 with

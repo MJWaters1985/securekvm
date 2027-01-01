@@ -3,6 +3,7 @@
 package settings
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,5 +115,30 @@ func TestSetAndRestoreSwitchPort(t *testing.T) {
 	os.WriteFile(switchPortFile, []byte("9\n"), 0o600)
 	if err := RestoreSwitchPort(); err == nil {
 		t.Fatal("bad saved port accepted")
+	}
+}
+
+// The computer is selected even if its display data can't be loaded.
+func TestSwitchWithoutDisplayData(t *testing.T) {
+	dir, _ := fakeSwitch(t, "1 1 1\n2 1 1\n3 0 0\n4 0 0\n")
+	ram := fakeEDID(t, false)
+	if err := os.Remove(ram); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(ram, 0o700); err != nil { // can't be written
+		t.Fatal(err)
+	}
+	var logged string
+	old := Logf
+	Logf = func(f string, a ...any) { logged += fmt.Sprintf(f, a...) }
+	t.Cleanup(func() { Logf = old })
+	if redetect, err := SetSwitchPort(2); err != nil || redetect {
+		t.Fatalf("redetect %t, %v", redetect, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "port")); string(b) != "2" {
+		t.Fatalf("port %q", b)
+	}
+	if !strings.Contains(logged, "EDID") {
+		t.Fatalf("log %q", logged)
 	}
 }

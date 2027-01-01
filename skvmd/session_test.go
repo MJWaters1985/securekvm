@@ -31,6 +31,7 @@ func TestAuthedActivity(t *testing.T) {
 		{"GET", "/api/session", false},
 		{"GET", "/api/media", false},
 		{"POST", "/api/webrtc", false},
+		{"POST", "/api/switch/shown", false},
 		{"POST", "/api/activity", true},
 		{"POST", "/api/settings/led", true},
 		{"DELETE", "/api/media/files/x", true},

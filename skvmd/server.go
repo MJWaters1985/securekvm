@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +32,10 @@ import (
 	"skvmd/redirect"
 	"skvmd/settings"
 	"skvmd/stream"
+	"skvmd/viewer"
 	"skvmd/vmedia"
 	"skvmd/wifi"
+	"skvmd/wol"
 )
 
 //go:embed web
@@ -61,6 +64,12 @@ type server struct {
 	updateTesting func() bool
 	legal         *about.Legal
 	typer         *hid.Typer // nil without a USB keyboard
+	viewer        *viewer.Store
+	bitrate       int // the video bitrate at 1080p60 that the qualities scale
+	// setRelative adds or removes the relative mouse (USB reconnects).
+	setRelative func(on bool) error
+	// frontTouch: computers can be chosen on the front display (RM4PE)
+	frontTouch bool
 	// firmwareMu: one firmware upload or install at a time
 	firmwareMu sync.Mutex
 }
@@ -119,9 +128,15 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("GET /api/media/stream", s.handleMediaStream) // checks the login itself
 	mux.HandleFunc("POST /api/media/detach", s.requireAuth(s.handleMediaDetach))
 
+	// Viewer settings: shortcuts, layout, quality, settings for each computer
+	mux.HandleFunc("GET /api/viewer", s.requireAuth(s.handleViewer))
+	mux.HandleFunc("POST /api/viewer", s.requireAuth(s.handleSetViewer))
+
 	// Port switch (RM4PE)
 	mux.HandleFunc("GET /api/switch", s.requireAuth(s.handleSwitch))
 	mux.HandleFunc("POST /api/switch", s.requireAuth(s.handleSetSwitch))
+	mux.HandleFunc("POST /api/switch/shown", s.requireAuth(s.handleSwitchShown))
+	mux.HandleFunc("POST /api/wake", s.requireAuth(s.handleWake))
 
 	// Settings, grouped as on the settings page.
 	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleSettings))
@@ -149,6 +164,7 @@ func newServer(addr string, s *server) *http.Server {
 	mux.HandleFunc("POST /api/settings/timezone", s.requireAuth(s.handleSetTimezone))
 	mux.HandleFunc("POST /api/settings/screen", s.requireAuth(s.handleSetScreen))
 	mux.HandleFunc("POST /api/settings/led", s.requireAuth(s.handleSetLED))
+	mux.HandleFunc("POST /api/settings/restart", s.requireAuth(s.handleRestart))
 	mux.HandleFunc("POST /api/settings/computers", s.requireAuth(s.handleSetComputers))
 	mux.HandleFunc("POST /api/settings/button", s.requireAuth(s.handleSetButton))
 	mux.HandleFunc("POST /api/settings/lock/pin", s.requireAuth(s.handleLockPIN))
@@ -863,6 +879,54 @@ func (s *server) handleSetLED(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// ---- viewer settings ----
+
+// handleViewer returns the viewer settings and the choices for them.
+func (s *server) handleViewer(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings":      s.viewer.Get(),
+		"layouts":       hid.Layouts(),
+		"qualities":     viewer.Qualities(s.bitrate),
+		"max_shortcuts": viewer.MaxShortcuts,
+	})
+}
+
+// handleSetViewer saves the parts it is sent. The audit log records which
+// parts changed, not the names or key combinations.
+func (s *server) handleSetViewer(w http.ResponseWriter, r *http.Request) {
+	var req viewer.Change
+	if !readJSON(w, r, 32<<10, &req) {
+		return
+	}
+	before := s.viewer.Get().Relative
+	changed, err := s.viewer.Update(req)
+	var se *viewer.SaveError
+	switch {
+	case errors.As(err, &se):
+		s.log.Print(err)
+		writeErr(w, http.StatusInternalServerError, "the settings could not be saved")
+		return
+	case err != nil:
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if slices.Contains(changed, "relative mouse") {
+		if err := s.setRelative(s.viewer.AnyRelative()); err != nil {
+			s.log.Printf("relative mouse: %v", err)
+			_, _ = s.viewer.Update(viewer.Change{Relative: &before})
+			writeErr(w, http.StatusInternalServerError, "the mouse could not be changed: "+err.Error())
+			return
+		}
+	}
+	if len(changed) > 0 {
+		s.audit.Record("settings_viewer", clientAddr(r), strings.Join(changed, ", "))
+	}
+	if slices.Contains(changed, "quality") {
+		s.hub.Reopen()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": s.viewer.Get()})
+}
+
 func (s *server) handleSetButton(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Switch bool `json:"switch"`
@@ -884,19 +948,43 @@ func (s *server) handleSetButton(w http.ResponseWriter, r *http.Request) {
 
 // ---- PIN lock (skvmd/pinlock) ----
 
+// lockRequest changes the lock. It needs the web password as well as the PIN
+// on the device: a browser that was left logged in isn't enough to have
+// someone type a new PIN.
+type lockRequest struct {
+	PIN         string `json:"pin"`
+	WebPassword string `json:"webPassword"`
+	Code        string `json:"code"`
+}
+
 // handleLockPIN turns the lock on or changes its PIN, once the PIN has been
-// typed on the device.
+// typed on the device. The PIN is never logged.
 func (s *server) handleLockPIN(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		PIN string `json:"pin"`
-	}
+	var req lockRequest
 	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	// Before the authenticator code, which works only once.
+	if err := settings.CheckPIN(req.PIN); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
+		s.credentialError(w, r, err, "lock_pin")
 		return
 	}
 	s.requestConfirm(w, r, confirmArgs{Op: "lock.set", PIN: req.PIN})
 }
 
 func (s *server) handleLockOff(w http.ResponseWriter, r *http.Request) {
+	var req lockRequest
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.auth.Verify(clientAddr(r), req.WebPassword, req.Code); err != nil {
+		s.credentialError(w, r, err, "lock_off")
+		return
+	}
 	s.requestConfirm(w, r, confirmArgs{Op: "lock.off"})
 }
 
@@ -991,7 +1079,12 @@ func (s *server) switchTo(port int) (redetect bool, err error) {
 		s.typer.Stop()
 		defer s.typer.Resume(inputHold)
 	}
-	return s.priv.SetSwitchPort(port)
+	s.hub.Switching(true)
+	defer s.hub.Switching(false)
+	start := time.Now()
+	redetect, err = s.priv.SetSwitchPort(port)
+	s.log.Printf("switch: to port %d, done in %d ms, display data loaded %t", port, time.Since(start).Milliseconds(), redetect)
+	return redetect, err
 }
 
 // followButton makes the switches chosen with the button on the device.
@@ -1040,6 +1133,107 @@ func (s *server) handleSetSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit.Record("port_switched", clientAddr(r), portLabel(s.priv.SwitchNames(), req.Port))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "redetect": redetect})
+}
+
+// handleSwitchShown logs how long a switch took in the browser, in
+// milliseconds from the click (or from when the page noticed a switch made
+// elsewhere). 0: the browser can't tell, or it didn't happen.
+func (s *server) handleSwitchShown(w http.ResponseWriter, r *http.Request) {
+	var t struct {
+		Port     int  `json:"port"`
+		Clicked  bool `json:"clicked"`
+		Reply    int  `json:"reply"`    // the KVM said that it had switched
+		Received int  `json:"received"` // the first picture arrived
+		Shown    int  `json:"shown"`    // it was on the screen
+		Bright   int  `json:"bright"`   // the first one that wasn't black
+	}
+	if !readJSON(w, r, 1<<10, &t) {
+		return
+	}
+	const most = 60_000
+	bad := t.Port < 1 || t.Port > settings.SwitchPorts
+	for _, ms := range []int{t.Reply, t.Received, t.Shown, t.Bright} {
+		bad = bad || ms < 0 || ms > most
+	}
+	if bad {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	s.log.Printf("switch: page: port %d, clicked %t, reply %d ms, picture received %d ms, shown %d ms, not black %d ms",
+		t.Port, t.Clicked, t.Reply, t.Received, t.Shown, t.Bright)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// followFront switches to the computers chosen on the front display. privd
+// offers a choice only while the owner has turned that on.
+func (s *server) followFront() {
+	failed := false
+	for {
+		port, err := s.priv.ScreenPick()
+		if err == nil && port != 0 {
+			if _, err = s.switchTo(port); err == nil {
+				s.audit.Record("port_switched", "", portLabel(s.priv.SwitchNames(), port)+", on the front display")
+			}
+		}
+		if err != nil {
+			if !failed {
+				s.log.Printf("front display: %v", err)
+			}
+			time.Sleep(2 * time.Second)
+		}
+		failed = err != nil
+	}
+}
+
+// moveNames takes over the names that versions up to v0.1.2-48 kept with the
+// viewer's settings, once.
+func (s *server) moveNames() {
+	old := s.viewer.OldNames()
+	names := s.priv.SwitchNames()
+	if len(old) == 0 || len(names) == 0 {
+		return
+	}
+	if slices.ContainsFunc(names, func(n string) bool { return n != "" }) {
+		old = nil // there are newer ones
+	}
+	// One at a time, so a name that isn't allowed any more doesn't take the
+	// others with it.
+	for i := range names {
+		if i >= len(old) || old[i] == "" {
+			continue
+		}
+		names[i] = old[i]
+		if err := s.priv.SetSwitchNames(names); err != nil {
+			s.log.Printf("the name of computer %d: %v", i+1, err)
+			names[i] = ""
+		}
+	}
+	if err := s.viewer.NamesMoved(); err != nil {
+		s.log.Print(err)
+	}
+}
+
+// handleWake sends the Wake-on-LAN packets for the computer on a port. The
+// address always comes from the saved settings, never from the request.
+func (s *server) handleWake(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Port int `json:"port"`
+	}
+	if !readJSON(w, r, 1<<10, &req) {
+		return
+	}
+	mac := s.viewer.WakeMAC(req.Port)
+	if mac == "" {
+		writeErr(w, http.StatusBadRequest, "no MAC address is saved for this computer")
+		return
+	}
+	if err := wol.Send(r.Context(), settings.NetInterface(), mac); err != nil {
+		s.log.Printf("wake-on-lan: %v", err)
+		writeErr(w, http.StatusInternalServerError, "the wake signal could not be sent")
+		return
+	}
+	s.audit.Record("wake_on_lan", clientAddr(r), fmt.Sprintf("port %d, %s", req.Port, mac))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // ---- video: display mode (EDID) ----
@@ -1101,8 +1295,9 @@ func (s *server) handleSetScreen(w http.ResponseWriter, r *http.Request) {
 	for i, p := range c.Dim {
 		periods[i] = fmt.Sprintf("%s-%s %d%%", p.From, p.To, p.Level)
 	}
-	s.audit.Record("settings_screen", clientAddr(r), fmt.Sprintf("time %s, date %s, brightness %d%%, rotation %d°, off after: %s, dim [%s]",
-		c.TimeFormat, c.DateFormat, c.Brightness, c.Rotation, settings.TimeoutText(c.OffAfter), strings.Join(periods, ", ")))
+	onOff := map[bool]string{true: "on", false: "off"}
+	s.audit.Record("settings_screen", clientAddr(r), fmt.Sprintf("time %s, date %s, brightness %d%%, rotation %d°, off after: %s, dim [%s], touch to switch %s, scrambled PIN keys %s",
+		c.TimeFormat, c.DateFormat, c.Brightness, c.Rotation, settings.TimeoutText(c.OffAfter), strings.Join(periods, ", "), onOff[c.TouchSwitch], onOff[c.ScramblePIN]))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -1132,6 +1327,17 @@ func (s *server) handleAboutText(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- security: SSH ----
+
+// handleRestart restarts the device (privd does it, unless an update is in
+// progress). Settings are kept; sessions end.
+func (s *server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if err := s.priv.Restart(); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.audit.Record("restart", clientAddr(r), "from the web page")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
 
 // handleReset deletes every setting and restarts the device into first-run
 // setup (privd does it). Needs the password (and code) again.
@@ -1398,14 +1604,18 @@ func (s *server) handleType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Text string `json:"text"`
-		Slow bool   `json:"slow"`
+		Text   string `json:"text"`
+		Layout string `json:"layout"` // "" for the saved one
+		Slow   bool   `json:"slow"`
 	}
 	if !readJSON(w, r, 8*hid.MaxTypeLen+1024, &req) {
 		return
 	}
+	if req.Layout == "" {
+		req.Layout = s.viewer.Get().Layout
+	}
 	addr := clientAddr(r)
-	total, err := s.typer.Start(req.Text, req.Slow, func(st hid.TypeStatus) {
+	total, err := s.typer.Start(req.Text, req.Layout, req.Slow, func(st hid.TypeStatus) {
 		switch {
 		case st.Cancelled:
 			s.audit.Record("paste_cancelled", addr, fmt.Sprintf("after %d of %d characters", st.Done, st.Total))

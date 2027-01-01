@@ -33,6 +33,7 @@ func TestPages(t *testing.T) {
 		"clock":  Clock("14:05", "Monday 4 December 2026"),
 		"long":   Clock("12:59:59 PM", "Wednesday, September 30, 2026"),
 		"nodate": Clock("14:05:09", ""),
+		"moving": Moving("A very long name, 24 ch."),
 	}
 	dir := os.Getenv("SKVM_SCREEN_DUMP")
 	for name, img := range pages {
@@ -49,6 +50,34 @@ func TestPages(t *testing.T) {
 			f.Close()
 		}
 	}
+}
+
+func TestPickerPage(t *testing.T) {
+	pages := map[string][]Port{
+		"picker": {{Selected: true, HDMI: true, USB: true}, {HDMI: true, USB: true}, {USB: true}, {}},
+		"names": {{Name: "NAS", HDMI: true}, {Name: "Work laptop", Selected: true, HDMI: true, USB: true},
+			{Name: "WWWWWWWWWWWWWWWWWWWWWWWW", HDMI: true, USB: true}, {Name: "Büro-PC unter dem Tisch"}},
+	}
+	pages["lock"] = pages["names"]
+	for name, ports := range pages {
+		img := Picker(ports, name == "lock")
+		if dir := os.Getenv("SKVM_SCREEN_DUMP"); dir != "" {
+			f, _ := os.Create(filepath.Join(dir, name+".png"))
+			png.Encode(f, img)
+			f.Close()
+		}
+		// The gaps between the boxes stay black: no text runs over.
+		for x := 0; x < Width; x++ {
+			for y := 0; y < Height; y++ {
+				o := img.PixOffset(x, y)
+				if boxAt(x, y, name == "lock") == 0 && (img.Pix[o] != 0 || img.Pix[o+1] != 0 || img.Pix[o+2] != 0) {
+					t.Fatalf("%s: something at %d,%d between the boxes", name, x, y)
+				}
+			}
+		}
+	}
+	Picker(nil, true)
+	Picker(make([]Port, 9), false)
 }
 
 func TestToPanelAndBMP(t *testing.T) {

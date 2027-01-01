@@ -16,18 +16,19 @@ import (
 	"skvmd/settings"
 )
 
-// Every board has one button. Held for resetHold, it resets the settings.
+// Every board has one button. Held for long enough, it resets the settings.
 //
 // On the RM1PE and RMQ1 a press shorter than 3 seconds confirms a change waiting for
 // it (skvmd/confirm). On the RM4PE a tap changes computers, so confirming
 // there takes a hold of 3 to 8 seconds: a change that a taken-over web
 // service asks for must not be confirmed by someone who only wanted the
-// next computer. The RMQ1 is like the RM1PE; its screen has a Confirm key too.
-const resetHold = 10 * time.Second
+// next computer. It also takes longer to reset the settings there, as that
+// button is pressed more often. The RMQ1 is like the RM1PE; its screen has a
+// Confirm key too. Both screens count down.
 
 var (
-	oneGesture = button.Timing{Tap: 3 * time.Second, Reset: resetHold}
-	withSwitch = button.Timing{Tap: time.Second, HoldMin: 3 * time.Second, HoldMax: 8 * time.Second, Reset: resetHold}
+	oneGesture = button.Timing{Tap: 3 * time.Second, Reset: 10 * time.Second}
+	withSwitch = button.Timing{Tap: time.Second, HoldMin: 3 * time.Second, HoldMax: 8 * time.Second, Reset: 15 * time.Second}
 )
 
 // pickWait is how long switch.wait waits before it returns nothing.
@@ -56,8 +57,28 @@ type buttonWatch struct {
 	pending *confirm.Confirmer
 	ports   *portbutton.Switcher // nil without a port switch
 	lock    *pinlock.Lock        // nil without a front screen to type a PIN on
-	reset   func()
+	reset   func(held time.Duration)
 	log     *log.Logger
+}
+
+// hintFrom is when the display starts to say what holding the button does.
+const hintFrom = 3 * time.Second
+
+// holdHint is what the front display says while the button is held: nothing
+// at first, then what letting go confirms, then how long until all settings
+// are deleted.
+func holdHint(t button.Timing, held time.Duration, summary string) (title, sub string, danger bool) {
+	switch {
+	case held < hintFrom:
+		return "", "", false
+	case summary != "" && held < t.HoldMax:
+		return "Let go to confirm", summary, false
+	}
+	left := int((t.Reset - held + time.Second - 1) / time.Second)
+	if left < 1 {
+		return "Deleting all settings", "The KVM restarts.", true
+	}
+	return fmt.Sprintf("Deletes all settings in %d s", left), "Let go of the button to cancel.", true
 }
 
 func (w *buttonWatch) run() {
@@ -104,7 +125,9 @@ func (w *buttonWatch) run() {
 		case button.Hold:
 			w.confirm(id)
 		case button.Reset:
-			w.reset()
+			title, sub, _ := holdHint(g.T, held, "")
+			w.front.Warn(title, sub, time.Minute)
+			w.reset(g.T.Reset)
 			return
 		}
 		if w.led != nil {
@@ -124,17 +147,17 @@ func (w *buttonWatch) run() {
 		if w.ports == nil && w.front == nil {
 			continue
 		}
-		title, sub := "", ""
-		switch {
-		case held < 3*time.Second:
-		case id != "" && held < g.T.HoldMax:
-			title, sub = "Let go to confirm", summary
-		default:
-			title, sub = "Let go to cancel", "Holding for 10 seconds deletes all settings."
+		if id == "" {
+			summary = ""
 		}
+		title, sub, danger := holdHint(g.T, held, summary)
 		if title != hint {
 			hint = title
-			w.front.Message(title, sub, resetHold)
+			if danger {
+				w.front.Warn(title, sub, g.T.Reset)
+			} else {
+				w.front.Message(title, sub, g.T.Reset)
+			}
 		}
 	}
 }

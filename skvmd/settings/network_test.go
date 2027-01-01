@@ -131,3 +131,40 @@ func TestTrialRevertAndHostnameOnly(t *testing.T) {
 		t.Fatalf("calls %v", *calls)
 	}
 }
+
+// A change that is undone while it is still being applied: one script at a
+// time, and the saved settings come last.
+func TestRevertWhileApplying(t *testing.T) {
+	m, _, _ := testManager(t)
+	var mu sync.Mutex
+	var ran []string
+	running, together := 0, false
+	applying := make(chan struct{})
+	m.run = func(args ...string) error {
+		mu.Lock()
+		running++
+		together = together || running > 1
+		mu.Unlock()
+		if len(args) == 2 {
+			close(applying)
+			time.Sleep(150 * time.Millisecond)
+		}
+		mu.Lock()
+		running--
+		ran = append(ran, strings.TrimSpace(args[0]+map[bool]string{true: " trial"}[len(args) == 2]))
+		mu.Unlock()
+		return nil
+	}
+	if _, err := m.Apply(Network{Mode: "static", Address: "192.0.2.10/24", DNS: []string{"192.0.2.53"}}); err != nil {
+		t.Fatal(err)
+	}
+	<-applying
+	if err := m.Revert(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(ran, "|"); together || got != "restart trial|restart" {
+		t.Fatalf("ran %q, at the same time: %t", got, together)
+	}
+}

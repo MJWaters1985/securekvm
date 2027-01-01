@@ -15,7 +15,7 @@ diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
  
 +config AXS15205
 +	tristate "AXS15205 display controller keep-alive"
-+	depends on I2C && OF && GPIOLIB
++	depends on I2C && OF && GPIOLIB && INPUT
 +	help
 +	  Watches the AXS15205 display and touch controller of the GL.iNet
 +	  GL-RM4PE front screen and resets it when it reports a fault or

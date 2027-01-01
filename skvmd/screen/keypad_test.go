@@ -13,7 +13,7 @@ import (
 )
 
 func TestKeypad(t *testing.T) {
-	keys := KeypadKeys("Close")
+	keys := KeypadKeys(InOrder, "Close")
 	page := image.Rect(0, 0, Width, Height)
 	for i, k := range keys {
 		if !k.Rect.In(page) {
@@ -37,6 +37,9 @@ func TestKeypad(t *testing.T) {
 	if dir := os.Getenv("SKVM_SCREEN_DUMP"); dir != "" {
 		for name, img := range map[string]*image.RGBA{
 			"keypad": Keypad("● ● ● ●", keys, "4"),
+			"wait":   Waiting("Too many wrong PINs. Try again in", "14:59", SideKey("Close")),
+			"change": Keypad("Change the PIN: type the current PIN", KeypadKeys(InOrder, "Cancel"), ""),
+			"reset":  Warning("Deletes all settings in 12 s", "Let go of the button to cancel."),
 			"menu":   Keypad("Unlocked. Locks after 15 min without a touch.", RowKeys("Lock now", "Close"), ""),
 			"locked": ConfirmLocked("turn SSH on"),
 		} {
@@ -68,7 +71,7 @@ func TestFromPanel(t *testing.T) {
 
 // The display's loop and the PIN lock draw at the same time (go test -race).
 func TestDrawTogether(t *testing.T) {
-	want := Keypad("Type the PIN", KeypadKeys("Close"), "1")
+	want := Keypad("Type the PIN", KeypadKeys(InOrder, "Close"), "1")
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(2)
@@ -82,7 +85,7 @@ func TestDrawTogether(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 20 {
-				if got := Keypad("Type the PIN", KeypadKeys("Close"), "1"); !bytes.Equal(got.Pix, want.Pix) {
+				if got := Keypad("Type the PIN", KeypadKeys(InOrder, "Close"), "1"); !bytes.Equal(got.Pix, want.Pix) {
 					t.Error("a garbled keypad")
 					return
 				}
@@ -90,4 +93,30 @@ func TestDrawTogether(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// Each digit lands on each place about equally often.
+func TestScramble(t *testing.T) {
+	const rounds = 5000
+	var n [10][10]int
+	for range rounds {
+		o := Scrambled()
+		if len(o) != 10 {
+			t.Fatalf("order %q", o)
+		}
+		for i := range 10 {
+			n[o[i]-'0'][i]++
+		}
+	}
+	for d := range n {
+		sum := 0
+		for i, c := range n[d] {
+			if sum += c; c < rounds/10*7/10 || c > rounds/10*13/10 {
+				t.Errorf("digit %d on place %d: %d times", d, i, c)
+			}
+		}
+		if sum != rounds { // missing from an order, or in it twice
+			t.Errorf("digit %d: %d times in %d orders", d, sum, rounds)
+		}
+	}
 }

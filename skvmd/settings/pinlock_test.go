@@ -11,9 +11,9 @@ import (
 
 func pinFiles(t *testing.T) {
 	dir := t.TempDir()
-	a, b := pinLockFile, pinFailsFile
-	t.Cleanup(func() { pinLockFile, pinFailsFile = a, b })
-	pinLockFile, pinFailsFile = filepath.Join(dir, "lock"), filepath.Join(dir, "fails")
+	a, b, c := pinLockFile, pinFailsFile, frontPINFile
+	t.Cleanup(func() { pinLockFile, pinFailsFile, frontPINFile = a, b, c })
+	pinLockFile, pinFailsFile, frontPINFile = filepath.Join(dir, "lock"), filepath.Join(dir, "fails"), filepath.Join(dir, "front")
 }
 
 func TestPINLock(t *testing.T) {
@@ -103,5 +103,38 @@ func TestSetLocalPorts(t *testing.T) {
 		if string(u)+string(m) != c.want {
 			t.Errorf("%s%s, want %s", u, m, c.want)
 		}
+	}
+}
+
+// The PIN of an older version locks the device until the lock is changed.
+func TestPINOfOlderVersion(t *testing.T) {
+	pinFiles(t)
+	h, err := HashPIN("2580")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(frontPINFile, []byte(`{"hash":"`+h+`","wrong":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadPINLock()
+	if err != nil || !PINMatches(p.Hash, "2580") || p.Timeout != frontPINTimeout {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	if err := SavePINLock(PINLock{Timeout: 5}); err != nil { // turned off
+		t.Fatal(err)
+	}
+	if p, err := LoadPINLock(); err != nil || p.On() {
+		t.Errorf("it came back: %+v, %v", p, err)
+	}
+	if _, err := os.Stat(frontPINFile); err != nil {
+		t.Errorf("a return to the older version would be without a PIN: %v", err)
+	}
+	// One that can't be read must not open the device.
+	os.Remove(pinLockFile)
+	if err := os.WriteFile(frontPINFile, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := LoadPINLock(); err == nil || !p.On() {
+		t.Errorf("damaged: %+v, %v", p, err)
 	}
 }

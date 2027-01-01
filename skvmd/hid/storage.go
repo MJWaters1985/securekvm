@@ -20,9 +20,11 @@ const msFunc = "mass_storage.usb0"
 
 func gadgetDir() string { return filepath.Join(configfsRoot, "usb_gadget", gadgetName) }
 
-// rebind unbinds the gadget, runs change, and binds it again (also when
-// change fails, so the keyboard and mouse come back).
-func rebind(change func(g string) error) error {
+// rebind unbinds the gadget, runs change, and binds it again. If the change
+// fails, or the device controller doesn't take the result (it has a limited
+// number of endpoints), undo puts the functions back and the gadget is bound
+// as before: the keyboard and mouse must always come back.
+func rebind(change, undo func(g string) error) error {
 	g := gadgetDir()
 	b, err := os.ReadFile(filepath.Join(g, "UDC"))
 	if err != nil {
@@ -38,11 +40,18 @@ func rebind(change func(g string) error) error {
 	} else if err := os.WriteFile(filepath.Join(g, "UDC"), []byte("\n"), 0o644); err != nil {
 		return fmt.Errorf("unbind: %w", err)
 	}
-	cerr := change(g)
-	if err := os.WriteFile(filepath.Join(g, "UDC"), []byte(udc), 0o644); err != nil {
-		return errors.Join(cerr, fmt.Errorf("bind: %w", err))
+	bind := func() error {
+		if err := os.WriteFile(filepath.Join(g, "UDC"), []byte(udc), 0o644); err != nil {
+			return fmt.Errorf("bind: %w", err)
+		}
+		return nil
 	}
-	return cerr
+	if err = change(g); err == nil {
+		if err = bind(); err == nil {
+			return nil
+		}
+	}
+	return errors.Join(err, undo(g), bind())
 }
 
 func removeStorage(g string) error {
@@ -100,7 +109,7 @@ func AttachStorage(path string, cdrom bool) error {
 			return err
 		}
 		return nil
-	})
+	}, removeStorage)
 }
 
 // StoragePresent reports whether the mass-storage function exists (linked
@@ -115,5 +124,5 @@ func DetachStorage() error {
 	if !StoragePresent() {
 		return nil
 	}
-	return rebind(removeStorage)
+	return rebind(removeStorage, removeStorage)
 }

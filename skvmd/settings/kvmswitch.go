@@ -101,7 +101,8 @@ func parseSwitchPorts(text string) ([]SwitchPort, error) {
 // SetSwitchPort selects port (1-4) for HDMI and USB and remembers it.
 // First it loads that computer's EDID if it differs from the loaded one
 // (display.go); redetect reports that, so the viewer expects the computer
-// to take a few seconds longer to show a picture.
+// to take a few seconds longer to show a picture. If it can't be loaded, the
+// computer is selected all the same and keeps the EDID that is there.
 func SetSwitchPort(port int) (redetect bool, err error) {
 	if port < 1 || port > SwitchPorts {
 		return false, fmt.Errorf("port must be 1 to %d", SwitchPorts)
@@ -114,7 +115,8 @@ func SetSwitchPort(port int) (redetect bool, err error) {
 	defer switchMu.Unlock()
 	redetect, err = applyEDID(port, false)
 	if err != nil {
-		return false, err
+		Logf("switch to computer %d: %v", port, err)
+		redetect = false
 	}
 	if err := selectPort(d, port); err != nil {
 		return redetect, err

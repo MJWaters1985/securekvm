@@ -33,8 +33,11 @@ const (
 	releaseFile    = "/etc/securekvm-release"
 	updateDir      = "/data/update" // shared with skvm-update
 	updateLock     = "/run/skvm-update.lock"
-	firmwareUpload = "/data/skvmd/firmware.skvm" // written by the service, read by privd
 )
+
+// firmwareUpload is written by the service and read by privd. Only the tests
+// change it.
+var firmwareUpload = "/data/skvmd/firmware.skvm"
 
 // updateCmd: skvmd update verify|install [-allow-downgrade] <bundle>
 func updateCmd(args []string) {

@@ -16,7 +16,8 @@ import (
 
 // Front display (RM4PE): a 640×172 screen that shows the date and time. The
 // setting holds the formats and the backlight level, with periods of the day
-// at other levels (dimmed at night, or off).
+// at other levels (dimmed at night, or off), and whether touching it switches
+// computers.
 //
 //	/data/screen.json   ScreenConfig
 var (
@@ -43,7 +44,23 @@ type ScreenConfig struct {
 	Dim        []DimPeriod `json:"dim"`
 	Rotation   int         `json:"rotation,omitempty"`  // RMQ1: degrees clockwise, one of Rotations
 	OffAfter   int         `json:"off_after,omitempty"` // RMQ1: seconds without a touch until the screen turns off, one of ScreenTimeouts
+	// TouchSwitch lets someone at the device pick the computer on the front
+	// display (skvmd/screen/picker.go). Off unless the owner turns it on.
+	TouchSwitch bool `json:"touch_switch"`
+	// ScramblePIN puts the digits of the PIN lock's keypad in a new order each
+	// time (skvmd/pinlock).
+	ScramblePIN bool `json:"scramble_pin"`
+	// PickerSeconds is how long the computers stay on the display after the
+	// last touch, 0 (as in older files) for the default.
+	PickerSeconds int `json:"picker_seconds"`
 }
+
+// Limits and default of those times.
+const (
+	DefaultPickerSeconds = 8
+	MinPickerSeconds     = 3
+	MaxPickerSeconds     = 60
+)
 
 // ScreenTimeouts are the choices for OffAfter, in the order the touch screen
 // steps through them; 0 is never.
@@ -97,7 +114,8 @@ const MaxDimPeriods = 8
 
 // DefaultScreen is the setting before the owner changes it.
 func DefaultScreen() ScreenConfig {
-	return ScreenConfig{TimeFormat: "24h", DateFormat: "weekday-day-month", Brightness: 80, Dim: []DimPeriod{}}
+	return ScreenConfig{TimeFormat: "24h", DateFormat: "weekday-day-month", Brightness: 80, Dim: []DimPeriod{},
+		PickerSeconds: DefaultPickerSeconds}
 }
 
 func findFormat(list []FormatChoice, id string) (FormatChoice, bool) {
@@ -127,6 +145,9 @@ func (c ScreenConfig) Validate() error {
 	}
 	if c.Brightness < 0 || c.Brightness > 100 {
 		return errors.New("brightness must be 0 to 100%")
+	}
+	if c.PickerSeconds != 0 && (c.PickerSeconds < MinPickerSeconds || c.PickerSeconds > MaxPickerSeconds) {
+		return fmt.Errorf("the computers can stay on the display for %d to %d seconds", MinPickerSeconds, MaxPickerSeconds)
 	}
 	if !slices.Contains(Rotations, c.Rotation) {
 		return errors.New("rotation must be 0, 90, 180 or 270 degrees")
@@ -209,6 +230,9 @@ func Screen() ScreenConfig {
 	}
 	if s.Dim == nil {
 		s.Dim = []DimPeriod{}
+	}
+	if s.PickerSeconds == 0 {
+		s.PickerSeconds = DefaultPickerSeconds
 	}
 	return s
 }
